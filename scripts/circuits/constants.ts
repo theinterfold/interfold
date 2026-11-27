@@ -45,7 +45,9 @@ export const ALL_VARIANTS: CircuitVariant[] = [CIRCUIT_VARIANTS.DEFAULT, CIRCUIT
  */
 export const CIRCUIT_PRESETS = {
   INSECURE_64: 'insecure-64',
+  INSECURE_LBFV: 'insecure-lbfv',
   SECURE_8192: 'secure-8192',
+  SECURE_16384: 'secure-16384',
 } as const
 
 export type CircuitPreset = (typeof CIRCUIT_PRESETS)[keyof typeof CIRCUIT_PRESETS]
@@ -57,7 +59,9 @@ export const ALL_PRESETS = Object.values(CIRCUIT_PRESETS)
  */
 export const PRESET_NOIR_CONFIG = {
   [CIRCUIT_PRESETS.INSECURE_64]: 'insecure',
+  [CIRCUIT_PRESETS.INSECURE_LBFV]: 'insecure_lbfv',
   [CIRCUIT_PRESETS.SECURE_8192]: 'secure',
+  [CIRCUIT_PRESETS.SECURE_16384]: 'secure_16384',
 } as const
 
 /**
