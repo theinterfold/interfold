@@ -122,6 +122,7 @@ async fn synchronized_small_only_designated_members_dispatch_a_contribution() ->
             dkg_timing_reader: Arc::new(|_| {
                 Box::pin(async { anyhow::bail!("unexpected DKG timing") })
             }),
+            lbfv_generation: test_lbfv_generation(),
         })
         .with_canonical_keys(inputs.keys.clone())
         .with_decryption_runtime(Some(runtime.clone()));
