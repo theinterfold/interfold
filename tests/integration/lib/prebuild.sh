@@ -63,6 +63,7 @@ if [[ "${FULL_PROOF_AGGREGATION:-false}" == "true" ]]; then
     --committee minimum \
     --hydrate-bin-only \
     --no-clean-targets)
+  presets+=(insecure-lbfv)
   # `--check`: verify the committed Honk Solidity verifiers in
   # packages/interfold-contracts/contracts/verifiers/bfv/honk/ match the
   # freshly-built circuits' recursive VKs. Fails loudly on drift instead of
