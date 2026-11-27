@@ -98,6 +98,7 @@ async fn finished_legacy_request_with_saved_publickey_completes_on_restart() -> 
                 history_reader(&[])?,
                 Default::default(),
                 HashMap::new(),
+                alloy::primitives::Address::ZERO,
             ),
         )
         .with_complete_on_restart([id.clone()].into())
@@ -263,6 +264,7 @@ async fn replay_selection() -> Result<ReplayedAggregator> {
         history_reader(&[])?,
         Default::default(),
         Default::default(),
+        alloy::primitives::Address::ZERO,
     )
     .on_event(
         &mut ctx,
