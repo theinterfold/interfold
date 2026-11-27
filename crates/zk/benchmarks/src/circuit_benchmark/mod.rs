@@ -45,6 +45,9 @@ pub(crate) struct Options {
     pub config: Option<PathBuf>,
     #[arg(long)]
     pub mode: Option<String>,
+    /// Protocol preset and artifact archive: insecure-64, insecure-lbfv, secure-8192 or secure-16384.
+    #[arg(long)]
+    pub preset: Option<String>,
     #[arg(long)]
     pub committee: Option<String>,
     /// Circuit path. Repeat this option to select several cases.
@@ -232,11 +235,25 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
     if options.candidate.is_some() {
         bail!("--candidate is only for replaying an archived Minimum proof");
     }
-    let preset = match mode {
-        "insecure" => BfvPreset::InsecureThreshold64,
-        "secure" => BfvPreset::SecureThreshold8192,
-        _ => bail!("Unknown benchmark mode {mode}; use insecure, secure, sync-insecure-64 or sync-secure-8192"),
+    if !matches!(mode, "insecure" | "secure") {
+        bail!("Unknown benchmark mode {mode}; use insecure, secure, sync-insecure-64 or sync-secure-8192");
+    }
+    // The preset is also the name of its artifact archive under `dist/circuits`.
+    let preset_name = options.preset.as_deref().unwrap_or(if mode == "secure" {
+        "secure-8192"
+    } else {
+        "insecure-64"
+    });
+    let preset = match preset_name {
+        "insecure-64" => BfvPreset::InsecureThreshold64,
+        "insecure-lbfv" => BfvPreset::InsecureThresholdLbfv,
+        "secure-8192" => BfvPreset::SecureThreshold8192,
+        "secure-16384" => BfvPreset::SecureThreshold16384,
+        _ => bail!("Preset must be insecure-64, insecure-lbfv, secure-8192, or secure-16384"),
     };
+    if preset_name.starts_with("secure-") != (mode == "secure") {
+        bail!("Preset {preset_name} disagrees with mode {mode}");
+    }
     let active_path = root.join("circuits/bin/.active-preset.json");
     let active: serde_json::Value = match fs::read(active_path) {
         Ok(bytes) => serde_json::from_slice(&bytes)?,
@@ -251,11 +268,6 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         .or_else(|| active["committee"].as_str())
         .context("Specify --committee or prepare an active artifact stamp")?;
     let committee: CiphernodesCommitteeSize = committee_name.parse()?;
-    let preset_name = if mode == "secure" {
-        "secure-8192"
-    } else {
-        "insecure-64"
-    };
     let policy = e3_zk_build::build_pairs(root)?;
     if !policy
         .iter()
@@ -274,12 +286,16 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
             || options.skip_gates
             || options.export_toml
             || options.artifacts.is_some()
-            || options.variant != "recursive")
+            || options.variant != "recursive"
+            || !matches!(
+                preset,
+                BfvPreset::InsecureThreshold64 | BfvPreset::SecureThreshold8192
+            ))
     {
         bail!("SS request benchmarks the complete Minimum lifecycle with the canonical SS archive; circuit and build options apply to run");
     }
     let cases = if matches!(options.command.as_str(), "run" | "list") {
-        config.select(mode, &options.circuit)?
+        config.select_for_preset(mode, preset_name, &options.circuit)?
     } else {
         Vec::new()
     };
