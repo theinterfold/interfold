@@ -22,7 +22,10 @@ pub fn request_prf(profile: BfvProfile) -> Result<SynchronizedPrf> {
         BfvProfile::SyncDecInsecure64 | BfvProfile::SyncDecSecure8192 => {
             anyhow::bail!("retired synchronized configuration: {profile}")
         }
-        BfvProfile::SsInsecure64 | BfvProfile::SsSecure8192 => {
+        BfvProfile::SsInsecure64
+        | BfvProfile::SsSecure8192
+        | BfvProfile::SsInsecureLbfv
+        | BfvProfile::SsSecure16384 => {
             anyhow::bail!("expected a synchronized request")
         }
     }
