@@ -36,20 +36,20 @@
           "deploy_block": 25786384
         },
         "BfvDecryptionVerifierRouter": {
-          "address": "0xbbFF7101A3Be43e06b64B00e2e656529E6aDf2eE",
-          "deploy_block": 26156286
+          "address": "0x3718f9358aA8a7017B59E2C56df43dfB1F797702",
+          "deploy_block": 26507827
         },
         "BfvPkVerifierRouter": {
-          "address": "0x3E9614e711ee301DAC3FeF7D86031ED015bc406b",
-          "deploy_block": 26156286
+          "address": "0xd50deC8b5B691AF9527e25Fa9D04DDEec447D136",
+          "deploy_block": 26507827
         },
         "OpenVmBfvCiphertextVerifier": {
-          "address": "0x6cD258E0a893612Aea41c42dC47450ac1A6E2dD1",
-          "deploy_block": 26156226
+          "address": "0x42d101C7Cc678d49Da1C63F018dF5959be6A678E",
+          "deploy_block": 26507634
         },
         "OpenVmReceiptVerifier": {
-          "address": "0x0dd5E45414629F0f7D757cbb0310A9cfdc5B400b",
-          "deploy_block": 26156225
+          "address": "0xaf286eD5248009B8291C6b4cDB5EfB663687A330",
+          "deploy_block": 26507633
         }
       }
     },

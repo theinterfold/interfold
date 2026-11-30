@@ -84,9 +84,10 @@ const ALLOWED: Record<string, string> = {
   // An E3 program belongs to its application, not to the protocol. See the
   // comment on `CONTRACT_KEYS` in packages/interfold-contracts/scripts/genManifest.ts.
   '0xeca6589a150905e7a52111b18610cb098159bc22': 'CRISPProgram, sepolia',
-  '0x1ea4dbdec0f2f1e9235915847fc59ef4045eee28': 'CRISPProgram, mainnet',
-  // The dashboard still lists the E3s of this earlier mainnet CRISP program.
-  '0x53fcdb21e73a461cfe6c64b19855204384b91ba3': 'CRISPProgram, mainnet, previous deployment',
+  '0xa14f6b7fa442844cc2a914e68f1fa6da98aef9e9': 'CRISPProgram, mainnet',
+  // The dashboard still lists the E3s of these earlier mainnet CRISP programs.
+  '0x53fcdb21e73a461cfe6c64b19855204384b91ba3': 'CRISPProgram, mainnet, first deployment',
+  '0x1ea4dbdec0f2f1e9235915847fc59ef4045eee28': 'CRISPProgram, mainnet, v0.19 deployment',
 
   // Sepolia contracts that the docs list but the manifest does not publish (it publishes only
   // the CONTRACT_KEYS set). Source: packages/interfold-contracts/deploy/protocol/sepolia-protocol.deployment.json
@@ -107,7 +108,7 @@ const ALLOWED: Record<string, string> = {
 
   // Not an address: the first 20 bytes of the 32-byte OpenVM guest image ID that the mainnet
   // OpenVmBfvCiphertextVerifier checks. The address pattern matches the start of the hash.
-  '0x126eb3ea8c2d24cbf8e89f7e41dd2f0be5050be7': 'prefix of the mainnet ciphertext guest image ID (a hash, not an address)',
+  '0xf810ab105e2397c44571e876baf278fc55de8202': 'prefix of the mainnet ciphertext guest image ID (a hash, not an address)',
 }
 
 /**
