@@ -70,6 +70,12 @@ struct Args {
     #[arg(long, default_value_t = 0u32)]
     mult_depth: u32,
 
+    /// Multiplier on the first set's largest prime that gives the second set's plaintext modulus.
+    /// 1 for the SS share transport; 2 for the synchronized transport, which carries one PRF-key
+    /// bit per SK-share coefficient.
+    #[arg(long, default_value_t = 1u64)]
+    second_plaintext_factor: u64,
+
     /// Verbose per-candidate logging
     #[arg(long, default_value_t = false)]
     verbose: bool,
@@ -229,6 +235,10 @@ fn main() {
         eprintln!("ERROR: --min-margin must be a finite, non-negative number.");
         std::process::exit(1);
     }
+    if args.second_plaintext_factor == 0 {
+        eprintln!("ERROR: --second-plaintext-factor must be positive.");
+        std::process::exit(1);
+    }
 
     let config = BfvSearchConfig {
         n: args.n,
@@ -312,7 +322,7 @@ fn main() {
         );
     }
 
-    let bfv2_opt = bfv_search_second_param(&config, &bfv);
+    let bfv2_opt = bfv_search_second_param(&config, &bfv, args.second_plaintext_factor);
 
     println!();
     println!();

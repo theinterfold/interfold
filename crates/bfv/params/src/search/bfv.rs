@@ -675,40 +675,47 @@ pub fn construct_qi_for_target_bits(
 
 /// Search for a second BFV parameter set with plaintext space derived from the first set.
 ///
-/// The plaintext modulus k is set to the actual maximum qi value of the first set.
+/// The plaintext modulus k is `plaintext_factor` times the maximum qi value of the first set.
+/// The SS share transport uses factor 1. The synchronized transport uses factor 2, because it
+/// packs one PRF-key bit above each SK-share coefficient (`e3_bfv_threshold::synchronized`).
 /// fhe.rs centered RNS requires every second-set qi > 2*k (the "large gap" rule),
 /// and second-set primes must be disjoint from the first set. The fewest and smallest
 /// primes of the pool that satisfy correctness are chosen. For d >= 8192 the pool is the
 /// table, which includes 62-bit primes. For a smaller d it holds the 12 largest generated
 /// primes of each bit-length, so the choice is the smallest of those 12, not the smallest
-/// valid prime overall.
+/// valid prime overall. Returns `None` for factor 0.
 pub fn bfv_search_second_param(
     bfv_search_config: &BfvSearchConfig,
     first: &BfvSearchResult,
+    plaintext_factor: u64,
 ) -> Option<BfvSearchResult> {
+    if plaintext_factor == 0 {
+        return None;
+    }
     let d = first.d;
 
-    // Plaintext space for second set: k = max qi of first set (actual value).
+    // Plaintext space for second set: k = factor * max qi of first set (actual value).
     let max_qi_first: BigUint = first
         .selected_primes
         .iter()
         .map(|pi| pi.value.clone())
         .max()
         .expect("first set has at least one prime");
-    let k_second: u128 = max_qi_first.to_u128().unwrap_or(u128::MAX);
+    let k_second_big = &max_qi_first * BigUint::from(plaintext_factor);
+    let k_second: u128 = k_second_big.to_u128()?;
 
     let verbose = bfv_search_config.verbose;
 
     // Centered-RNS gap rule: qi > 2*k.
-    let min_qi_second = &max_qi_first << 1;
+    let min_qi_second = &k_second_big << 1;
 
     // Eq4 security upper bound: 128-bit ceiling on log2(q) for this d.
     let (log2_q_limit, limit_source) = max_log2_q(bfv_search_config.b, bfv_search_config.b_chi, d);
 
     if verbose {
         println!(
-            "\n[BFV-2nd] Fixed d={d}, k = max_qi_first = {k_second} ({:.2} bits)",
-            log2_big(&max_qi_first)
+            "\n[BFV-2nd] Fixed d={d}, k = {plaintext_factor} * max_qi_first = {k_second} ({:.2} bits)",
+            log2_big(&k_second_big)
         );
         println!(
             "  Minimum qi required: {:.2} bits (fhe.rs centered RNS: qi > 2*k)",
@@ -1097,7 +1104,7 @@ mod tests {
         );
 
         let second =
-            bfv_search_second_param(&config, &first).expect("insecure DKG set must be feasible");
+            bfv_search_second_param(&config, &first, 1).expect("insecure DKG set must be feasible");
         assert_eq!(second.qi_values(), insecure_64::dkg::MODULI);
         assert_eq!(
             second.k_plain_eff,
@@ -1106,6 +1113,21 @@ mod tests {
         assert_eq!(
             variance_cbd_str(config.b),
             insecure_64::dkg::ERROR1_VARIANCE
+        );
+
+        let synchronized = bfv_search_second_param(&config, &first, 2)
+            .expect("insecure synchronized DKG set must be feasible");
+        assert_eq!(
+            synchronized.qi_values(),
+            insecure_64::synchronized_dkg::MODULI
+        );
+        assert_eq!(
+            synchronized.k_plain_eff,
+            insecure_64::synchronized_dkg::PLAINTEXT_MODULUS as u128
+        );
+        assert_eq!(
+            variance_cbd_str(config.b),
+            insecure_64::synchronized_dkg::ERROR1_VARIANCE
         );
 
         // The security limit rejects every q at d = 64.
@@ -1132,7 +1154,7 @@ mod tests {
         );
 
         let second =
-            bfv_search_second_param(&config, &first).expect("secure DKG set must be feasible");
+            bfv_search_second_param(&config, &first, 1).expect("secure DKG set must be feasible");
         assert_eq!(second.qi_values(), secure_8192::dkg::MODULI);
         assert_eq!(
             second.k_plain_eff,
@@ -1141,6 +1163,21 @@ mod tests {
         assert_eq!(
             variance_cbd_str(config.b),
             secure_8192::dkg::ERROR1_VARIANCE
+        );
+
+        let synchronized = bfv_search_second_param(&config, &first, 2)
+            .expect("secure synchronized DKG set must be feasible");
+        assert_eq!(
+            synchronized.qi_values(),
+            secure_8192::synchronized_dkg::MODULI
+        );
+        assert_eq!(
+            synchronized.k_plain_eff,
+            secure_8192::synchronized_dkg::PLAINTEXT_MODULUS as u128
+        );
+        assert_eq!(
+            variance_cbd_str(config.b),
+            secure_8192::synchronized_dkg::ERROR1_VARIANCE
         );
 
         // The search's smudging bound is the one fhe.rs computes for the built preset.

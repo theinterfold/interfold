@@ -65,8 +65,8 @@ Pre-configured BFV parameter sets for PVSS (Public Verifiable Secret Sharing) pr
 - **`BfvPreset::InsecureDkg64`**: Testing-only DKG parameters (degree 64)
 - **`BfvPreset::InsecureSyncDkg64`**: Testing-only synchronized share transport; selected by
   profile, never substituted for the SS DKG counterpart.
-- **`BfvPreset::SecureSyncDkg8192`**: Disabled Minimum qualification transport, using the reference
-  synchronized pair with plaintext `2*q0`. Sharing the secure SS threshold tuple does not share an
+- **`BfvPreset::SecureSyncDkg8192`**: Disabled Minimum qualification transport with plaintext
+  `2*q0`, from the parameter search with `--second-plaintext-factor 2`. Sharing the secure SS threshold tuple does not share an
   identity, a transport VK, or admission.
 
 The insecure-64 and secure-8192 threshold presets use plaintext modulus 17,000,000, three CRT limbs,
@@ -323,6 +323,9 @@ The defaults are the search inputs of `SecureThreshold8192` (`constants::search_
   `false`
 - `--min-prime-bits <BITS>`: Smallest prime bit-length for both parameter sets. Default: `50`
 - `--mult-depth <D>`: Levels of multiplication after the `z` additions. Default: `0`
+- `--second-plaintext-factor <F>`: The second set's plaintext modulus is `F` times the largest
+  first-set prime. Use `2` for the synchronized transport, which carries one PRF-key bit per
+  SK-share coefficient. Default: `1`
 - `--verbose`: Enable verbose output showing detailed search process
 - `--help`: Show help message
 - `--version`: Show version information
@@ -348,6 +351,9 @@ The insecure presets `InsecureThreshold64` and `InsecureDkg64` come from the ins
 cargo run --bin search_params --package e3-fhe-params -- \
     --n 45 --lambda 2 --d 64 --insecure true --min-prime-bits 12
 ```
+
+Adding `--second-plaintext-factor 2` to either command gives the synchronized transport
+(`SecureSyncDkg8192` or `InsecureSyncDkg64`) as the second set.
 
 Search reports feasible candidates and noise metrics, with a second parameter set if found. Use the
 named preset's metadata for an installed circuit configuration rather than assuming a search result
