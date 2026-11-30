@@ -66,8 +66,8 @@ Pre-configured BFV parameter sets for PVSS (Public Verifiable Secret Sharing) pr
 - **`BfvPreset::InsecureSyncDkg64`**: Testing-only synchronized share transport; selected by
   profile, never substituted for the SS DKG counterpart.
 - **`BfvPreset::SecureSyncDkg8192`**: Disabled Minimum qualification transport with plaintext
-  `2*q0`, from the parameter search with `--second-plaintext-factor 2`. Sharing the secure SS threshold tuple does not share an
-  identity, a transport VK, or admission.
+  `2*q0`, from the parameter search with `--second-plaintext-factor 2`. Sharing the secure SS
+  threshold tuple does not share an identity, a transport VK, or admission.
 
 The insecure-64 and secure-8192 threshold presets use plaintext modulus 17,000,000, three CRT limbs,
 and `SEARCH_Z = 100,000`. Degree 64 is not secure and is only for development/tests. Reusing the old
