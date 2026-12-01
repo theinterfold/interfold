@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: LGPL-3.0-only
-import { BFV_ENCRYPTION_SCHEME_ID } from "../../bfv";
 import { getProxyAdmin } from "../../scripts/proxy";
 import { ethers } from "./connection";
 import type { InterfoldSystem } from "./system";
@@ -7,10 +6,13 @@ import type { InterfoldSystem } from "./system";
 /** Install the private request guard with the same two addresses written to the CLI deployment. */
 export async function installBenchmarkRoutes(
   system: InterfoldSystem,
+  configId: string,
   pk: string,
   decryption: string,
 ) {
   const { interfold, owner } = system;
+  await (await interfold.setPkVerifier(configId, pk)).wait();
+  await (await interfold.setDecryptionVerifier(configId, decryption)).wait();
   const controller = await interfold.getAddress();
   const guard = await ethers.deployContract(
     "SynchronizedBenchmarkLifecycle",
@@ -36,9 +38,5 @@ export async function installBenchmarkRoutes(
       await implementation.getAddress(),
       "0x",
     )
-  ).wait();
-  await (await interfold.setPkVerifier(BFV_ENCRYPTION_SCHEME_ID, pk)).wait();
-  await (
-    await interfold.setDecryptionVerifier(BFV_ENCRYPTION_SCHEME_ID, decryption)
   ).wait();
 }

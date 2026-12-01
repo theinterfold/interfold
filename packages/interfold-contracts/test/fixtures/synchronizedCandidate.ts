@@ -5,6 +5,19 @@ import { join, resolve } from "node:path";
 
 type Profile = "sync-insecure-64" | "sync-secure-8192";
 
+export function synchronizedDkgCandidate(profile: Profile) {
+  return JSON.parse(
+    readFileSync(
+      resolve(
+        "../../circuits/qualification",
+        profile,
+        "minimum/dkg-publication.json",
+      ),
+      "utf8",
+    ),
+  ) as { cryptoConfigId: string; setupTreeHash: string; c5KeyHash: string };
+}
+
 /** Source snapshots include more than the compiled statement. A changed VK/role requires
  * a deliberate new candidate; a changed source hash is never copied into an old manifest. */
 export function decryptionCandidate(directory: string, profile: Profile) {

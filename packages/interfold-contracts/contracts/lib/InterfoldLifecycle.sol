@@ -142,8 +142,7 @@ library InterfoldLifecycle {
             verifier,
             paramsHash
         );
-        bool synchronized = configId ==
-            BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID;
+        bool synchronized = _isSynchronizedVerifierRoute(configId);
         bytes32 route = synchronized ? configId : encryptionSchemeId;
         pk = pkRoutes[route];
         decryption = decryptionRoutes[route];
@@ -826,7 +825,7 @@ library InterfoldLifecycle {
     ) external {
         if (address(verifier).code.length == 0)
             revert IInterfold.InvalidEncryptionScheme(bytes32(0));
-        if (route == BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID) {
+        if (_isSynchronizedVerifierRoute(route)) {
             DkgPublicationLib.synchronizedVerifier(
                 address(this),
                 address(verifier),
@@ -853,7 +852,7 @@ library InterfoldLifecycle {
     ) external {
         if (address(verifier).code.length == 0)
             revert IInterfold.InvalidEncryptionScheme(bytes32(0));
-        if (route == BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID) {
+        if (_isSynchronizedVerifierRoute(route)) {
             _validateSynchronizedDecryption(address(verifier), route, registry);
         } else {
             _rejectSynchronizedDefault(address(verifier));
@@ -865,6 +864,16 @@ library InterfoldLifecycle {
         if (routes[route] == verifier)
             revert IInterfold.InvalidEncryptionScheme(route);
         routes[route] = verifier;
+    }
+
+    // The local rehearsal registers a separate pinned pair. Its ID is still rejected by normal quotes.
+    function _isSynchronizedVerifierRoute(
+        bytes32 id
+    ) private view returns (bool) {
+        return
+            id == BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID ||
+            (block.chainid == 31337 &&
+                id == BfvProtocol.SYNC_INSECURE_64_MINIMUM_CONFIG_ID);
     }
 
     // The direct synchronized wrappers have the same H/T as SS Minimum.

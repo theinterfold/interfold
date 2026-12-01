@@ -200,10 +200,10 @@ impl Chain {
         // Rotate the default after the mined snapshot. Even the subsequent DKG signature domain
         // must still come from this request's own context event.
         let routes = FutureRoutes::new(controller, &provider);
-        let future_decryption = address("MockDecryptionVerifier")?;
+        let future_decryption = address("ReplacementDecryptionVerifier")?;
         ensure!(future_decryption != decryption);
         ensure!(routes
-            .setDecryptionVerifier(stored.encryptionSchemeId, future_decryption)
+            .setDecryptionVerifier(event.cryptoConfigId, future_decryption)
             .send()
             .await?
             .get_receipt()
@@ -211,7 +211,7 @@ impl Chain {
             .status());
         ensure!(
             routes
-                .getDecryptionVerifier(stored.encryptionSchemeId)
+                .getDecryptionVerifier(event.cryptoConfigId)
                 .call()
                 .await?
                 == future_decryption

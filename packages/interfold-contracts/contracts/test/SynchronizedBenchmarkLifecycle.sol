@@ -44,10 +44,9 @@ contract SynchronizedBenchmarkLifecycle is Proxy {
         if (expectedId != id)
             revert IInterfold.CryptoConfigChanged(expectedId, id);
         Interfold controller = Interfold(address(this));
-        bytes32 scheme = BfvProtocol.ENCRYPTION_SCHEME_ID;
         if (
-            address(controller.getPkVerifier(scheme)) != expectedPkVerifier ||
-            address(controller.getDecryptionVerifier(scheme)) !=
+            address(controller.getPkVerifier(id)) != expectedPkVerifier ||
+            address(controller.getDecryptionVerifier(id)) !=
             address(expectedDecryptionVerifier) ||
             expectedDecryptionVerifier.CRYPTO_CONFIG_ID() != id ||
             address(expectedDecryptionVerifier.REGISTRY()) !=
@@ -60,7 +59,7 @@ contract SynchronizedBenchmarkLifecycle is Proxy {
             expectedToken,
             paramSet,
             size,
-            ActiveCryptoConfig.configIdForRequest(paramSet, size),
+            ActiveCryptoConfig.configIdForRequest(paramSet, size, expectedId),
             maxFee,
             fee
         );

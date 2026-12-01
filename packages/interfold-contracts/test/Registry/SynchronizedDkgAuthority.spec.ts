@@ -25,7 +25,10 @@ import {
   networkHelpers,
 } from "../fixtures";
 import { ProofCleanupError, runProofCommand } from "../fixtures/proofCommand";
-import { decryptionCandidate } from "../fixtures/synchronizedCandidate";
+import {
+  decryptionCandidate,
+  synchronizedDkgCandidate,
+} from "../fixtures/synchronizedCandidate";
 import {
   synchronizedDkgAttestationDomain,
   synchronizedDkgAttestationTypes,
@@ -49,15 +52,8 @@ const candidate = (profile: string) =>
   };
 const insecure = candidate("sync-insecure-64");
 const secure = candidate("sync-secure-8192");
-const dkgCandidate = (profile: string) =>
-  JSON.parse(
-    readFileSync(
-      `../../circuits/qualification/${profile}/minimum/dkg-publication.json`,
-      "utf8",
-    ),
-  ) as { cryptoConfigId: string; setupTreeHash: string; c5KeyHash: string };
-const insecureDkg = dkgCandidate("sync-insecure-64");
-const secureDkg = dkgCandidate("sync-secure-8192");
+const insecureDkg = synchronizedDkgCandidate("sync-insecure-64");
+const secureDkg = synchronizedDkgCandidate("sync-secure-8192");
 const config = insecure.cryptoConfigId;
 const pins = (m: typeof insecure) =>
   ["share_decryption", "decrypted_shares_aggregation"].map(
@@ -911,9 +907,33 @@ describe("Synchronized DKG registry authority", function () {
   });
 
   it("rejects synchronized identities under the insecure SS parameter slot and preserves ERC-165", async () => {
-    const system = await deployInterfoldSystem();
+    const system = await deployInterfoldSystem({ deployCircuitVerifier: true });
     expect(await system.interfold.supportsInterface("0x1befd4d3")).to.equal(
       true,
+    );
+    const rehearsalId = insecureDkg.cryptoConfigId;
+    const circuit = await system.mocks.circuitVerifier!.getAddress();
+    const pk = await ethers.deployContract(
+      "SynchronizedDkgPublicationVerifier",
+      [
+        circuit,
+        await system.interfold.getAddress(),
+        rehearsalId,
+        insecureDkg.setupTreeHash,
+        insecureDkg.c5KeyHash,
+        3,
+        2,
+      ],
+    );
+    const dec = await ethers.deployContract("SynchronizedDecryptionVerifier", [
+      circuit,
+      await system.ciphernodeRegistry.getAddress(),
+      rehearsalId,
+    ]);
+    await system.interfold.setPkVerifier(rehearsalId, await pk.getAddress());
+    await system.interfold.setDecryptionVerifier(
+      rehearsalId,
+      await dec.getAddress(),
     );
     const params = await buildRequestParams(
       system.mocks.e3Program,

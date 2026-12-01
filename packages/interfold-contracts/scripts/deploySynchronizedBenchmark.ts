@@ -56,16 +56,25 @@ const pk = await ethers.deployContract("SynchronizedDkgPublicationVerifier", [
   3,
   2,
 ]);
-const verifier = await ethers.deployContract("SynchronizedDecryptionVerifier", [
+const decryptionArgs: [string, string, string] = [
   await deployHonk(dec.circuits.at(-1).path, "DecryptionAggregatorVerifier"),
   registry,
   dec.cryptoConfigId,
-]);
+];
+const deployDecryption = () =>
+  ethers.deployContract("SynchronizedDecryptionVerifier", decryptionArgs);
+const verifier = await deployDecryption();
+const replacement = await deployDecryption();
 if (dec.profile === "sync-secure-8192")
   await (await interfold.setParamSet(3, BFV_PARAMS_SECURE)).wait();
 const pkAddress = await pk.getAddress();
 const decryptionAddress = await verifier.getAddress();
-await installBenchmarkRoutes(system, pkAddress, decryptionAddress);
+await installBenchmarkRoutes(
+  system,
+  dec.cryptoConfigId,
+  pkAddress,
+  decryptionAddress,
+);
 await (await mocks.randomnessProvider!.setAutoFulfill(false)).wait();
 writeFileSync(
   output,
@@ -80,6 +89,9 @@ writeFileSync(
       },
       MockDecryptionVerifier: {
         address: await mocks.decryptionVerifier.getAddress(),
+      },
+      ReplacementDecryptionVerifier: {
+        address: await replacement.getAddress(),
       },
       SynchronizedDecryptionVerifier: { address: decryptionAddress },
       SynchronizedDkgPublicationVerifier: { address: pkAddress },
