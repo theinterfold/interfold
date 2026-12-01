@@ -352,9 +352,14 @@ cargo run --bin search_params --package e3-fhe-params -- \
     --n 45 --lambda 2 --d 64 --insecure true --min-prime-bits 12
 ```
 
-Adding `--second-plaintext-factor 2` to either command gives the synchronized transport
-(`SecureSyncDkg8192` or `InsecureSyncDkg64`) as the second set. In Rust, use
-`bfv_search_second_param(&config, &first)` for SS or
+For `SecureSyncDkg8192` as the second set, pass the factor after Cargo's `--` separator:
+
+```bash
+cargo run --bin search_params --package e3-fhe-params -- --second-plaintext-factor 2
+```
+
+Append `--second-plaintext-factor 2` to the insecure command above for `InsecureSyncDkg64`. In Rust,
+use `bfv_search_second_param(&config, &first)` for SS or
 `bfv_search_second_param_with_factor(&config, &first, 2)` for synchronized transport.
 
 Search reports feasible candidates and noise metrics, with a second parameter set if found. Use the
