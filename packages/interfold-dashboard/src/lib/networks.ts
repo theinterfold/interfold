@@ -73,9 +73,9 @@ export const NETWORKS: Record<NetworkKey, NetworkProfile> = {
     explorer: 'https://etherscan.io',
     interfold: '0x28cF63B459e6218C69EA97ea7D90541cf648c715',
     ciphernodeRegistry: '0xC927A5B2d8F68697bC28C0670df05178c93df2d7',
-    crispProgram: '0x1EA4dBdec0F2F1E9235915847fc59EF4045EEe28',
-    // The first mainnet CRISP program. It ran E3-0 to E3-2.
-    previousCrispPrograms: ['0x53FCdb21E73A461CfE6c64B19855204384B91BA3'],
+    crispProgram: '0xa14F6b7FA442844cC2A914e68F1fa6Da98AEF9e9',
+    // The first mainnet CRISP program ran E3-0 to E3-2. The second is the v0.19 program.
+    previousCrispPrograms: ['0x53FCdb21E73A461CfE6c64B19855204384B91BA3', '0x1EA4dBdec0F2F1E9235915847fc59EF4045EEe28'],
     bondingRegistry: '0x0ec90465095C21830BEcED07e032809A2Bd2915F',
     // No faucet on mainnet.
     faucet: '',

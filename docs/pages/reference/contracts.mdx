@@ -79,14 +79,14 @@ when an address or a chain ID does not match. For the flags and the finding labe
 | ---------------------------- | -------------------------------------------- | ------------ | ----------------------------- | ------------------------------------------------------------------------------------ |
 | InterfoldTicketToken (tFOLD) | `0xC0B5b49a3949eC4B520eF21BaCFE16e3695F3B5D` | 25786372     | `InterfoldTicketToken`        | [Etherscan](https://etherscan.io/address/0xC0B5b49a3949eC4B520eF21BaCFE16e3695F3B5D) |
 | E3RefundManager              | `0x1940eF168f4E0B3dA24BEca539856684793B0F6e` | 25786384     | `E3RefundManager`             | [Etherscan](https://etherscan.io/address/0x1940eF168f4E0B3dA24BEca539856684793B0F6e) |
-| BfvDecryptionVerifierRouter  | `0xbbFF7101A3Be43e06b64B00e2e656529E6aDf2eE` | 26156286     | `BfvDecryptionVerifierRouter` | [Etherscan](https://etherscan.io/address/0xbbFF7101A3Be43e06b64B00e2e656529E6aDf2eE) |
-| BfvPkVerifierRouter          | `0x3E9614e711ee301DAC3FeF7D86031ED015bc406b` | 26156286     | `BfvPkVerifierRouter`         | [Etherscan](https://etherscan.io/address/0x3E9614e711ee301DAC3FeF7D86031ED015bc406b) |
-| OpenVmBfvCiphertextVerifier  | `0x6cD258E0a893612Aea41c42dC47450ac1A6E2dD1` | 26156226     | `OpenVmBfvCiphertextVerifier` | [Etherscan](https://etherscan.io/address/0x6cD258E0a893612Aea41c42dC47450ac1A6E2dD1) |
-| OpenVmReceiptVerifier        | `0x0dd5E45414629F0f7D757cbb0310A9cfdc5B400b` | 26156225     | `OpenVmReceiptVerifier`       | [Etherscan](https://etherscan.io/address/0x0dd5E45414629F0f7D757cbb0310A9cfdc5B400b) |
+| BfvDecryptionVerifierRouter  | `0x3718f9358aA8a7017B59E2C56df43dfB1F797702` | 26507827     | `BfvDecryptionVerifierRouter` | [Etherscan](https://etherscan.io/address/0x3718f9358aA8a7017B59E2C56df43dfB1F797702) |
+| BfvPkVerifierRouter          | `0xd50deC8b5B691AF9527e25Fa9D04DDEec447D136` | 26507827     | `BfvPkVerifierRouter`         | [Etherscan](https://etherscan.io/address/0xd50deC8b5B691AF9527e25Fa9D04DDEec447D136) |
+| OpenVmBfvCiphertextVerifier  | `0x42d101C7Cc678d49Da1C63F018dF5959be6A678E` | 26507634     | `OpenVmBfvCiphertextVerifier` | [Etherscan](https://etherscan.io/address/0x42d101C7Cc678d49Da1C63F018dF5959be6A678E) |
+| OpenVmReceiptVerifier        | `0xaf286eD5248009B8291C6b4cDB5EfB663687A330` | 26507633     | `OpenVmReceiptVerifier`       | [Etherscan](https://etherscan.io/address/0xaf286eD5248009B8291C6b4cDB5EfB663687A330) |
 
-For the two routers, the manifest records block 26,156,286 as the deploy block. That is the first
-block of the v0.19 deployment. The router contracts have code from block 26,156,611
-(`BfvPkVerifierRouter`) and block 26,156,612 (`BfvDecryptionVerifierRouter`).
+For the two routers, the manifest records block 26,507,827 as the deploy block. That is the first
+block of the v0.20 deployment. The router contracts have code from block 26,507,858
+(`BfvPkVerifierRouter`) and block 26,507,859 (`BfvDecryptionVerifierRouter`).
 
 ### Also used on mainnet
 
@@ -112,17 +112,17 @@ collateral, call `underlying()` on the `InterfoldTicketToken`.
 </Callout>
 
 The `Interfold` contract stores one verifier of each kind for each encryption scheme. The table
-shows the values for the BFV scheme (`keccak256("fhe.rs:BFV")`) at block 26,221,910 (18 October
+shows the values for the BFV scheme (`keccak256("fhe.rs:BFV")`) at block 26,529,037 (30 November
 2026). Each E3 keeps the verifiers that were set when it was requested.
 
 | Verifier   | Contract                      | Address                                      | Set at block | Read with                         |
 | ---------- | ----------------------------- | -------------------------------------------- | ------------ | --------------------------------- |
-| Ciphertext | `OpenVmBfvCiphertextVerifier` | `0x6cD258E0a893612Aea41c42dC47450ac1A6E2dD1` | 26176770     | `getCiphertextVerifier(schemeId)` |
-| Decryption | `BfvDecryptionVerifierRouter` | `0xbbFF7101A3Be43e06b64B00e2e656529E6aDf2eE` | 26176770     | `getDecryptionVerifier(schemeId)` |
-| Public key | `BfvPkVerifierRouter`         | `0x3E9614e711ee301DAC3FeF7D86031ED015bc406b` | 26176770     | `getPkVerifier(schemeId)`         |
+| Ciphertext | `OpenVmBfvCiphertextVerifier` | `0x42d101C7Cc678d49Da1C63F018dF5959be6A678E` | 26529037     | `getCiphertextVerifier(schemeId)` |
+| Decryption | `BfvDecryptionVerifierRouter` | `0x3718f9358aA8a7017B59E2C56df43dfB1F797702` | 26529037     | `getDecryptionVerifier(schemeId)` |
+| Public key | `BfvPkVerifierRouter`         | `0xd50deC8b5B691AF9527e25Fa9D04DDEec447D136` | 26529037     | `getPkVerifier(schemeId)`         |
 
 - The ciphertext verifier checks an OpenVM proof for the guest image ID
-  `0x126eb3ea8c2d24cbf8e89f7e41dd2f0be5050be7a28276f0bcd4cb0546acdf52`. Read it with `imageId()`.
+  `0xf810ab105e2397c44571e876baf278fc55de8202d460dcc97fdbec067c9af06f`. Read it with `imageId()`.
   The ciphertext verifier uses the `OpenVmReceiptVerifier` from the reference table to verify the
   proof.
 - Each router has three routes (`routeCount()`, `routeAt(index)`). All routes point to
@@ -143,10 +143,18 @@ At block 26,176,770 (12 October 2026), the contract owner ran the v0.19 cutover.
 ciphertext verifier with an `OpenVmBfvCiphertextVerifier` and installed two new verifier routers. It
 also unregistered the earlier `CRISPProgram` and registered a new `CRISPProgram`.
 
+At block 26,529,037 (30 November 2026), the contract owner ran the v0.20 cutover. It upgraded
+`Interfold` and `CiphernodeRegistry`, registered parameter set 3, and replaced the ciphertext
+verifier and both verifier routers. It also unregistered the v0.19 `CRISPProgram`, registered the
+CRISP 0.29.0 `CRISPProgram` `0xa14F6b7FA442844cC2A914e68F1fa6Da98AEF9e9`, and raised the required
+node release to `protocol_version` 10.
+
 The `manifest.json` asset of release v0.18.0 still marks mainnet with `mocks: true`. With that
 asset, `interfold config check` prints the mock-deployment note for mainnet, although the verifiers
 in use are not mocks. The `manifest.json` asset of release v0.19.0 lists the verifiers from before
-the cutover. The manifest in the repository lists the current verifiers.
+the cutover. The `manifest.json` asset of release v0.20.0 also lists the v0.19 verifiers, because
+the release came before the v0.20 cutover. The manifest in the repository lists the current
+verifiers.
 
 ## Sepolia
 
