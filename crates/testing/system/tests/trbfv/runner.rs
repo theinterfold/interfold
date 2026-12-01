@@ -13,6 +13,8 @@
 //! frozen DKG window (1,200 s; the benchmark's is ten times the key timeout) is far longer than a
 //! run's DKG, so no progress deadline fires. The benchmark's timings and proofs are observed too.
 
+pub(super) mod request;
+
 use super::history::{
     aggregator_role_histories, key_roster, wait_for_event, wait_for_event_on_any, wait_until,
 };
@@ -147,7 +149,7 @@ fn proof_aggregation_enabled() -> bool {
 }
 
 /// Restores the collection-timeout variables a secure run overrides.
-struct TimeoutEnvGuard(Vec<(&'static str, Option<OsString>)>);
+pub(super) struct TimeoutEnvGuard(Vec<(&'static str, Option<OsString>)>);
 
 impl TimeoutEnvGuard {
     const VARS: [&'static str; 3] = [
@@ -156,7 +158,7 @@ impl TimeoutEnvGuard {
         "E3_DECRYPTION_KEY_SHARED_COLLECTION_TIMEOUT_SECS",
     ];
 
-    fn set(timeouts: Option<(u64, u64, u64)>) -> Self {
+    pub(super) fn set(timeouts: Option<(u64, u64, u64)>) -> Self {
         let guard = Self(
             Self::VARS
                 .into_iter()
@@ -328,7 +330,7 @@ impl Env {
             config.proof_aggregation_enabled
         );
 
-        let (zk_backend, zk_temp) = setup_test_zk_backend(bfv_preset, committee_size).await?;
+        let (zk_backend, zk_temp) = setup_test_zk_backend(bfv_preset, committee_size, None).await?;
         let pool_threads = Multithread::get_max_threads_minus(RESERVED_THREADS);
         let multithread_report =
             MultithreadReport::new(pool_threads, scenario.concurrent_jobs).start();

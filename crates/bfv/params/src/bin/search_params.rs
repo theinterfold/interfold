@@ -12,7 +12,7 @@ use clap::Parser;
 use e3_fhe_params::constants::defaults::DEFAULT_SECURE_LAMBDA;
 use e3_fhe_params::constants::search_defaults::{B, B_CHI, SEARCH_K, SEARCH_N, SEARCH_Z};
 use e3_fhe_params::search::bfv::{
-    bfv_search, bfv_search_second_param, BfvSearchConfig, BfvSearchResult,
+    bfv_search, bfv_search_second_param_with_factor, BfvSearchConfig, BfvSearchResult,
 };
 use e3_fhe_params::search::constants::{DEFAULT_MIN_PRIME_BITS, K_MAX, MIN_MARGIN_BITS};
 use e3_fhe_params::search::prime::{build_prime_items, build_prime_items_for_second};
@@ -69,6 +69,12 @@ struct Args {
     /// Levels of multiplication and relinearization after the z additions (0 = summation only).
     #[arg(long, default_value_t = 0u32)]
     mult_depth: u32,
+
+    /// Multiplier on the first set's largest prime that gives the second set's plaintext modulus.
+    /// 1 for the SS share transport; 2 for the synchronized transport, which carries one PRF-key
+    /// bit per SK-share coefficient.
+    #[arg(long, default_value_t = 1u64)]
+    second_plaintext_factor: u64,
 
     /// Verbose per-candidate logging
     #[arg(long, default_value_t = false)]
@@ -229,6 +235,10 @@ fn main() {
         eprintln!("ERROR: --min-margin must be a finite, non-negative number.");
         std::process::exit(1);
     }
+    if args.second_plaintext_factor == 0 {
+        eprintln!("ERROR: --second-plaintext-factor must be positive.");
+        std::process::exit(1);
+    }
 
     let config = BfvSearchConfig {
         n: args.n,
@@ -312,7 +322,7 @@ fn main() {
         );
     }
 
-    let bfv2_opt = bfv_search_second_param(&config, &bfv);
+    let bfv2_opt = bfv_search_second_param_with_factor(&config, &bfv, args.second_plaintext_factor);
 
     println!();
     println!();
