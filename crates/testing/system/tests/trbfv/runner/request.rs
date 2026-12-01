@@ -4,7 +4,9 @@
 //! Committee slots, signing contexts, public-key chunks and proof receipts come from the chain.
 
 use super::super::{
-    assertions::check_finalization, scenario::Preset, zk_fixture::setup_test_zk_backend,
+    assertions::check_finalization,
+    scenario::Preset,
+    zk_fixture::{setup_test_zk_backend, verified_request_archive},
 };
 use super::TimeoutEnvGuard;
 use alloy::{
@@ -196,18 +198,14 @@ async fn until_log<E: SolEvent>(
 
 pub struct Observations {
     pub profile: BfvProfile,
+    pub artifact_stamp: Value,
     pub controller: Address,
     pub registry: Address,
     pub fold_attestation: Address,
     pub rotated_to: Address,
-    pub current_default: Address,
     pub requested: Interfold::E3Requested,
     pub committee: Vec<Address>,
     pub commitment: B256,
-    pub state: Interfold::E3,
-    pub stage: u8,
-    pub output: Interfold::PlaintextOutputPublished,
-    pub anchored_parties: Vec<U256>,
     pub invoked: BenchmarkInstant,
     pub submitted: Option<BenchmarkInstant>,
     pub key_at: BenchmarkInstant,
@@ -218,6 +216,31 @@ pub struct Observations {
     pub last_chunk_tx: B256,
     pub ciphertext: TransactionReceipt,
     pub plaintext: TransactionReceipt,
+}
+
+pub struct FinalState {
+    pub e3: Interfold::E3,
+    pub stage: u8,
+    pub current_default: Address,
+    pub anchored_parties: Vec<U256>,
+}
+
+impl Observations {
+    pub async fn final_state(&self, provider: &DynProvider) -> Result<FinalState> {
+        let id = self.requested.e3Id;
+        let lifecycle = Interfold::new(self.controller, provider);
+        let routes = Routes::new(self.controller, provider);
+        let registry = ICiphernodeRegistry::new(self.registry, provider);
+        Ok(FinalState {
+            e3: lifecycle.getE3(id).call().await?,
+            stage: lifecycle.getE3Stage(id).call().await?,
+            current_default: routes
+                .getDecryptionVerifier(self.requested.e3.encryptionSchemeId)
+                .call()
+                .await?,
+            anchored_parties: registry.getDkgAnchors(id).call().await?.partyIds,
+        })
+    }
 }
 
 /// Keep the private chain alive for the benchmark's post-receipt verifier estimates.
@@ -233,7 +256,18 @@ pub async fn observe() -> Result<(AnvilInstance, DynProvider, Observations)> {
     ensure!(jobs > 0);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let work = tempfile::tempdir()?;
-    let (backend, _artifacts) = setup_test_zk_backend(profile.threshold_preset(), Minimum).await?;
+    let archive =
+        std::env::var_os("E3_BENCHMARK_REQUEST_ARCHIVE").context("missing selected SS archive")?;
+    let selected = serde_json::from_str(&std::env::var("E3_BENCHMARK_ARCHIVE_STAMP")?)?;
+    let preset = profile.threshold_preset();
+    let (backend, _artifacts) =
+        setup_test_zk_backend(preset, Minimum, Some(Path::new(&archive))).await?;
+    let artifact_stamp = verified_request_archive(
+        &backend.circuits_dir,
+        &preset.artifacts_dir(),
+        Minimum.as_str(),
+        &selected,
+    )?;
     let anvil = Anvil::new().prague().chain_id(CHAIN_ID).try_spawn()?;
     let rpc = format!("http://127.0.0.1:{}", anvil.port());
     let signer = |i: usize| PrivateKeySigner::from_slice(&anvil.keys()[i].to_bytes());
@@ -263,6 +297,7 @@ pub async fn observe() -> Result<(AnvilInstance, DynProvider, Observations)> {
     let pk = address("BfvPkVerifier")?;
     let dec = address("BfvDecryptionVerifier")?;
     let future = address("MockDecryptionVerifier")?;
+    let fold_attestation = address("DkgFoldAttestationVerifier")?;
     let (_http, da) = mock_da(&root, work.path()).await?;
     let config = ChainConfig {
         enabled: Some(true),
@@ -277,7 +312,9 @@ pub async fn observe() -> Result<(AnvilInstance, DynProvider, Observations)> {
             e3_program: None,
             fee_token: None,
             slashing_manager: Some(contract("SlashingManager")?),
-            dkg_fold_attestation_verifier: Some(contract("DkgFoldAttestationVerifier")?),
+            dkg_fold_attestation_verifier: Some(Contract::AddressOnly(
+                fold_attestation.to_string(),
+            )),
             faucet: None,
         },
         finalization_ms: Some(0),
@@ -503,7 +540,7 @@ pub async fn observe() -> Result<(AnvilInstance, DynProvider, Observations)> {
         .await?;
     let ciphertext_at = BenchmarkInstant::now();
     ensure!(ciphertext.status());
-    let (output, log) = timeout(
+    let (_, log) = timeout(
         Duration::from_secs(900),
         until_log::<Interfold::PlaintextOutputPublished>(
             &provider,
@@ -522,24 +559,16 @@ pub async fn observe() -> Result<(AnvilInstance, DynProvider, Observations)> {
     )
     .await?;
     let plaintext_at = BenchmarkInstant::now();
-    let state = lifecycle.getE3(id).call().await?;
     let observations = Observations {
         profile,
+        artifact_stamp,
         controller,
         registry,
-        fold_attestation: address("DkgFoldAttestationVerifier")?,
+        fold_attestation,
         rotated_to: future,
-        current_default: routes
-            .getDecryptionVerifier(e3.e3.encryptionSchemeId)
-            .call()
-            .await?,
         requested: e3,
         committee,
         commitment,
-        state,
-        stage: lifecycle.getE3Stage(id).call().await?,
-        output,
-        anchored_parties: r.getDkgAnchors(id).call().await?.partyIds,
         invoked,
         submitted,
         key_at,

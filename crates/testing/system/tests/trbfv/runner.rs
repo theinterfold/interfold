@@ -330,7 +330,7 @@ impl Env {
             config.proof_aggregation_enabled
         );
 
-        let (zk_backend, zk_temp) = setup_test_zk_backend(bfv_preset, committee_size).await?;
+        let (zk_backend, zk_temp) = setup_test_zk_backend(bfv_preset, committee_size, None).await?;
         let pool_threads = Multithread::get_max_threads_minus(RESERVED_THREADS);
         let multithread_report =
             MultithreadReport::new(pool_threads, scenario.concurrent_jobs).start();

@@ -3,7 +3,7 @@
 //! Export the checked SS Minimum request and replay its mined verifier subcalls for gas estimates.
 
 use super::super::{
-    assertions::check_cli_request,
+    assertions::{check_cli_request, mined_cli_plaintext},
     runner::request::{observe, CHAIN_ID},
 };
 use alloy::{
@@ -64,11 +64,14 @@ fn write_receipt(path: &Path, record: &Value) -> Result<()> {
     Ok(())
 }
 
-async fn save_receipt_with_estimates(
+async fn save_request_receipt(
     path: &Path,
     mut record: Value,
+    confirmed_owners: impl std::future::Future<Output = Result<Vec<u64>>>,
     estimates: [(&str, impl std::future::Future<Output = Result<u64>>); 2],
 ) -> Result<()> {
+    write_receipt(path, &record)?;
+    record["owners"] = json!(confirmed_owners.await?);
     write_receipt(path, &record)?;
     let mut result = Ok(());
     for (field, estimate) in estimates {
@@ -87,15 +90,20 @@ async fn save_receipt_with_estimates(
 }
 
 pub async fn run() -> Result<()> {
-    let (_anvil, provider, observed) = observe().await?;
-    let (plaintext, owners) = check_cli_request(&observed)?;
     let path = PathBuf::from(
         std::env::var_os("E3_BENCHMARK_REQUEST_OUTPUT").context("missing receipt output")?,
     );
+    let (_anvil, provider, observed) = observe().await?;
+    let (output, plaintext) = mined_cli_plaintext(
+        &observed.plaintext,
+        observed.controller,
+        observed.requested.e3Id,
+    )?;
     let frozen = &observed.requested.e3;
     let end = observed.plaintext_at;
     let record = json!({
         "profile": observed.profile.name(),
+        "artifact_stamp": observed.artifact_stamp,
         "committee": "minimum",
         "chain_id": CHAIN_ID,
         "controller": observed.controller,
@@ -103,7 +111,6 @@ pub async fn run() -> Result<()> {
         "crypto_config_id": observed.requested.cryptoConfigId,
         "e3_id": observed.requested.e3Id.to_string(),
         "canonical_committee": observed.committee,
-        "owners": owners,
         "pk_verifier": frozen.pkVerifier,
         "decryption_verifier": frozen.decryptionVerifier,
         "fold_attestation_verifier": observed.fold_attestation,
@@ -125,9 +132,13 @@ pub async fn run() -> Result<()> {
         "plaintext_tx": observed.plaintext.transaction_hash,
         "plaintext_gas": observed.plaintext.gas_used,
     });
-    save_receipt_with_estimates(
+    save_request_receipt(
         &path,
         record,
+        async {
+            let state = observed.final_state(&provider).await?;
+            check_cli_request(&observed, &output, &state)
+        },
         [
             (
                 "standalone_dkg_verifier_gas",
@@ -153,6 +164,35 @@ pub async fn run() -> Result<()> {
 }
 
 #[tokio::test]
+async fn failed_final_read_leaves_the_mined_ss_receipt_without_claiming_owners() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("request_receipt.json");
+    let mined = json!({"plaintext": 37, "plaintext_tx": "mined", "plaintext_gas": 42});
+    let final_checks = async {
+        assert_eq!(
+            serde_json::from_slice::<Value>(&std::fs::read(&path)?)?,
+            mined
+        );
+        anyhow::bail!("getE3 failed after mining")
+    };
+    let estimate = || async { anyhow::bail!("unexpected gas estimate") };
+    let error = save_request_receipt(
+        &path,
+        mined.clone(),
+        final_checks,
+        [("dkg", estimate()), ("dec", estimate())],
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("getE3 failed after mining"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(path)?)?,
+        mined
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn failed_estimate_preserves_the_mined_receipt_and_the_other_estimate() -> Result<()> {
     use std::fs;
     let dir = tempfile::tempdir()?;
@@ -166,7 +206,7 @@ async fn failed_estimate_preserves_the_mined_receipt_and_the_other_estimate() ->
                 let saved: Value = serde_json::from_slice(&fs::read(path)?)?;
                 assert_eq!(saved["plaintext_tx"], mined["plaintext_tx"]);
                 if field == "dkg" {
-                    assert_eq!(&saved, mined);
+                    assert_eq!(saved["owners"], json!([0, 2]));
                     initial_receipt.set(fs::File::open(path)?).unwrap();
                 } else {
                     assert!(
@@ -178,18 +218,21 @@ async fn failed_estimate_preserves_the_mined_receipt_and_the_other_estimate() ->
                 Ok(123)
             }
         };
-        let error = save_receipt_with_estimates(
+        let error = save_request_receipt(
             &path,
             mined.clone(),
+            async { Ok(vec![0, 2]) },
             [("dkg", estimate("dkg")), ("dec", estimate("dec"))],
         )
         .await
         .unwrap_err();
         assert!(format!("{error:#}").contains("RPC unavailable"));
-        // A reader that opened the initial receipt still sees a complete, unchanged document.
+        // A reader that opened the confirmed receipt still sees the pre-estimate document.
+        let mut confirmed = mined.clone();
+        confirmed["owners"] = json!([0, 2]);
         assert_eq!(
             serde_json::from_reader::<_, Value>(initial_receipt.into_inner().unwrap())?,
-            mined
+            confirmed
         );
         let saved: Value = serde_json::from_slice(&fs::read(&path)?)?;
         assert_eq!(saved[if failed == "dkg" { "dec" } else { "dkg" }], 123);

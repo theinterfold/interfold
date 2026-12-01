@@ -171,11 +171,14 @@ python3 scripts/circuits/guard-proof-rss.py pnpm bench:circuits request --mode "
 ```
 
 SS `request` runs three full nodes and a local libp2p bootstrap peer on a private Anvil deployment.
-The nodes submit tickets, sign and prove DKG, publish the key, fetch one encrypted `19 + 18` result
-over HTTP, and submit the decryption proof. The request freezes the real SS verifiers before the
-future decryption default rotates. The host observes the last key-chunk and plaintext receipts over
-RPC. All SS nodes remain online; the timed SyncDec request includes failover and reopen. Standalone
-verifier estimates replay the mined calls after the timing interval.
+Before starting the nodes, the child checks its private installation's build stamp and SHA-256 of
+`checksums.json` against the parent's selection. The mined receipt records that same identity. The
+nodes submit tickets, sign and prove DKG, publish the key, fetch one encrypted `19 + 18` result over
+HTTP, and submit the decryption proof. The request freezes the real SS verifiers before the future
+decryption default rotates. The host observes the last key-chunk and plaintext receipts over RPC. It
+saves the matching mined plaintext before the final state reads; `owners` appears only after the
+route and registry checks pass. All SS nodes remain online; the timed SyncDec request includes
+failover and reopen. Standalone verifier estimates replay the mined calls after the timing interval.
 
 ## Focused checks
 

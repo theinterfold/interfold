@@ -325,13 +325,25 @@ pub(super) fn run_request(
     child.and(receipt)
 }
 
-pub(super) fn request(root: &Path, output: &Path, cfg: &Configuration) -> Result<()> {
+pub(super) fn request(
+    root: &Path,
+    output: &Path,
+    cfg: &Configuration,
+    archive: &Path,
+    archive_stamp: &serde_json::Value,
+) -> Result<()> {
     validate_active(root, cfg)?;
     run_request(
-        system_command(root, cfg, "benchmark_ss_cli_request")?.env(
-            "RUST_MIN_STACK",
-            std::env::var_os("RUST_MIN_STACK").unwrap_or_else(|| "16777216".into()),
-        ),
+        system_command(root, cfg, "benchmark_ss_cli_request")?
+            .env("E3_BENCHMARK_REQUEST_ARCHIVE", archive)
+            .env(
+                "E3_BENCHMARK_ARCHIVE_STAMP",
+                serde_json::to_string(archive_stamp)?,
+            )
+            .env(
+                "RUST_MIN_STACK",
+                std::env::var_os("RUST_MIN_STACK").unwrap_or_else(|| "16777216".into()),
+            ),
         output,
         |saved| {
             anyhow::ensure!(
@@ -339,6 +351,10 @@ pub(super) fn request(root: &Path, output: &Path, cfg: &Configuration) -> Result
                     && saved["plaintext"] == 37
                     && saved["committee"] == "minimum",
                 "missing SS Minimum request outcome"
+            );
+            anyhow::ensure!(
+                &saved["artifact_stamp"] == archive_stamp,
+                "SS request receipt does not identify the selected circuit archive"
             );
             Ok(())
         },

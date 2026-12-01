@@ -342,13 +342,16 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         work.path().join("prover"),
     );
     let prover = ZkProver::new(&backend);
-    let stamp =
+    let mut stamp =
         if options.command == "run" && cases.iter().all(|case| *case == selection::Case::Config) {
             // Config has its own compilation provenance, not a runtime archive identity.
             serde_json::Value::Null
         } else {
             artifacts::validate_pair(&artifact_root, preset_name, committee_name)?
         };
+    if options.command == "request" {
+        stamp["manifest_sha256"] = artifacts::digest(&artifact_root.join("checksums.json"))?.into();
+    }
     let noir_pin = noir_pin(root)?;
     let bb_version = run(Command::new(prover.bb_binary()).arg("--version"))?;
     if !e3_zk_build::reports_version(&bb_version, &backend.config.required_bb_version) {
@@ -381,7 +384,13 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         bb_binary: Some(prover.bb_binary().clone()),
     };
     if options.command == "request" {
-        let result = protocol::request(root, &output, &protocol_config);
+        let result = protocol::request(
+            root,
+            &output,
+            &protocol_config,
+            &artifact_root,
+            &metadata.artifact_stamp,
+        );
         render_saved(&output)?;
         println!("CLI request output: {}", output.display());
         return result;
