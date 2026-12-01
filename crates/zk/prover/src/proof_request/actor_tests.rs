@@ -507,6 +507,71 @@ async fn restart_dispatches_only_missing_threshold_proofs() -> Result<()> {
 }
 
 #[actix::test]
+async fn threshold_shares_carry_each_recipients_c3_proofs_in_row_order() -> Result<()> {
+    // A recipient checks C3 proof i against row i of the dealer's C2 message, so the proofs must
+    // leave in row order, not in the order they completed or were stored.
+    const ROWS: usize = 8;
+    const C3_START: usize = 4;
+    let EventFixture { bus, history, .. } = EventFixture::new()?;
+    // Signed proof payloads encode the E3 id as a uint256.
+    let e3_id = E3id::new("2587", 1);
+    let mut plan = threshold_share_pending(e3_id.clone(), 0x11);
+    let recipient_share = serde_json::to_value(e3_trbfv::shares::BfvEncryptedShare::default())?;
+    plan.full_share = Arc::new(ThresholdShare {
+        party_id: 0,
+        pk_share: ArcBytes::from_bytes(&[0x11]),
+        sk_sss: serde_json::from_value(serde_json::json!({ "shares": [null, recipient_share] }))?,
+        esi_sss: vec![],
+    });
+    plan.recipient_party_ids = vec![0, 1];
+    plan.sk_share_encryption_requests = (0..ROWS)
+        .map(|row_index| ShareEncryptionProofRequest {
+            share_row_raw: SensitiveBytes::from_encrypted(&[]),
+            ciphertext_raw: ArcBytes::from_bytes(&[]),
+            recipient_pk_raw: ArcBytes::from_bytes(&[]),
+            u_rns_raw: SensitiveBytes::from_encrypted(&[]),
+            e0_rns_raw: SensitiveBytes::from_encrypted(&[]),
+            e1_rns_raw: SensitiveBytes::from_encrypted(&[]),
+            dkg_input_type: DkgInputType::SecretKey,
+            params_profile: e3_fhe_params::BfvProfile::SsInsecure64,
+            committee_size: CiphernodesCommitteeSize::Minimum,
+            recipient_party_id: 1,
+            row_index,
+            esi_index: 0,
+        })
+        .collect();
+    // Every proof is already complete; each C3 proof's bytes name its seq, and so its row.
+    let mut actor =
+        ProofRequestActor::new(&bus, PrivateKeySigner::random(), true).with_recovered_inner_proofs(
+            recovered_threshold_proofs(e3_id.clone(), C3_START - 1 + ROWS),
+        );
+    let mut ctx = Context::new();
+    actor.handle_threshold_share_pending(TypedEvent::new(plan.clone(), test_ctx(plan)), &mut ctx);
+    // Signing and publication run on the actor.
+    let _actor = ctx.run(actor);
+
+    actix::clock::sleep(std::time::Duration::from_millis(20)).await;
+    let events = history.send(GetEvents::<InterfoldEvent>::new()).await?;
+    let shares: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event.get_data() {
+            InterfoldEventData::ThresholdShareCreated(share) => Some(share),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shares.len(), 1);
+    assert_eq!(shares[0].target_party_id, 1);
+    let rows: Vec<u8> = shares[0]
+        .signed_c3a_proofs
+        .iter()
+        .map(|signed| signed.payload.proof.data[0])
+        .collect();
+    let expected: Vec<u8> = (C3_START..C3_START + ROWS).map(|seq| seq as u8).collect();
+    assert_eq!(rows, expected);
+    Ok(())
+}
+
+#[actix::test]
 async fn invalid_protocol_plan_does_not_retire_existing_correlations() -> Result<()> {
     let EventFixture { bus, .. } = EventFixture::new()?;
     let e3_id = E3id::new("invalid-plan-replacement", 1);
