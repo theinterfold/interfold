@@ -11,8 +11,9 @@ validity. The fixture ownership decisions are recorded in the
 [testing domain](../../../docs/architecture/repository-testing.md#fixture-ownership-2325).
 
 The external integration scripts build `fake_encrypt` and `pack_e3_params` from this package's
-`src/bin`. Their CLI names/arguments are unchanged; they reuse production parameter codecs and
-commitments. Build them without the dev-only node graph:
+`src/bin`. They reuse production parameter codecs and commitments.
+`fake_encrypt --plaintext 19 --add-plaintext 18` encrypts the operands separately and writes one
+ciphertext sum. Build the tools without the dev-only node graph:
 
 ```sh
 cargo build --locked -p e3-tests --bin fake_encrypt --bin pack_e3_params
