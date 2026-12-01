@@ -299,7 +299,7 @@ jobs:
       - name: Pull circuit artifacts
         id: pull
         run: |
-          SOURCE_HASH=$(pnpm --silent build:circuits hash)
+          SOURCE_HASH=$(pnpm --silent build:circuits hash --preset all --committee all)
           echo "source_hash=$SOURCE_HASH" >> "$GITHUB_OUTPUT"
 
           if ! git fetch origin circuit-artifacts; then
@@ -309,8 +309,7 @@ jobs:
           pnpm store:circuits pull
 
       - name: Verify circuit artifacts match source
-        # This check requires exactly one source-bound build stamp for each of the eight supported
-        # preset/committee pairs before the archive can be created.
+        # Require one source-bound stamp for every pair in the release matrix.
         run: pnpm store:circuits verify-release --source-hash "${{ steps.pull.outputs.source_hash }}"
 
       - name: Create release archive

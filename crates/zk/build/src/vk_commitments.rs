@@ -103,10 +103,15 @@ pub fn prepare(root: &Path, output: &Path) -> Result<()> {
 }
 
 fn sync(root: &Path, output: &Path, update_expected: bool) -> Result<()> {
-    let pairs = crate::build_pairs(root)?
-        .into_iter()
-        .map(|[preset, committee]| collect_pair(output, &preset, &committee))
-        .collect::<Result<Vec<_>>>()?;
+    let mut pairs = Vec::new();
+    for [preset, committee] in crate::build_pairs(root)? {
+        if preset == "sync-secure-8192" {
+            // Sync has two exact role manifests instead of the SS Chonk/leaf catalogue.
+            artifacts::validate_secure_minimum(&output.join(preset).join(committee))?;
+        } else {
+            pairs.push(collect_pair(output, &preset, &committee)?);
+        }
+    }
     let manifest = Manifest {
         format_version: 1,
         pairs,
@@ -158,6 +163,10 @@ pub fn check(root: &Path, request: &Request) -> Result<()> {
     let selected = request.selected_pairs(root)?;
     let mut pairs = Vec::new();
     for [preset, committee] in &selected {
+        if preset == "sync-secure-8192" {
+            artifacts::validate_secure_minimum(&output.join(preset).join(committee))?;
+            continue;
+        }
         let expected = collect_pair(&output, preset, committee)?;
         let stored: Pair = serde_json::from_slice(&fs::read(
             output.join(preset).join(committee).join(PAIR_FILE),
@@ -194,7 +203,10 @@ pub fn qualify(root: &Path, request: &Request) -> Result<()> {
     for [preset, committee] in request.selected_pairs(root)? {
         let pair = output.join(&preset).join(&committee);
         let mut count = 0;
-        for circuit in artifacts::discover(root, request)? {
+        let mut selection = request.clone();
+        selection.preset = crate::PresetSelection::Single(crate::profile(&preset)?);
+        selection.committee = crate::CommitteeSelection::Single(committee.parse()?);
+        for circuit in artifacts::discover(root, &selection)? {
             for (variant, target, _) in artifacts::variants(&circuit) {
                 let directory = pair.join(variant).join(&circuit.group).join(&circuit.name);
                 let compiled = directory.join(format!("{}.json", circuit.package));
@@ -232,6 +244,13 @@ pub fn qualify(root: &Path, request: &Request) -> Result<()> {
                         "Generated verifier differs: {}",
                         source.display()
                     );
+                    if circuit.synchronized_variant.is_some() {
+                        ensure!(
+                            rendered == fs::read_to_string(directory.join("SynchronizedHonk.sol"))?,
+                            "Archived verifier differs: {}",
+                            circuit.name
+                        );
+                    }
                 }
                 count += 1;
             }

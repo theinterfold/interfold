@@ -1012,7 +1012,6 @@ async fn exercise(profile: BfvProfile, prover: Option<&ZkProver>) -> Result<()> 
         });
     }
     stopped?;
-    ensure!(!profile.admission_enabled());
     Ok(())
 }
 

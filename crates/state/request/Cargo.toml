@@ -16,7 +16,7 @@ e3-events = { workspace = true }
 e3-fhe-params = { workspace = true, features = ["abi-encoding"] }
 e3-data = { workspace = true}
 e3-utils = { workspace = true}
-e3-zk-config = { workspace = true }
+e3-zk-config = { workspace = true, features = ["verifier-manifests"] }
 anyhow = { workspace = true }
 serde = { workspace = true }
 serde_json.workspace = true

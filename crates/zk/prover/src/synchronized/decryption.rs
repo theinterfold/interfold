@@ -54,7 +54,7 @@ pub(super) fn child_key(
         .artifacts_dir_for_committee(config.committee)?;
     let dir = prover.circuits_dir(CircuitVariant::Recursive, &namespace);
     let artifacts = vk::load_vk_artifacts(&dir, role)?;
-    let pins = e3_zk_config::synchronized::verifier::SynchronizedChildPins::for_profile(
+    let pins = e3_request::canonical_key::SynchronizedChildPins::for_profile(
         config.profile,
         config.committee,
     )?;

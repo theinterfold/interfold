@@ -503,10 +503,10 @@ on-chain `paramSet` index registered in the Interfold contract:
 | Sepolia testnet   | `'INSECURE_THRESHOLD_64'` and `'SECURE_THRESHOLD_8192'` |
 | Ethereum mainnet  | `'SECURE_THRESHOLD_8192'` only                          |
 
-New requests select `profile: 'ss-insecure-64'` or `profile: 'ss-secure-8192'` together with
-`committeeSize`. The SDK derives the registry slot and protocol/DKG/committee-bound configuration
-ID; do not supply a separate parameter-set or protocol selector. `sync-insecure-64` remains
-disabled.
+New requests select `profile` together with `committeeSize`. SS supports `ss-insecure-64` and
+`ss-secure-8192`; a staged deployment with the matching wrappers also accepts
+`profile: 'sync-secure-8192', committeeSize: 0` (Minimum). The SDK derives the registry slot and
+full configuration ID. `sync-insecure-64` remains disabled.
 
 Use the preset that the target E3 selects. This package includes proof artifacts only for
 `'INSECURE_THRESHOLD_64'`. For secure proof generation, use matching application artifacts such as

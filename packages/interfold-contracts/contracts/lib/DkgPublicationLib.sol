@@ -30,7 +30,7 @@ library DkgPublicationLib {
             .e3CryptoConfigIds(e3Id);
         if (!BfvProtocol.isSynchronizedMinimum(identity)) return false;
         E3 memory e3 = controller.getE3(e3Id);
-        _synchronizedVerifier(
+        synchronizedVerifier(
             address(controller),
             address(e3.pkVerifier),
             identity
@@ -228,7 +228,7 @@ library DkgPublicationLib {
         view
         returns (ISynchronizedDkgPublication.Authority memory authority)
     {
-        ISynchronizedDkgPublicationVerifier verifier = _synchronizedVerifier(
+        ISynchronizedDkgPublicationVerifier verifier = synchronizedVerifier(
             interfold,
             verifierAddress,
             cryptoConfigId
@@ -263,18 +263,23 @@ library DkgPublicationLib {
         _verifyConsent(e3Id, committee, publication.signatures, authority);
     }
 
-    function _synchronizedVerifier(
+    function synchronizedVerifier(
         address interfold,
         address verifierAddress,
         bytes32 cryptoConfigId
-    ) private view returns (ISynchronizedDkgPublicationVerifier verifier) {
+    ) internal view returns (ISynchronizedDkgPublicationVerifier verifier) {
         verifier = ISynchronizedDkgPublicationVerifier(verifierAddress);
+        (bytes32 tree, bytes32 c5) = BfvProtocol.synchronizedMinimumDkgKeys(
+            cryptoConfigId
+        );
         if (
-            !BfvProtocol.isSynchronizedMinimum(cryptoConfigId) ||
+            tree == bytes32(0) ||
             verifier.INTERFOLD() != interfold ||
             verifier.CRYPTO_CONFIG_ID() != cryptoConfigId ||
             verifier.N() != BfvProtocol.MINIMUM_N ||
-            verifier.H() != BfvProtocol.MINIMUM_H
+            verifier.H() != BfvProtocol.MINIMUM_H ||
+            verifier.SETUP_TREE_HASH() != tree ||
+            verifier.C5_KEY_HASH() != c5
         )
             revert ISynchronizedDkgPublication
                 .InvalidSynchronizedDkgPublication();

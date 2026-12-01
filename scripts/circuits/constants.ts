@@ -46,19 +46,20 @@ export const ALL_VARIANTS: CircuitVariant[] = [CIRCUIT_VARIANTS.DEFAULT, CIRCUIT
 export const CIRCUIT_PRESETS = {
   INSECURE_64: 'insecure-64',
   SECURE_8192: 'secure-8192',
+  SYNC_SECURE_8192: 'sync-secure-8192',
 } as const
 
 export type CircuitPreset = (typeof CIRCUIT_PRESETS)[keyof typeof CIRCUIT_PRESETS]
 
-export const ALL_PRESETS: CircuitPreset[] = [CIRCUIT_PRESETS.INSECURE_64, CIRCUIT_PRESETS.SECURE_8192]
+export const ALL_PRESETS = Object.values(CIRCUIT_PRESETS)
 
 /**
  * Maps each preset to the Noir config module it re-exports from `circuits/lib/src/configs/default/mod.nr`.
  */
-export const PRESET_NOIR_CONFIG: Record<CircuitPreset, 'insecure' | 'secure'> = {
+export const PRESET_NOIR_CONFIG = {
   [CIRCUIT_PRESETS.INSECURE_64]: 'insecure',
   [CIRCUIT_PRESETS.SECURE_8192]: 'secure',
-}
+} as const
 
 /**
  * Committee sizes (matches Rust `CiphernodesCommitteeSize`). Selects the active
@@ -107,7 +108,12 @@ export const SUPPORTED_PRESET_COMMITTEE_PAIRS: ReadonlyArray<{
   const seen = new Set<string>()
   return buildPairs.map((pair) => {
     const [preset, committee] = pair as [CircuitPreset, CircuitCommittee]
-    if (pair.length !== 2 || !ALL_PRESETS.includes(preset) || !ALL_COMMITTEES.includes(committee)) {
+    if (
+      pair.length !== 2 ||
+      !ALL_PRESETS.includes(preset) ||
+      !ALL_COMMITTEES.includes(committee) ||
+      (preset === CIRCUIT_PRESETS.SYNC_SECURE_8192 && committee !== 'minimum')
+    ) {
       throw new Error(`Invalid circuit build pair: ${JSON.stringify(pair)}`)
     }
     const key = `${preset}/${committee}`

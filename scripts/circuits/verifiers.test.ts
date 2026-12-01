@@ -16,6 +16,19 @@ test('verifier generation rejects a requested circuit it cannot find', async (t)
   await assert.rejects(generator.generate(), /Cannot find requested circuits: no_such_circuit/)
 })
 
+test('synchronized verifiers require the Minimum archive sources, independently of the active SS pair', async (t) => {
+  const root = fixture(t)
+  const preset = 'sync-secure-8192'
+  const options = { preset, circuits: ['dkg_aggregator'], compile: false }
+  await assert.rejects(new VerifierGenerator(root, { ...options, committee: 'micro' }).generate(), /Minimum only/)
+  const pair = join(root, 'dist/circuits', preset, 'minimum')
+  const directory = join(pair, 'evm/recursive_aggregation/dkg_aggregator')
+  mkdirSync(directory, { recursive: true })
+  writeFileSync(join(pair, '.build-stamp.json'), JSON.stringify({ preset, committee: 'minimum' }))
+  writeFileSync(join(directory, 'SynchronizedHonk.sol'), 'wrong verifier')
+  await assert.rejects(new VerifierGenerator(root, options).generate(), /does not match.*dkg_aggregator/)
+})
+
 // Exercise the existing public generation boundary with synthetic bb output, never real keys/proofs.
 function fixture(t: { after: (fn: () => void) => void }): string {
   const root = mkdtempSync(join(tmpdir(), 'interfold-verifier-transform-'))

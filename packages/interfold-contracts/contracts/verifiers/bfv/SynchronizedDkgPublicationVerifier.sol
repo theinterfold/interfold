@@ -35,20 +35,23 @@ contract SynchronizedDkgPublicationVerifier {
         uint256 committeeN,
         uint256 committeeH
     ) {
+        (bytes32 tree, bytes32 c5) = BfvProtocol.synchronizedMinimumDkgKeys(
+            configId
+        );
         if (
             verifier.code.length == 0 ||
             deployment == address(0) ||
-            !BfvProtocol.isSynchronizedMinimum(configId) ||
-            treeHash == bytes32(0) ||
-            c5Hash == bytes32(0) ||
+            tree == bytes32(0) ||
+            treeHash != tree ||
+            c5Hash != c5 ||
             committeeH != BfvProtocol.MINIMUM_H ||
             committeeN != BfvProtocol.MINIMUM_N
         ) revert InvalidConfiguration();
         CIRCUIT_VERIFIER = ICircuitVerifier(verifier);
         INTERFOLD = deployment;
         CRYPTO_CONFIG_ID = configId;
-        SETUP_TREE_HASH = treeHash;
-        C5_KEY_HASH = c5Hash;
+        SETUP_TREE_HASH = tree;
+        C5_KEY_HASH = c5;
         N = committeeN;
         H = committeeH;
     }

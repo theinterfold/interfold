@@ -53,18 +53,17 @@ examples.
 
 ## To deploy
 
-The draft `SynchronizedDkgPublicationVerifier` is **not** a deployment route or
-an `IPkVerifier` implementation. Its separate registry entry requires H
-recipient signatures and stores versioned SK/key-bundle authority, never SS ESM
-anchors. Synchronized admission remains disabled; do not register this wrapper
-as the SS PK-verifier default. The separate request-context event freezes the
-synchronized wrapper for native signing/recovery. Guarded runtime orchestration,
-human protocol review and separate rollout decisions remain required.
+SS keeps its verifier pair under the BFV scheme ID. For `sync-secure-8192/minimum`
+the owner registers both direct wrappers under the **full configuration ID**.
+Each request snapshots both addresses. The separate registry publication entry
+requires all H recipient signatures and stores versioned SK/key-bundle authority.
+The request-context event identifies the signing wrapper even if defaults rotate.
+The decryption wrapper is bound to that request's registry and C6/C7 keys.
 
-**Do not register `SynchronizedDecryptionVerifier` with `setDecryptionVerifier`
-for BFV.** That owner-only setter checks the threshold, not the proof layout or
-decryption protocol. Installing the synchronized wrapper in the existing SS slot
-would break SS verification.
+For a local staged deployment, build the release matrix and the contracts, run
+`ENABLE_ZK_VERIFICATION=true pnpm deploy:mocks`, then `pnpm stage:minimum-routes`.
+The latter requires `localhost` chain 31337. Production activation is a separate
+[governance cutover](../../docs/architecture/upgrades.md#synchronized-minimum-rollout-proposal-v1-pending-review).
 
 Registry implementations now link `DkgPublicationLib` as well as the existing
 sortition/Poseidon libraries. Preparation scripts record that library address;
@@ -76,7 +75,7 @@ native setup/C5 proofs, generates the matching temporary Honk verifier through
 the canonical generator, and runs the Solidity acceptance test. It needs pinned
 Nargo/BB, solc 0.8.28 and installed workspace dependencies. Ordinary contract
 runs skip the missing prepared fixture rather than use mocks. See
-[proof contracts](../../docs/architecture/proof-statements.md#draft-synchronized-c5publication-boundary-not-admitted)
+[proof contracts](../../docs/architecture/proof-statements.md#synchronized-c5publication-boundary)
 for the caller-authority and deployment limits.
 
 Deployment commands in this README run from `packages/interfold-contracts`. From
@@ -448,9 +447,9 @@ pnpm run hardhat committee:new --network [network]
 ```
 
 The task defaults to the SS profile of the active circuit build. Select another
-with `--profile ss-insecure-64` or `--profile ss-secure-8192`; the profile and
-committee derive the configuration ID and registry slot. Synchronized admission
-is disabled. Unknown or disabled profiles and unregistered parameter sets stop
+with `--profile ss-insecure-64`, `--profile ss-secure-8192` or
+`--profile sync-secure-8192 --committee-size 0`; the profile and
+committee derive the configuration ID and registry slot. Unknown or disabled profiles and unregistered parameter sets stop
 the task before it sends a transaction.
 
 To publish the public key of a committee, run

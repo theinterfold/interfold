@@ -140,7 +140,7 @@ impl Handler<StopForReopen> for Decoded {
 
 impl Chain {
     pub async fn start() -> Result<Self> {
-        let anvil = Anvil::new().chain_id(31337).try_spawn()?;
+        let anvil = Anvil::new().prague().chain_id(31337).try_spawn()?;
         let signer = PrivateKeySigner::from_slice(&anvil.keys()[0].to_bytes())?;
         let provider = ProviderBuilder::new()
             .wallet(signer)
@@ -740,10 +740,7 @@ impl Chain {
                     .is_err());
             }
         }
-        ensure!(
-            recovered_keys.decryption_domains(id).is_none()
-                && !selected.params_profile.admission_enabled()
-        );
+        ensure!(recovered_keys.decryption_domains(id).is_none());
         Box::pin(decryption::qualify(
             self,
             registry,

@@ -79,9 +79,9 @@ fn source_refresh_normalizes_matrix_selections_without_touching_artifacts() {
     );
     let archived = snapshot(&root.join("dist"));
     for [preset, committee] in build_pairs(root).unwrap() {
-        let mut selection = configuration::prepare_selection(
+        let mut selection = configuration::prepare_profile(
             root,
-            super::preset(&preset).unwrap(),
+            super::profile(&preset).unwrap(),
             committee.parse().unwrap(),
             false,
         )
@@ -278,7 +278,7 @@ fn sync_request() -> Request {
 }
 
 #[test]
-fn synchronized_definition_does_not_enable_any_live_build_pair_or_admission() {
+fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     write(
@@ -303,12 +303,26 @@ fn synchronized_definition_does_not_enable_any_live_build_pair_or_admission() {
     }
     let pairs = build_pairs(&repo).unwrap();
     assert_eq!(
-        pairs.len(),
+        pairs
+            .iter()
+            .filter(
+                |pair| profile(&pair[0]).unwrap().protocol() == BfvDecryptionProtocol::SecretShared
+            )
+            .count(),
         BfvPreset::PAIR_PRESETS.len() * CiphernodesCommitteeSize::ALL.len()
     );
-    assert!(pairs
+    let sync: Vec<_> = pairs
         .iter()
-        .all(|pair| profile(&pair[0]).unwrap().protocol() == BfvDecryptionProtocol::SecretShared));
+        .filter(|pair| profile(&pair[0]).unwrap().protocol() == BfvDecryptionProtocol::Synchronized)
+        .collect();
+    assert_eq!(
+        sync,
+        [&["sync-secure-8192".to_owned(), "minimum".to_owned()]]
+    );
+    let mut secure = request();
+    secure.preset = PresetSelection::Single(BfvProfile::SyncDecSecure8192);
+    secure.validate(&repo).unwrap();
+    assert!(BfvProfile::SyncDecSecure8192.admission_enabled());
     assert!(!BfvProfile::SyncDecInsecure64.admission_enabled());
 }
 
@@ -405,6 +419,7 @@ fn synchronized_sources_and_targets_are_isolated_and_missing_descendants_never_f
     candidate.preset = PresetSelection::Single(BfvProfile::SyncDecSecure8192);
     for (op, group, count) in [
         (Operation::DkgCandidate, "dkg", 9),
+        (Operation::QualifyDkgCandidate, "dkg", 9),
         (Operation::DecryptionCandidate, "threshold", 3),
     ] {
         candidate.operation = op;

@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use crate::configuration::{OperationParams, HEADER};
+use alloy_primitives::B256;
 use anyhow::{bail, Context, Result};
 use e3_committee::{CiphernodesCommitteeSize, CommitteeMetadata};
-use e3_fhe_params::{
-    bfv_profile_crypto_config_id, encode_bfv_params, BfvPreset, BfvProfile, BFV_ENCRYPTION_SCHEME,
-    INTERFOLD_BFV_VERSION,
-};
+use e3_fhe_params::{BfvPreset, BfvProfile, BFV_ENCRYPTION_SCHEME, INTERFOLD_BFV_VERSION};
 use e3_zk_config::metadata::CircuitDimensions;
 use e3_zk_config::output_layout::DecryptionAggregatorLayout;
 use std::{
@@ -29,28 +27,6 @@ pub fn solidity(params: &OperationParams) -> Result<String> {
         text.push_str(&format!("\n    uint8 internal constant {label}_PARAM_SET = {param_set};\n    bytes32 internal constant {label}_PARAM_SET_HASH =\n        {:#x};\n", material.parameter_hash));
     }
     for profile in BfvProfile::ALL {
-        if !profile.admission_enabled() {
-            // Identity is not admission. The unactivated publication boundary must reject SS IDs,
-            // even where synchronized and SS threshold parameters are identical.
-            for committee in CiphernodesCommitteeSize::ALL {
-                if !profile.supports_committee(committee) {
-                    continue;
-                }
-                let label = format!("{}_{}", profile.name(), committee)
-                    .replace('-', "_")
-                    .to_uppercase();
-                let identity = profile.crypto_config_id(committee)?;
-                text.push_str(&format!(
-                    "\n    bytes32 internal constant {label}_CONFIG_ID =\n        {identity:#x};\n"
-                ));
-            }
-            continue;
-        }
-        // Admitted Solidity routes currently require the preset-backed SS DKG pair.
-        profile.dkg_preset()?;
-        let material = params.get(profile.threshold_preset());
-        let threshold_bytes = encode_bfv_params(&material.threshold);
-        let dkg_bytes = encode_bfv_params(&material.dkg);
         for committee in CiphernodesCommitteeSize::ALL {
             if !profile.supports_committee(committee) {
                 continue;
@@ -58,13 +34,7 @@ pub fn solidity(params: &OperationParams) -> Result<String> {
             let label = format!("{}_{}", profile.name(), committee)
                 .replace('-', "_")
                 .to_uppercase();
-            let identity = bfv_profile_crypto_config_id(
-                profile.protocol(),
-                &threshold_bytes,
-                &dkg_bytes,
-                committee,
-                profile.statement_version(),
-            );
+            let identity = profile.crypto_config_id(committee)?;
             text.push_str(&format!(
                 "\n    bytes32 internal constant {label}_CONFIG_ID =\n        {identity:#x};\n"
             ));
@@ -85,39 +55,54 @@ pub fn solidity(params: &OperationParams) -> Result<String> {
             field.name.to_uppercase()
         ));
     }
-    // These are the recorded candidate VKs, not inputs supplied by a proof or a deployer.
-    // Snapshotting either Minimum wrapper must bind both children despite the shared outer VK.
+    // The Minimum profiles share outer VKs. Select their descendant pins by request identity.
     text.push_str(
         "
     function isSynchronizedMinimum(bytes32 id) internal pure returns (bool) {
         return
             id == SYNC_INSECURE_64_MINIMUM_CONFIG_ID ||
             id == SYNC_SECURE_8192_MINIMUM_CONFIG_ID;
-    }
-
-    function synchronizedMinimumChildKeys(
-        bytes32 id
-    ) internal pure returns (bytes32, bytes32) {
-",
+    }\n",
     );
-    for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
+    synchronized_keys(
+        &mut text,
+        "synchronizedMinimumDkgKeys",
+        crate::synchronized_candidate::recorded_dkg_pins,
+    )?;
+    synchronized_keys(&mut text, "synchronizedMinimumChildKeys", |profile| {
         let pins = e3_zk_config::synchronized::verifier::SynchronizedChildPins::for_profile(
             profile,
             CiphernodesCommitteeSize::Minimum,
         )?;
+        Ok((pins.c6, pins.c7))
+    })?;
+    text.push_str("}\n");
+    Ok(text)
+}
+
+fn synchronized_keys(
+    text: &mut String,
+    name: &str,
+    keys: impl Fn(BfvProfile) -> Result<(B256, B256)>,
+) -> Result<()> {
+    text.push_str(&format!(
+        "\n    function {name}(
+        bytes32 id
+    ) internal pure returns (bytes32, bytes32) {{\n"
+    ));
+    for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
+        let (first, second) = keys(profile)?;
         let label = profile.name().replace('-', "_").to_uppercase();
         text.push_str(&format!(
             "        if (id == {label}_MINIMUM_CONFIG_ID)
             return (
-                {:#x},
-                {:#x}
-            );\n",
-            pins.c6, pins.c7
+                {first:#x},
+                {second:#x}
+            );\n"
         ));
     }
     text.push_str("        return (bytes32(0), bytes32(0));\n    }\n");
-    text.push_str("}\n");
-    Ok(text)
+    Ok(())
 }
 
 pub fn noir_sources(root: &Path) -> Vec<(PathBuf, String)> {

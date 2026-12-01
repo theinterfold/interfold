@@ -58,6 +58,8 @@ pnpm build:circuits --dry-run
 
 # Get source hash for change detection
 pnpm build:circuits hash
+# Ordered release-matrix identity (distinct from a single pair's stamp)
+pnpm build:circuits hash --preset all --committee all
 
 # Regenerate protocol hashes and config IDs without compiling circuits
 pnpm build:circuits sync-config --preset insecure-64 --committee minimum
@@ -99,12 +101,24 @@ Wildcards preserve manifest order; unsupported explicit pairs fail before tools 
 release matrix is a separate required subset. The Rust builder calls `e3-zk-config` to generate Noir
 configuration; files on disk are derived artifacts, not hand-tuned data.
 
-The legacy `--preset` spelling selects a `BfvProfile`; SS names/paths remain unchanged. Both
-synchronized Minimum definitions are excluded from the live policy. `sync-sources` regenerates their
-configurations and the secure DKG entrypoints without switching SS selectors. Seeded test policies
-can build explicit sync definitions, never a complete/hydrated set or recursive anchors. For real
-DKG proof coverage independent of the build policy, use `pnpm rust:test:sync-dkg:proofs` with pinned
-Nargo/BB; this does not publish or qualify runtime admission.
+The legacy `--preset` spelling selects a `BfvProfile`; SS names/paths remain unchanged.
+`--preset sync-secure-8192 --committee minimum` builds the nine signed-DKG and three decryption
+roles. Both manifests preserve their original qualification bytes. The pair has its own build
+stamp; `pnpm generate:verifiers --preset sync-secure-8192 --committee minimum` uses its two
+archived Honk sources independently of the active SS selection. The insecure synchronized
+profile remains rehearsal-only.
+
+To package a local candidate from a complete matrix without publishing it:
+
+```sh
+pnpm store:circuits prepare-release
+pnpm store:circuits verify-release
+version=$(node -p 'require("./package.json").version')
+(cd dist && tar -czf "circuits-${version}.tar.gz" circuits/)
+```
+
+Pin the SHA-256 of that exact archive with `E3_CIRCUITS_ARCHIVE_SHA256` when building the
+release node. Install it with `interfold noir setup --circuits-archive <archive>`.
 
 ### Synchronized decryption candidates
 
@@ -131,12 +145,15 @@ E3_SYNC_OTHER_PROFILE_EXPORT="$work/insecure" \
 
 Use new paths outside the source tree for the exports. The signed run uses the real registry, mined
 receipts and physically reopened keyshare/collector stores. The secure run needs the insecure proofs
-for the cross-profile rejection checks. `dkg-candidate` rebuilds the nine DKG roles from source,
-derives the complete setup tree and C5 pin, and verifies the exported publication before writing
-`dkg-candidate/manifest.json`. `decryption-candidate` checks the decryption proof from that same
-request. Neither operation changes the installable archive or enables admission.
+for the cross-profile rejection checks. `qualify-dkg-candidate` rebuilds the nine DKG roles from
+source, derives the complete setup tree and C5 pin, and verifies the exported publication before
+writing `dkg-candidate/manifest.json`. It compares the complete artifact records with the committed
+`dkg-publication.json`, including both pins and the generated Solidity checksum. A later checkout
+has its own source stamp; the original stamp is never rewritten. Use `dkg-candidate` to build a new
+candidate for review. `decryption-candidate` checks the decryption proof from that same request.
+Neither operation changes the installable archive or enables admission.
 
-Both profiles are disabled. The two-argument runner proves decryption from native openings. PR CI
+The two-argument runner proves decryption from native openings. PR CI
 type-checks the secure packages, exercises the secure C6 constraints on a small fixture, and
 compares the rebuilt secure C7 recursive VK bytes and field pin with the recorded candidate. Secure
 C6 compilation alone exceeds the 16 GiB proof runner budget; rerun the guarded qualification on a
@@ -158,8 +175,8 @@ hand; the check will reject pushes where they drift from what the generator woul
 
 ### Options
 
-- `--preset <name>` - Profile namespace: `insecure-64` (default), `secure-8192`, or `all` under the
-  live policy
+- `--preset <name>` - Profile namespace: `insecure-64` (default), `secure-8192`,
+  `sync-secure-8192` (Minimum only), or `all`
 - `--committee <name>` - Committee size: `minimum` (default), `micro`, `small`, `large`
 - `--skip-utils-patch` - Skip selecting deployment preset/committee names in
   `packages/interfold-contracts/scripts/utils.ts`
@@ -224,14 +241,7 @@ checks this before it publishes binaries or `circuits-<version>.tar.gz`.
 ```bash
 # Build the required pairs. Push derives the catalogue from the assembled archive
 # and refuses publication if it differs from the checkout.
-pnpm build:circuits --preset insecure-64 --committee minimum
-pnpm build:circuits --preset insecure-64 --committee micro
-pnpm build:circuits --preset insecure-64 --committee small
-pnpm build:circuits --preset insecure-64 --committee large
-pnpm build:circuits --preset secure-8192 --committee minimum
-pnpm build:circuits --preset secure-8192 --committee micro
-pnpm build:circuits --preset secure-8192 --committee small
-pnpm build:circuits --preset secure-8192 --committee large
+pnpm build:circuits --preset all --committee all
 pnpm store:circuits push
 
 # Pull circuits from git branch (used by releases)
@@ -246,7 +256,8 @@ pnpm store:circuits pull --latest
 
 ### Source hash
 
-`pnpm build:circuits hash` prints the hash that gates the published artifacts. It covers the Noir
+`pnpm build:circuits hash --preset all --committee all` derives `SOURCE_HASH` from the named
+pairs and their individual source hashes in matrix order. Each pair's hash covers the Noir
 circuits and the config for the selected preset and committee, shared constants, the pinned nargo
 and bb versions, the Rust configuration, witness and build sources and templates, and the external
 crate pins in `Cargo.lock`. It ignores the generated bound values, Rust `#[cfg(test)]` modules, the
@@ -268,7 +279,8 @@ outside those inputs does not need a circuit rebuild.
   local artifacts. `verify-release` still checks every required pair and build stamp. With
   `--latest`, the command takes the branch tip and does not check `SOURCE_HASH`. Non-release proof
   jobs use `--compatible`: select by the checkout's exact VK catalogue, validate published checksums
-  and recompute the expected VK trees before replacing the local set. A corrupt selected build
+   and recompute the expected VK trees before replacing the local set. An older SS-only build
+   can satisfy this development check, but cannot pass `verify-release`. A corrupt selected build
   fails; the command does not retry older builds to evade validation.
 - **Replace**: `pnpm store:circuits push --replace` rewrites the branch from local `dist/circuits/`;
   use only when intentionally deleting old artifact sets
@@ -283,7 +295,7 @@ Circuits are built locally and stored in a git branch:
 
 1. **Local**: Build circuits and push to branch
 
-`push` runs `prepare-vk-commitments` on the staged eight-pair tree before hashing it. If a pair
+`push` runs `prepare-vk-commitments` on the staged release tree before hashing it. If a pair
 disagrees with the committed catalogue, rebuild the matching artifacts.
 
 ```bash
@@ -384,7 +396,7 @@ pnpm generate:verifiers --no-compile
 `E3_CUSTOM_BB=$(command -v bb) pnpm rust:test:sync-dkg:publication` prepares native DKG/C5 and
 publication proofs, then checks the draft wrapper with solc 0.8.28 and Hardhat. It does not install,
 stamp or publish artifacts or enable a registry route. The caller-authority limits are in
-[proof contracts](../../docs/architecture/proof-statements.md#draft-synchronized-c5publication-boundary-not-admitted).
+[proof contracts](../../docs/architecture/proof-statements.md#synchronized-c5publication-boundary).
 
 On contract qualification failure the Rust test retains its temporary fixture and VKs. Retry only
 that boundary with `pnpm test:sync-dkg:contract <retained-directory>/publication.json`; the
