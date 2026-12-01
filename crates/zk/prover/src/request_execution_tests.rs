@@ -706,6 +706,43 @@ async fn verification_execution_preserves_correlations_and_error_classification(
             if message.contains("C4 verifier process failed") && message.contains(directory))
         );
     }
+
+    // Synchronized C4 has no smudging proof. An SK-only bundle must reach the verifier; a bundle
+    // that carries a smudging proof is a completed rejection.
+    let mut c4a = signed.clone();
+    c4a.payload.proof_type = ProofType::C4aSkShareDecryption;
+    c4a.payload.proof.circuit = e3_zk_config::CircuitName::DkgShareDecryption;
+    let mut c4b = c4a.clone();
+    c4b.payload.proof_type = ProofType::C4bESmShareDecryption;
+    let synchronized_c4 = |signed_e_sm_decryption_proofs| {
+        ComputeRequest::zk(
+            ZkRequest::VerifyShareDecryptionProofs(VerifyShareDecryptionProofsRequest {
+                party_proofs: vec![e3_events::PartyShareDecryptionProofsToVerify {
+                    sender_party_id: 2,
+                    signed_sk_decryption_proof: c4a.clone(),
+                    signed_e_sm_decryption_proofs,
+                }],
+                params_profile: BfvProfile::SyncDecSecure8192,
+                committee_size: CiphernodesCommitteeSize::Minimum,
+            }),
+            CorrelationId::new(),
+            e3_id.clone(),
+        )
+    };
+    let request = synchronized_c4(vec![]);
+    let error = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {}).unwrap_err();
+    assert_eq!(error.request(), &request);
+    assert!(
+        matches!(error.get_err(), ComputeRequestErrorKind::Zk(ZkEventError::ProofGenerationFailed(message))
+        if message.contains("C4 verifier process failed") && message.contains("sync-secure-8192/minimum"))
+    );
+    let request = synchronized_c4(vec![c4b]);
+    let response = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {}).unwrap();
+    let ZkResponse::VerifyShareDecryptionProofs(result) = response.try_into_zk().unwrap() else {
+        panic!("wrong response variant")
+    };
+    assert!(!result.party_results[0].all_verified);
+    assert_eq!(result.party_results[0].sender_party_id, 2);
 }
 
 #[actix::test]
