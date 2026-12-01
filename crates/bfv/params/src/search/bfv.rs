@@ -673,6 +673,14 @@ pub fn construct_qi_for_target_bits(
     None
 }
 
+/// Search for the SS share transport, using the largest first-set prime as its plaintext modulus.
+pub fn bfv_search_second_param(
+    bfv_search_config: &BfvSearchConfig,
+    first: &BfvSearchResult,
+) -> Option<BfvSearchResult> {
+    bfv_search_second_param_with_factor(bfv_search_config, first, 1)
+}
+
 /// Search for a second BFV parameter set with plaintext space derived from the first set.
 ///
 /// The plaintext modulus k is `plaintext_factor` times the maximum qi value of the first set.
@@ -684,7 +692,7 @@ pub fn construct_qi_for_target_bits(
 /// table, which includes 62-bit primes. For a smaller d it holds the 12 largest generated
 /// primes of each bit-length, so the choice is the smallest of those 12, not the smallest
 /// valid prime overall. Returns `None` for factor 0.
-pub fn bfv_search_second_param(
+pub fn bfv_search_second_param_with_factor(
     bfv_search_config: &BfvSearchConfig,
     first: &BfvSearchResult,
     plaintext_factor: u64,
@@ -823,13 +831,11 @@ pub fn bfv_search_second_param(
                 let sel: Vec<PrimeItem> = valid[start..start + num_primes].to_vec();
                 let q = sel.iter().map(|pi| &pi.value).product::<BigUint>();
                 let q_bits = log2_big(&q);
-                let min_selected = sel.iter().map(|p| &p.value).min().unwrap();
-                let gap_bits = log2_big(&(min_selected - &max_qi_first));
+                let headroom = &valid[start].value - &min_qi_second;
 
                 if verbose {
                     println!(
-                        "  {} × {}-bit: log2(q) = {:.2}, min gap = 2^{:.1}",
-                        num_primes, bb, q_bits, gap_bits
+                        "  {num_primes} × {bb}-bit: log2(q) = {q_bits:.2}, min(qi) - 2*k = {headroom}"
                     );
                 }
 
@@ -848,8 +854,7 @@ pub fn bfv_search_second_param(
                 if let Some(res) = finalize_second_param(bfv_search_config, d, sel, k_second) {
                     if verbose {
                         println!(
-                            "\n✓ Found second set: {} × {}-bit, log2(q)={:.2}, gap=2^{:.1}",
-                            num_primes, bb, q_bits, gap_bits
+                            "\n✓ Found second set: {num_primes} × {bb}-bit, log2(q)={q_bits:.2}, min(qi) - 2*k = {headroom}"
                         );
                     }
                     return Some(res);
@@ -1104,7 +1109,7 @@ mod tests {
         );
 
         let second =
-            bfv_search_second_param(&config, &first, 1).expect("insecure DKG set must be feasible");
+            bfv_search_second_param(&config, &first).expect("insecure DKG set must be feasible");
         assert_eq!(second.qi_values(), insecure_64::dkg::MODULI);
         assert_eq!(
             second.k_plain_eff,
@@ -1115,7 +1120,7 @@ mod tests {
             insecure_64::dkg::ERROR1_VARIANCE
         );
 
-        let synchronized = bfv_search_second_param(&config, &first, 2)
+        let synchronized = bfv_search_second_param_with_factor(&config, &first, 2)
             .expect("insecure synchronized DKG set must be feasible");
         assert_eq!(
             synchronized.qi_values(),
@@ -1154,7 +1159,7 @@ mod tests {
         );
 
         let second =
-            bfv_search_second_param(&config, &first, 1).expect("secure DKG set must be feasible");
+            bfv_search_second_param(&config, &first).expect("secure DKG set must be feasible");
         assert_eq!(second.qi_values(), secure_8192::dkg::MODULI);
         assert_eq!(
             second.k_plain_eff,
@@ -1165,7 +1170,7 @@ mod tests {
             secure_8192::dkg::ERROR1_VARIANCE
         );
 
-        let synchronized = bfv_search_second_param(&config, &first, 2)
+        let synchronized = bfv_search_second_param_with_factor(&config, &first, 2)
             .expect("secure synchronized DKG set must be feasible");
         assert_eq!(
             synchronized.qi_values(),

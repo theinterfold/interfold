@@ -12,7 +12,7 @@ use clap::Parser;
 use e3_fhe_params::constants::defaults::DEFAULT_SECURE_LAMBDA;
 use e3_fhe_params::constants::search_defaults::{B, B_CHI, SEARCH_K, SEARCH_N, SEARCH_Z};
 use e3_fhe_params::search::bfv::{
-    bfv_search, bfv_search_second_param, BfvSearchConfig, BfvSearchResult,
+    bfv_search, bfv_search_second_param_with_factor, BfvSearchConfig, BfvSearchResult,
 };
 use e3_fhe_params::search::constants::{DEFAULT_MIN_PRIME_BITS, K_MAX, MIN_MARGIN_BITS};
 use e3_fhe_params::search::prime::{build_prime_items, build_prime_items_for_second};
@@ -322,7 +322,7 @@ fn main() {
         );
     }
 
-    let bfv2_opt = bfv_search_second_param(&config, &bfv, args.second_plaintext_factor);
+    let bfv2_opt = bfv_search_second_param_with_factor(&config, &bfv, args.second_plaintext_factor);
 
     println!();
     println!();
