@@ -89,13 +89,15 @@ proofs. See [AGENTS.md](AGENTS.md) for mathematical/indexing change rules.
 SK-share transport from non-prefix dealers to every full-committee recipient. These are native DKG
 transport tests, not synchronized ciphertext-decryption, C6/C7, or complete proof-chain coverage.
 
-For
-[Micro](https://github.com/theinterfold/interfold/issues/2456#required-syncdec-committee-coverage),
-`micro_noise_and_packed_key_transport_fit_both_profiles` checks the existing secure and rehearsal
-parameter pairs at nine parties, using the preset addition budget. The native noise bound fits the
-C6 representation in each case (145 bits for secure, 48 for rehearsal), and all five dealers' packed
-shares and keys decrypt for all nine recipients. These checks do not require new BFV parameters.
-Micro still needs its own proof artifacts and verifier routes before it can accept requests.
+The
+[Micro and Small checks](https://github.com/theinterfold/interfold/issues/2456#required-syncdec-committee-coverage)
+use the existing parameter pairs at each committee's party count, with the preset addition budget.
+For both committees, the native noise bound matches the circuit calculation and fits the C6 noise
+representation: 145 bits for secure, 48 for rehearsal. Run
+`cargo test --locked -p e3-trbfv --test synchronized noise_and_packed_key_transport -- --show-output`
+to see each exact bound. Micro covers five dealers and all nine recipients; Small covers 14 dealers
+and all 19 recipients. Each size still needs its own proof artifacts and verifier routes, including
+decryption with five designated owners for Micro and ten for Small.
 
 `tests/synchronized_dkg.rs` independently generates native encrypted shares and prepares the actual
 sync C0–C4 inputs through `e3-zk-witness`. Its default test needs no proving tools. With pinned

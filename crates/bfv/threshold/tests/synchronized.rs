@@ -28,12 +28,25 @@ fn native_sync_dkg_transport_preserves_directed_keys_for_nonprefix_dealers() -> 
 
 #[test]
 fn micro_noise_and_packed_key_transport_fit_both_profiles() -> Result<()> {
-    let committee = CiphernodesCommitteeSize::Micro;
+    check_committee_noise_and_transport(CiphernodesCommitteeSize::Micro, &[0, 2, 4, 6, 8])
+}
+
+#[test]
+fn small_noise_and_packed_key_transport_fit_both_profiles() -> Result<()> {
+    // DKG uses all 14 dealers in H, including those outside the ten designated decryptors.
+    let dealers = [0, 2, 3, 4, 6, 7, 8, 10, 11, 12, 14, 15, 16, 18];
+    check_committee_noise_and_transport(CiphernodesCommitteeSize::Small, &dealers)
+}
+
+fn check_committee_noise_and_transport(
+    committee: CiphernodesCommitteeSize,
+    dealers: &[usize],
+) -> Result<()> {
     for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
         let preset = profile.threshold_preset();
         let (threshold, transport) = profile.build_pair()?;
-        // Keep the installed tuple and its encryption variance; a new search at n=9 could
-        // choose a different tuple. The one output still carries the preset's addition budget.
+        // A search at this committee's N could choose another tuple and encryption variance.
+        // Use the installed pair and keep its full addition budget for the one output.
         let search = preset
             .search_defaults()
             .context("missing search defaults")?;
@@ -45,7 +58,11 @@ fn micro_noise_and_packed_key_transport_fit_both_profiles() -> Result<()> {
         )?)?;
         let circuit = pk_generation::Configs::new(preset, &threshold, committee)?;
         let bound = noise.smudging_bound();
-        assert_eq!(bound, &circuit.bounds.e_sm_bound, "{profile}");
+        println!(
+            "{profile}/{committee}: noise bound {bound} ({} bits)",
+            bound.bits()
+        );
+        assert_eq!(bound, &circuit.bounds.e_sm_bound, "{profile}/{committee}");
         if profile == BfvProfile::SyncDecSecure8192 {
             assert!(bound.bits() <= 145, "{profile}: secure C6 noise window");
         } else {
@@ -65,7 +82,7 @@ fn micro_noise_and_packed_key_transport_fit_both_profiles() -> Result<()> {
                 "{profile}"
             );
         }
-        check_directed_key_transport(profile, committee, &[0, 2, 4, 6, 8])?;
+        check_directed_key_transport(profile, committee, dealers)?;
     }
     Ok(())
 }
@@ -78,6 +95,7 @@ fn check_directed_key_transport(
     let mut rng = ChaCha8Rng::seed_from_u64(2456);
     let values = committee.values();
     assert_eq!(dealers.len(), values.h);
+    assert!(dealers.windows(2).all(|pair| pair[0] < pair[1]));
     let (params, transport) = profile.build_pair()?;
     let mut manager = ShareManager::new(values.n, values.threshold, params.clone())?;
 
