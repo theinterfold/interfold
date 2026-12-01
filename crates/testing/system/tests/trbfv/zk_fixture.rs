@@ -65,25 +65,34 @@ fn local_circuits(
 
 /// Create a ZkBackend for integration tests of `preset` and `committee`.
 /// Installs the pair's current local circuits (`dist/circuits`, else a staged `circuits/bin`) when
-/// a local bb is found, as CI does. Otherwise (no current local circuits for the pair, or no local
-/// bb) calls `ensure_installed()` to download bb + circuits.
+/// a local bb is found, as CI does. Otherwise calls `ensure_installed()` to download bb + circuits.
+/// A request benchmark supplies its selected archive and BB; neither may fall back to another.
 pub async fn setup_test_zk_backend(
     preset: BfvPreset,
     committee: CiphernodesCommitteeSize,
+    selected_archive: Option<&Path>,
 ) -> Result<(ZkBackend, tempfile::TempDir)> {
     let temp = get_tempdir()?;
     let noir_dir = temp.path().join("noir");
     let preset_dir = preset.artifacts_dir();
     let committee_dir = committee.as_str();
-    let local = local_circuits(
-        workspace_root(),
-        &preset_dir,
-        committee_dir,
-        &temp.path().join("staged"),
-    )?;
-    // A custom bb (E3_CUSTOM_BB or PATH) is used and checked whether or not local circuits exist.
-    // The installer never replaces a custom binary, so the developer's bb stays untouched.
-    let custom_bb = find_bb().await;
+    let (local, custom_bb) = match selected_archive {
+        Some(archive) => (
+            Some(archive.to_owned()),
+            Some(PathBuf::from(
+                std::env::var_os("E3_CUSTOM_BB").context("missing request benchmark BB")?,
+            )),
+        ),
+        None => (
+            local_circuits(
+                workspace_root(),
+                &preset_dir,
+                committee_dir,
+                &temp.path().join("staged"),
+            )?,
+            find_bb().await,
+        ),
+    };
     let bb = match &custom_bb {
         Some(bb) => BBPath::Custom(bb.clone()),
         None => BBPath::Default(noir_dir.join("bin").join("bb")),
@@ -131,4 +140,81 @@ pub async fn setup_test_zk_backend(
         }
     }
     Ok((backend, temp))
+}
+
+/// Check the private copy after the installer has verified its files against its own manifest.
+pub(super) fn verified_request_archive(
+    installed: &Path,
+    preset: &str,
+    committee: &str,
+    selected: &serde_json::Value,
+) -> Result<serde_json::Value> {
+    let path = installed
+        .join(preset)
+        .join(committee)
+        .join(".build-stamp.json");
+    let mut stamp: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(&path)
+            .with_context(|| format!("read installed stamp {}", path.display()))?,
+    )?;
+    ensure!(
+        stamp["preset"] == preset && stamp["committee"] == committee,
+        "wrong installed request pair"
+    );
+    stamp["manifest_sha256"] = e3_zk_build::checksum(&installed.join("checksums.json"))?.into();
+    ensure!(
+        &stamp == selected,
+        "SS request archive changed: selected {selected}, installed {stamp}"
+    );
+    Ok(stamp)
+}
+
+#[tokio::test]
+async fn ss_request_checks_the_installed_stamp_and_manifest_against_the_parent() -> Result<()> {
+    use serde_json::json;
+    use std::fs;
+
+    let temp = tempfile::tempdir()?;
+    let archive = temp.path().join("archive");
+    let pair = archive.join("secure-8192/minimum");
+    let required: Vec<PathBuf> = serde_json::from_slice(&fs::read(
+        workspace_root().join("crates/zk/prover/required-artifacts.json"),
+    )?)?;
+    for artifact in &required {
+        let dest = pair.join(artifact);
+        fs::create_dir_all(dest.parent().unwrap())?;
+        fs::write(dest, b"fixture")?;
+    }
+    let file = pair.join(".build-stamp.json");
+    let stamp = json!({"preset":"secure-8192","committee":"minimum","sourceHash":"first","builtAt":"original"});
+    fs::write(&file, stamp.to_string())?;
+    e3_zk_build::write_checksums(&archive)?;
+    let mut selected = stamp.clone();
+    selected["manifest_sha256"] = e3_zk_build::checksum(&archive.join("checksums.json"))?.into();
+    let backend = ZkBackend::new(
+        BBPath::Custom(temp.path().join("bb")),
+        temp.path().join("node/circuits"),
+        temp.path().join("node/work"),
+    );
+    let install = || backend.install_circuits_dir(&archive, &[("secure-8192", "minimum")]);
+    let check =
+        || verified_request_archive(&backend.circuits_dir, "secure-8192", "minimum", &selected);
+    install().await?;
+    assert_eq!(check()?, selected);
+    let mut other = stamp.clone();
+    other["builtAt"] = "rebuilt".into();
+    fs::write(&file, other.to_string())?;
+    assert_eq!(
+        check()?,
+        selected,
+        "changing dist must not change the private install"
+    );
+    install().await?;
+    assert!(check().is_err());
+    fs::write(&file, stamp.to_string())?;
+    fs::write(pair.join(&required[0]), b"replacement")?;
+    e3_zk_build::write_checksums(&archive)?;
+    install().await?;
+    assert!(check().is_err());
+    Ok(())
 }
