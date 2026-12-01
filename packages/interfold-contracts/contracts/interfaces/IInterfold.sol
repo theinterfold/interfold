@@ -279,8 +279,8 @@ interface IInterfold {
     /// @param allowed The new allow-list status.
     event FeeTokenAllowed(IERC20 indexed token, bool allowed);
 
-    /// @notice The event MUST be emitted any time an encryption scheme is enabled.
-    /// @param encryptionSchemeId The ID of the encryption scheme that was enabled.
+    /// @notice Emitted when a decryption verifier is installed or replaced for future requests.
+    /// @param encryptionSchemeId The SS scheme ID or the full synchronized configuration ID.
     event EncryptionSchemeEnabled(bytes32 encryptionSchemeId);
 
     /// @notice This event MUST be emitted any time an E3 Program is registered.

@@ -557,7 +557,9 @@ applies. Activation, mixed-version policy and rollback need human review under #
    [Independent crypto review](https://github.com/theinterfold/interfold/issues/2050#issuecomment-7015286864)
    of DKG provenance, PRF equivalence, noise bounds and retry policy, and protocol-owner review of
    [late setup](https://github.com/theinterfold/interfold/issues/2459#issuecomment-6982354376)
-   remain open.
+   remain open. Also resolve the
+   [pre-publication stall with H = `{1,2}`](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7318686595)
+   before activation; late setup after `KeyPublished` is a separate case.
 3. **Cut over only after approval.** The proposed pre-upgrade SS policy is drain, not migration:
    pause new requests, finish SS under its original verifier snapshots, and require `activeE3Count`
    and `unreleasedCommitteeCount` to be zero. Preserve the pre-upgrade binary, artifacts, keys and
@@ -568,11 +570,15 @@ applies. Activation, mixed-version policy and rollback need human review under #
    [shipped 10/2](https://github.com/theinterfold/interfold/pull/2585) without this capability:
    require a new protocol version before activation so old nodes cannot qualify.
 4. **Rollback.** Before activation, retain the prior deployed routes and use matching qualification
-   state. After activation, pause new requests and finish or settle each admitted E3 under its
-   frozen routes and deadlines. Preserve allocated shares and the designated set through failover.
-   Keep the current nodes running until `activeE3Count` and `unreleasedCommitteeCount` are both zero
-   and every node has finished any accusation or slashing work it retains for failed E3s. Then use
-   the [rollback procedure](#rollback-and-evidence) with reviewed routes and compatible state; never
+   state. Once registered, the synchronized verifier pair can be replaced but cannot be cleared.
+   Before activation, [#2588](https://github.com/theinterfold/interfold/issues/2588) must decide
+   whether stopping new SS requests as well as SyncDec is acceptable, or a separately reviewed
+   owner-only way to disable just this route is required. After activation, pause new requests and
+   finish or settle each admitted E3 under its frozen routes and deadlines. Preserve allocated
+   shares and the designated set through failover. Keep the current nodes running until
+   `activeE3Count` and `unreleasedCommitteeCount` are both zero and every node has finished any
+   accusation or slashing work it retains for failed E3s. Then use the
+   [rollback procedure](#rollback-and-evidence) with reviewed routes and compatible state; never
    lower required counters or run an old node against live synchronized allocations.
 
 ### Retiring a BFV profile

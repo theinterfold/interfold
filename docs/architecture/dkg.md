@@ -213,6 +213,12 @@ requires every fixed-H signer to be active, so expulsion cannot authorize a part
 a replacement roster; local proof work may continue until terminal lifecycle delivery. Direct
 expulsion retirement remains an activation prerequisite.
 
+Secure Minimum also has an unresolved stall **before** key publication. In
+[staging request `…6244`](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7318686595),
+H was `{1,2}`. Neither the active aggregator (party 0, outside H) nor the standby (party 1, in H)
+published the key. The missing input or transition has not been identified. Resolve this case under
+#2461 before activation; successful decryption takeover after key publication does not cover it.
+
 Retryable setup storage failures retain the candidate. Retries wait for current-boot effects and
 back off from one to thirty seconds plus jitter, with one journal error per failure episode. Invalid
 saved intents remain untouched. An unexpectedly closed store stops setup attempts for the boot
