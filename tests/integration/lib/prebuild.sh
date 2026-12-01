@@ -34,16 +34,28 @@ if [[ "$LOCAL_BB" != "$REQUIRED_BB" ]]; then
   exit 1
 fi
 
+# Match ZkConfig's pin for this build; the local fixture's digest is not a release pin.
+install_pin="$(jq -r '.circuits_checksums[.required_circuits_version] // empty' "$VERSIONS_JSON")"
+if [[ -n "${E3_CIRCUITS_ARCHIVE_SHA256:-}" ]]; then
+  if [[ ! "$E3_CIRCUITS_ARCHIVE_SHA256" =~ ^[[:xdigit:]]{64}$ ]]; then
+    echo "E3_CIRCUITS_ARCHIVE_SHA256 must be a SHA-256 digest" >&2
+    exit 1
+  fi
+  prover_version="$(cd "$ROOT_DIR" && cargo metadata --locked --no-deps --format-version 1 |
+    jq -er '.packages[] | select(.name == "e3-zk-prover") | .version')"
+  if [[ "$prover_version" == "$REQUIRED_CIRCUITS" ]]; then
+    install_pin="$(printf '%s' "$E3_CIRCUITS_ARCHIVE_SHA256" | tr '[:upper:]' '[:lower:]')"
+  fi
+fi
+
 echo ""
 echo "PREPARING ZK CIRCUITS..."
 echo ""
 
-# The ciphernode generates leaf proofs even when recursive aggregation is skipped.
-# Full-proof runs reuse published artifacts; other runs compile their selected circuits.
-rm -rf "${INTEGRATION_NOIR}/circuits"
-mkdir -p "${INTEGRATION_NOIR}/circuits" "${INTEGRATION_NOIR}/bin"
-
+presets=(insecure-64)
+source_circuits="$ROOT_DIR/dist/circuits"
 if [[ "${FULL_PROOF_AGGREGATION:-false}" == "true" ]]; then
+  presets+=(secure-8192)
   # Compatible pulls validate the published SS catalogue, including on SS-only releases.
   (cd "$ROOT_DIR" && pnpm store:circuits pull --compatible)
   (cd "$ROOT_DIR" && pnpm build:circuits \
@@ -51,11 +63,6 @@ if [[ "${FULL_PROOF_AGGREGATION:-false}" == "true" ]]; then
     --committee minimum \
     --hydrate-bin-only \
     --no-clean-targets)
-  for preset in insecure-64 secure-8192; do
-    mkdir -p "${INTEGRATION_NOIR}/circuits/${preset}"
-    cp -R "${ROOT_DIR}/dist/circuits/${preset}/minimum" \
-      "${INTEGRATION_NOIR}/circuits/${preset}/"
-  done
   # `--check`: verify the committed Honk Solidity verifiers in
   # packages/interfold-contracts/contracts/verifiers/bfv/honk/ match the
   # freshly-built circuits' recursive VKs. Fails loudly on drift instead of
@@ -63,24 +70,47 @@ if [[ "${FULL_PROOF_AGGREGATION:-false}" == "true" ]]; then
   # `pnpm generate:verifiers --write` and commit the diff.
   (cd "$ROOT_DIR" && pnpm generate:verifiers --check --no-compile --no-clean-targets)
 else
-  # C5/C7 final aggregation is skipped, but DKG and decryption leaf proofs
-  # still execute. Build only those two source groups for the fast CI profile.
-  (cd "$ROOT_DIR" && pnpm build:circuits --preset insecure-64 --group dkg,threshold -o "${INTEGRATION_NOIR}/circuits")
+  # Skipping aggregation changes execution, not installation: the node still checks a complete pair.
+  # Let the builder reuse a source-matched pair without rebuilding over the checkout's dist tree.
+  build_dir="$(mktemp -d "${TMPDIR:-/tmp}/interfold-prebuild.XXXXXXXX")"
+  trap 'rm -rf "$build_dir"' EXIT
+  if [[ -d "$source_circuits/insecure-64/minimum" ]]; then
+    mkdir -p "$build_dir/insecure-64"
+    cp -R "$source_circuits/insecure-64/minimum" "$build_dir/insecure-64/"
+  fi
+  source_circuits="$build_dir"
+  (cd "$ROOT_DIR" && pnpm build:circuits --preset insecure-64 --committee minimum \
+    --skip-if-built --output "$source_circuits")
 fi
+
+# Check the installer's SS inventory before replacing a previous fixture.
+required_artifacts="$(jq -er '.[]' "$ROOT_DIR/crates/zk/prover/required-artifacts.json")"
+for preset in "${presets[@]}"; do
+  while IFS= read -r artifact; do
+    if [[ ! -f "$source_circuits/$preset/minimum/$artifact" ]]; then
+      echo "missing required integration circuit: $preset/minimum/$artifact" >&2
+      exit 1
+    fi
+  done <<<"$required_artifacts"
+done
+
+rm -rf "${INTEGRATION_NOIR}/circuits"
+mkdir -p "${INTEGRATION_NOIR}/bin"
+for preset in "${presets[@]}"; do
+  mkdir -p "${INTEGRATION_NOIR}/circuits/$preset"
+  cp -R "$source_circuits/$preset/minimum" "${INTEGRATION_NOIR}/circuits/$preset/"
+done
 
 source "$SCRIPT_DIR/utils.sh"
 (cd "$ROOT_DIR" && pnpm store:circuits checksums --dir "${INTEGRATION_NOIR}/circuits")
-CIRCUITS_MAP="$(jq '.files | with_entries(.value = {file: .key, checksum: .value})' \
-  "${INTEGRATION_NOIR}/circuits/checksums.json")"
-if [[ "$(jq 'length' <<<"$CIRCUITS_MAP")" -eq 0 ]]; then
-  echo "no circuit artifacts found for integration ZK fixtures" >&2
-  exit 1
-fi
-jq -n \
-  --arg bb "$REQUIRED_BB" \
-  --arg circuits "$REQUIRED_CIRCUITS" \
-  --argjson circuit_files "$CIRCUITS_MAP" \
-  '{bb_version: $bb, circuits_version: $circuits, circuits: $circuit_files}' \
+
+jq -e --arg bb "$REQUIRED_BB" --arg circuits "$REQUIRED_CIRCUITS" --arg pin "$install_pin" --args '
+  if (.files | length) == 0 then error("empty integration circuit inventory") else
+    {bb_version: $bb, circuits_version: $circuits,
+     circuits_configurations: ($ARGS.positional | map([., "minimum"])),
+     circuits: (.files | with_entries(.value = {file: .key, checksum: .value}))}
+    + (if $pin == "" then {} else {circuits_install_pin: $pin} end)
+  end' "${presets[@]}" < "${INTEGRATION_NOIR}/circuits/checksums.json" \
   > "${INTEGRATION_NOIR}/version.json"
 cp "$(command -v bb)" "${INTEGRATION_NOIR}/bin/bb"
 chmod +x "${INTEGRATION_NOIR}/bin/bb"
