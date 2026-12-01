@@ -34,8 +34,7 @@ const BB_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// stops delivering data. On node start the download still counts against the startup timeout.
 const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(60);
-/// Without a total deadline a misbehaving endpoint could stream forever. The largest download, the
-/// eight-pair circuit archive, is about 352 MB, so 1 GiB leaves room for growth.
+/// Bound the bytes accepted from a streaming endpoint while leaving room for the full circuit archive.
 const MAX_DOWNLOAD_BYTES: u64 = 1 << 30;
 
 // Release validation and installation use the same per-configuration inventory.
@@ -142,19 +141,31 @@ fn is_plain_relative_path(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-/// The first artifact of the current required inventory that a configuration in `circuits_dir`
-/// lacks, relative to `circuits_dir`. The configurations are `required` and every supported
-/// configuration present on disk, so an extra configuration in a subset archive, or one left by an
-/// earlier installation, must also be complete.
-fn missing_required_artifact(circuits_dir: &Path, required: &[(&str, &str)]) -> Option<String> {
+/// Look up each compiled-in pin by its canonical path, independent of how the filesystem compares
+/// names. Installation has hashed the file at `record.file`; readiness uses that recorded digest.
+fn missing_secure_minimum_pin(inventory: &HashMap<String, CircuitInfo>) -> Option<String> {
+    secure_minimum_checksums().iter().find_map(|(file, pin)| {
+        let path = format!("{}/{}/{file}", SYNC_MINIMUM.0, SYNC_MINIMUM.1);
+        let pinned = inventory
+            .get(&path)
+            .is_some_and(|record| record.file == path && &record.checksum == pin);
+        (!pinned).then_some(path)
+    })
+}
+
+/// Check required pairs and any extra supported pair on disk. Both callers have checked the
+/// presence of *every* file recorded in `inventory`, including files from legacy SS layouts.
+fn missing_required_artifact(
+    circuits_dir: &Path,
+    required: &[(&str, &str)],
+    inventory: &HashMap<String, CircuitInfo>,
+) -> Option<String> {
     let artifacts: Vec<&str> = serde_json::from_str(REQUIRED_ARTIFACTS)
         .expect("invalid required circuit artifact inventory");
     let sync = circuits_dir.join(SYNC_MINIMUM.0).join(SYNC_MINIMUM.1);
     if required.contains(&SYNC_MINIMUM) || sync.is_dir() {
-        for file in secure_minimum_checksums().keys() {
-            if !sync.join(file).is_file() {
-                return Some(format!("{}/{}/{file}", SYNC_MINIMUM.0, SYNC_MINIMUM.1));
-            }
+        if let Some(missing) = missing_secure_minimum_pin(inventory) {
+            return Some(missing);
         }
     }
     let mut configurations: HashSet<PathBuf> = required
@@ -235,7 +246,7 @@ impl ZkBackend {
             }
             pairs
         };
-        match missing_required_artifact(&self.circuits_dir, &required) {
+        match missing_required_artifact(&self.circuits_dir, &required, &version_info.circuits) {
             Some(artifact) => {
                 warn!(%artifact, "installed circuits lack a required artifact");
                 false
@@ -761,7 +772,9 @@ async fn verify_circuits_dir(
         );
     }
 
-    if let Some(missing) = missing_required_artifact(circuits_dir, required_configurations) {
+    if let Some(missing) =
+        missing_required_artifact(circuits_dir, required_configurations, &circuit_infos)
+    {
         return Err(ZkError::CircuitNotFound(missing));
     }
 
@@ -929,6 +942,45 @@ pub(super) mod tests {
 
     fn ss_configurations() -> Vec<(&'static str, &'static str)> {
         archive_configurations(SS_ONLY_ARCHIVES[2])
+    }
+
+    #[test]
+    fn secure_minimum_inventory_binds_each_canonical_file_and_digest() {
+        let mut inventory: HashMap<_, _> = secure_minimum_checksums()
+            .iter()
+            .map(|(name, pin)| {
+                let file = format!("sync-secure-8192/minimum/{name}");
+                let record = CircuitInfo {
+                    file: file.clone(),
+                    checksum: pin.clone(),
+                };
+                (file, record)
+            })
+            .collect();
+        assert_eq!(missing_secure_minimum_pin(&inventory), None);
+
+        let path = "sync-secure-8192/minimum/manifest.json";
+        let mut record = inventory.remove(path).unwrap();
+        inventory.insert("manifest.json".into(), record.clone());
+        assert_eq!(
+            missing_secure_minimum_pin(&inventory).as_deref(),
+            Some(path)
+        );
+
+        record.file = "manifest.json".into();
+        inventory.insert(path.into(), record.clone());
+        assert_eq!(
+            missing_secure_minimum_pin(&inventory).as_deref(),
+            Some(path)
+        );
+
+        record.file = path.into();
+        record.checksum = sha256_hex(b"previous release");
+        inventory.insert(path.into(), record);
+        assert_eq!(
+            missing_secure_minimum_pin(&inventory).as_deref(),
+            Some(path)
+        );
     }
 
     #[tokio::test]
