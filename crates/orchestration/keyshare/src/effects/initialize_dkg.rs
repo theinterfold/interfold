@@ -3,6 +3,8 @@
 //! Ciphernode selection, BFV key setup, and initial TrBFV requests.
 
 use super::*;
+use e3_fhe_params::BfvDecryptionProtocol;
+use e3_trbfv::gen_pk_share_and_sk_sss::SynchronizedDkgGeneration;
 
 /// The delay before a selection whose BFV keypair record failed records the keypair again.
 pub(crate) const BFV_KEY_RECORD_RETRY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -282,32 +284,34 @@ impl ThresholdKeyshare {
         );
 
         let threshold_preset = self.params_profile.threshold_preset();
-        let defaults = threshold_preset
-            .search_defaults()
-            .ok_or_else(|| anyhow!("No search defaults for {:?}", threshold_preset))?;
+        // SS sizes its smudging noise for z inputs; synchronized DKG binds a single output.
+        let (num_ciphertexts, synchronized) = match self.params_profile.protocol() {
+            BfvDecryptionProtocol::SecretShared => {
+                let defaults = threshold_preset
+                    .search_defaults()
+                    .ok_or_else(|| anyhow!("No search defaults for {:?}", threshold_preset))?;
+                (defaults.z as usize, None)
+            }
+            BfvDecryptionProtocol::Synchronized => {
+                let context =
+                    crate::synchronized::proof_context(&selected, self.interfold_address)?;
+                let generation = SynchronizedDkgGeneration {
+                    profile: self.params_profile,
+                    committee: state.committee_size()?,
+                    owner: context.party_id,
+                    setup_binding: crate::synchronized::setup_binding(&context, &e3_id)?,
+                };
+                (1, Some(generation))
+            }
+        };
 
         let event = ComputeRequest::trbfv(
             TrBFVRequest::GenPkShareAndSkSss(GenPkShareAndSkSssRequest {
                 trbfv_config,
                 crp,
                 lambda: threshold_preset.lambda_config(),
-                num_ciphertexts: defaults.z as usize,
-                synchronized: if self.params_profile.protocol()
-                    == e3_fhe_params::BfvDecryptionProtocol::Synchronized
-                {
-                    let context =
-                        crate::synchronized::proof_context(&selected, self.interfold_address)?;
-                    Some(
-                        e3_trbfv::gen_pk_share_and_sk_sss::SynchronizedDkgGeneration {
-                            profile: self.params_profile,
-                            committee: state.committee_size()?,
-                            owner: context.party_id,
-                            setup_binding: crate::synchronized::setup_binding(&context, &e3_id)?,
-                        },
-                    )
-                } else {
-                    None
-                },
+                num_ciphertexts,
+                synchronized,
             }),
             CorrelationId::new(),
             e3_id,
