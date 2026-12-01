@@ -89,6 +89,14 @@ proofs. See [AGENTS.md](AGENTS.md) for mathematical/indexing change rules.
 SK-share transport from non-prefix dealers to every full-committee recipient. These are native DKG
 transport tests, not synchronized ciphertext-decryption, C6/C7, or complete proof-chain coverage.
 
+For
+[Micro](https://github.com/theinterfold/interfold/issues/2456#required-syncdec-committee-coverage),
+`micro_noise_and_packed_key_transport_fit_both_profiles` checks the existing secure and rehearsal
+parameter pairs at nine parties, using the preset addition budget. The native noise bound fits the
+C6 representation in each case (145 bits for secure, 48 for rehearsal), and all five dealers' packed
+shares and keys decrypt for all nine recipients. These checks do not require new BFV parameters.
+Micro still needs its own proof artifacts and verifier routes before it can accept requests.
+
 `tests/synchronized_dkg.rs` independently generates native encrypted shares and prepares the actual
 sync C0–C4 inputs through `e3-zk-witness`. Its default test needs no proving tools. With pinned
 Nargo/BB, `pnpm rust:test:sync-dkg:proofs` additionally proves leaves and draft dealer/recipient
