@@ -348,6 +348,28 @@ fn threshold_share_pending(e3_id: E3id, marker: u8) -> ThresholdSharePending {
     }
 }
 
+fn share_encryption_request(
+    dkg_input_type: DkgInputType,
+    recipient_party_id: usize,
+    row_index: usize,
+    esi_index: usize,
+) -> ShareEncryptionProofRequest {
+    ShareEncryptionProofRequest {
+        share_row_raw: SensitiveBytes::from_encrypted(&[]),
+        ciphertext_raw: ArcBytes::from_bytes(&[]),
+        recipient_pk_raw: ArcBytes::from_bytes(&[]),
+        u_rns_raw: SensitiveBytes::from_encrypted(&[]),
+        e0_rns_raw: SensitiveBytes::from_encrypted(&[]),
+        e1_rns_raw: SensitiveBytes::from_encrypted(&[]),
+        dkg_input_type,
+        params_profile: e3_fhe_params::BfvProfile::SsInsecure64,
+        committee_size: CiphernodesCommitteeSize::Minimum,
+        recipient_party_id,
+        row_index,
+        esi_index,
+    }
+}
+
 fn recovered_threshold_proofs(e3_id: E3id, count: usize) -> HashMap<E3id, BTreeMap<usize, Proof>> {
     let proofs = (1..=count)
         .map(|seq| {
@@ -508,66 +530,88 @@ async fn restart_dispatches_only_missing_threshold_proofs() -> Result<()> {
 
 #[actix::test]
 async fn threshold_shares_carry_each_recipients_c3_proofs_in_row_order() -> Result<()> {
-    // A recipient checks C3 proof i against row i of the dealer's C2 message, so the proofs must
-    // leave in row order, not in the order they completed or were stored.
     const ROWS: usize = 8;
+    const NOISE_SHARES: usize = 2;
     const C3_START: usize = 4;
     let EventFixture { bus, history, .. } = EventFixture::new()?;
-    // Signed proof payloads encode the E3 id as a uint256.
     let e3_id = E3id::new("2587", 1);
     let mut plan = threshold_share_pending(e3_id.clone(), 0x11);
-    let recipient_share = serde_json::to_value(e3_trbfv::shares::BfvEncryptedShare::default())?;
-    plan.full_share = Arc::new(ThresholdShare {
-        party_id: 0,
-        pk_share: ArcBytes::from_bytes(&[0x11]),
-        sk_sss: serde_json::from_value(serde_json::json!({ "shares": [null, recipient_share] }))?,
-        esi_sss: vec![],
-    });
-    plan.recipient_party_ids = vec![0, 1];
-    plan.sk_share_encryption_requests = (0..ROWS)
-        .map(|row_index| ShareEncryptionProofRequest {
-            share_row_raw: SensitiveBytes::from_encrypted(&[]),
-            ciphertext_raw: ArcBytes::from_bytes(&[]),
-            recipient_pk_raw: ArcBytes::from_bytes(&[]),
-            u_rns_raw: SensitiveBytes::from_encrypted(&[]),
-            e0_rns_raw: SensitiveBytes::from_encrypted(&[]),
-            e1_rns_raw: SensitiveBytes::from_encrypted(&[]),
-            dkg_input_type: DkgInputType::SecretKey,
-            params_profile: e3_fhe_params::BfvProfile::SsInsecure64,
-            committee_size: CiphernodesCommitteeSize::Minimum,
-            recipient_party_id: 1,
-            row_index,
-            esi_index: 0,
+    let recipient_share = e3_trbfv::shares::BfvEncryptedShare::default();
+    let encrypted: BfvEncryptedShares = serde_json::from_value(
+        serde_json::json!({ "shares": [null, recipient_share, recipient_share] }),
+    )?;
+    let full_share = Arc::make_mut(&mut plan.full_share);
+    full_share.sk_sss = encrypted.clone();
+    full_share.esi_sss = vec![encrypted; NOISE_SHARES];
+    plan.own_esi_shares_raw = vec![SensitiveBytes::from_encrypted(&[]); NOISE_SHARES];
+    plan.recipient_party_ids = vec![0, 1, 2];
+
+    // Interleave both recipients and reverse row and noise indices. Replaying proofs in request
+    // order must still publish each recipient's C3a by row and C3b by (noise index, row).
+    for row in (0..ROWS).rev() {
+        for recipient in [1, 2] {
+            let sk = share_encryption_request(DkgInputType::SecretKey, recipient, row, 0);
+            plan.sk_share_encryption_requests.push(sk);
+            for esi in (0..NOISE_SHARES).rev() {
+                let esm =
+                    share_encryption_request(DkgInputType::SmudgingNoise, recipient, row, esi);
+                plan.e_sm_share_encryption_requests.push(esm);
+            }
+        }
+    }
+    // The recovered fixture tags each proof with its sequence number. Keep the corresponding
+    // request slots so we can identify the signed proofs in the published envelopes.
+    let slots: Vec<_> = plan
+        .sk_share_encryption_requests
+        .iter()
+        .chain(&plan.e_sm_share_encryption_requests)
+        .map(|r| {
+            (
+                r.dkg_input_type,
+                r.recipient_party_id,
+                r.esi_index,
+                r.row_index,
+            )
         })
         .collect();
-    // Every proof is already complete; each C3 proof's bytes name its seq, and so its row.
     let mut actor =
         ProofRequestActor::new(&bus, PrivateKeySigner::random(), true).with_recovered_inner_proofs(
-            recovered_threshold_proofs(e3_id.clone(), C3_START - 1 + ROWS),
+            recovered_threshold_proofs(e3_id, C3_START - 1 + slots.len()),
         );
-    let mut ctx = Context::new();
-    actor.handle_threshold_share_pending(TypedEvent::new(plan.clone(), test_ctx(plan)), &mut ctx);
-    // Signing and publication run on the actor.
-    let _actor = ctx.run(actor);
-
-    actix::clock::sleep(std::time::Duration::from_millis(20)).await;
+    actor.handle_threshold_share_pending(
+        TypedEvent::new(plan.clone(), test_ctx(plan)),
+        &mut Context::new(),
+    );
+    bus.flush_event_pipeline().await?;
     let events = history.send(GetEvents::<InterfoldEvent>::new()).await?;
-    let shares: Vec<_> = events
+    let mut shares: Vec<_> = events
         .iter()
         .filter_map(|event| match event.get_data() {
             InterfoldEventData::ThresholdShareCreated(share) => Some(share),
             _ => None,
         })
         .collect();
-    assert_eq!(shares.len(), 1);
-    assert_eq!(shares[0].target_party_id, 1);
-    let rows: Vec<u8> = shares[0]
-        .signed_c3a_proofs
-        .iter()
-        .map(|signed| signed.payload.proof.data[0])
-        .collect();
-    let expected: Vec<u8> = (C3_START..C3_START + ROWS).map(|seq| seq as u8).collect();
-    assert_eq!(rows, expected);
+    shares.sort_by_key(|share| share.target_party_id);
+    assert_eq!(shares.len(), 2);
+    let signed_slots = |proofs: &[SignedProofPayload]| {
+        proofs
+            .iter()
+            .map(|p| slots[usize::from(p.payload.proof.data[0]) - C3_START])
+            .collect::<Vec<_>>()
+    };
+    for (share, recipient) in shares.into_iter().zip([1, 2]) {
+        assert_eq!(share.target_party_id, recipient as u64);
+        let sk: Vec<_> = (0..ROWS)
+            .map(|row| (DkgInputType::SecretKey, recipient, 0, row))
+            .collect();
+        let esm: Vec<_> = (0..NOISE_SHARES)
+            .flat_map(|esi| {
+                (0..ROWS).map(move |row| (DkgInputType::SmudgingNoise, recipient, esi, row))
+            })
+            .collect();
+        assert_eq!(signed_slots(&share.signed_c3a_proofs), sk);
+        assert_eq!(signed_slots(&share.signed_c3b_proofs), esm);
+    }
     Ok(())
 }
 
@@ -607,29 +651,15 @@ async fn invalid_protocol_plan_does_not_retire_existing_correlations() -> Result
 async fn a_work_plan_larger_than_the_admission_window_is_dispatched_in_full() -> Result<()> {
     let EventFixture { bus, history, .. } = EventFixture::new()?;
     let _actor = ProofRequestActor::setup(&bus, PrivateKeySigner::random(), false);
-    let encryption = |recipient_party_id, dkg_input_type| ShareEncryptionProofRequest {
-        share_row_raw: SensitiveBytes::from_encrypted(&[]),
-        ciphertext_raw: ArcBytes::from_bytes(&[]),
-        recipient_pk_raw: ArcBytes::from_bytes(&[]),
-        u_rns_raw: SensitiveBytes::from_encrypted(&[]),
-        e0_rns_raw: SensitiveBytes::from_encrypted(&[]),
-        e1_rns_raw: SensitiveBytes::from_encrypted(&[]),
-        dkg_input_type,
-        params_profile: e3_fhe_params::BfvProfile::SsInsecure64,
-        committee_size: CiphernodesCommitteeSize::Minimum,
-        recipient_party_id,
-        row_index: 0,
-        esi_index: 0,
-    };
     // The admission window holds at most MAILBOX_LIMIT_LARGE events.
     let recipients = 1..=MAILBOX_LIMIT_LARGE / 2;
     let mut plan = threshold_share_pending(E3id::new("larger-than-the-window", 1), 0x11);
     plan.sk_share_encryption_requests = recipients
         .clone()
-        .map(|party| encryption(party, DkgInputType::SecretKey))
+        .map(|party| share_encryption_request(DkgInputType::SecretKey, party, 0, 0))
         .collect();
     plan.e_sm_share_encryption_requests = recipients
-        .map(|party| encryption(party, DkgInputType::SmudgingNoise))
+        .map(|party| share_encryption_request(DkgInputType::SmudgingNoise, party, 0, 0))
         .collect();
     // The canonical seq order: C1, C2a, C2b, then the C3a and C3b rows.
     let planned: Vec<_> = [

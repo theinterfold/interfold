@@ -680,41 +680,14 @@ async fn verification_execution_preserves_correlations_and_error_classification(
             result.party_results[0].failed_signed_payload.as_ref(),
             Some(&wrong)
         );
-
-        let mut c4a = signed.clone();
-        c4a.payload.proof_type = ProofType::C4aSkShareDecryption;
-        c4a.payload.proof.circuit = e3_zk_config::CircuitName::DkgShareDecryption;
-        let mut c4b = c4a.clone();
-        c4b.payload.proof_type = ProofType::C4bESmShareDecryption;
-        let request = ComputeRequest::zk(
-            ZkRequest::VerifyShareDecryptionProofs(VerifyShareDecryptionProofsRequest {
-                party_proofs: vec![e3_events::PartyShareDecryptionProofsToVerify {
-                    sender_party_id: 2,
-                    signed_sk_decryption_proof: c4a,
-                    signed_e_sm_decryption_proofs: vec![c4b],
-                }],
-                params_profile: profile,
-                committee_size: CiphernodesCommitteeSize::Minimum,
-            }),
-            CorrelationId::new(),
-            e3_id.clone(),
-        );
-        let error = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {}).unwrap_err();
-        assert_eq!(error.request(), &request);
-        assert!(
-            matches!(error.get_err(), ComputeRequestErrorKind::Zk(ZkEventError::ProofGenerationFailed(message))
-            if message.contains("C4 verifier process failed") && message.contains(directory))
-        );
     }
 
-    // Synchronized C4 has no smudging proof. An SK-only bundle must reach the verifier; a bundle
-    // that carries a smudging proof is a completed rejection.
-    let mut c4a = signed.clone();
+    let mut c4a = signed;
     c4a.payload.proof_type = ProofType::C4aSkShareDecryption;
     c4a.payload.proof.circuit = e3_zk_config::CircuitName::DkgShareDecryption;
     let mut c4b = c4a.clone();
     c4b.payload.proof_type = ProofType::C4bESmShareDecryption;
-    let synchronized_c4 = |signed_e_sm_decryption_proofs| {
+    let c4_request = |params_profile, signed_e_sm_decryption_proofs| {
         ComputeRequest::zk(
             ZkRequest::VerifyShareDecryptionProofs(VerifyShareDecryptionProofsRequest {
                 party_proofs: vec![e3_events::PartyShareDecryptionProofsToVerify {
@@ -722,27 +695,62 @@ async fn verification_execution_preserves_correlations_and_error_classification(
                     signed_sk_decryption_proof: c4a.clone(),
                     signed_e_sm_decryption_proofs,
                 }],
-                params_profile: BfvProfile::SyncDecSecure8192,
+                params_profile,
                 committee_size: CiphernodesCommitteeSize::Minimum,
             }),
             CorrelationId::new(),
             e3_id.clone(),
         )
     };
-    let request = synchronized_c4(vec![]);
-    let error = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {}).unwrap_err();
-    assert_eq!(error.request(), &request);
-    assert!(
-        matches!(error.get_err(), ComputeRequestErrorKind::Zk(ZkEventError::ProofGenerationFailed(message))
-        if message.contains("C4 verifier process failed") && message.contains("sync-secure-8192/minimum"))
-    );
-    let request = synchronized_c4(vec![c4b]);
-    let response = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {}).unwrap();
-    let ZkResponse::VerifyShareDecryptionProofs(result) = response.try_into_zk().unwrap() else {
-        panic!("wrong response variant")
-    };
-    assert!(!result.party_results[0].all_verified);
-    assert_eq!(result.party_results[0].sender_party_id, 2);
+    // A correctly shaped C4 bundle reaches the missing VK for its own profile.
+    for (profile, smudging, directory) in [
+        (
+            BfvProfile::SsInsecure64,
+            vec![c4b.clone()],
+            "insecure-64/minimum",
+        ),
+        (
+            BfvProfile::SsSecure8192,
+            vec![c4b.clone()],
+            "secure-8192/minimum",
+        ),
+        (
+            BfvProfile::SyncDecSecure8192,
+            vec![],
+            "sync-secure-8192/minimum",
+        ),
+    ] {
+        let request = c4_request(profile, smudging);
+        let error = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {}).unwrap_err();
+        assert_eq!(error.request(), &request);
+        let expected_dir = temp.path().join("circuits").join(directory);
+        assert!(
+            matches!(error.get_err(), ComputeRequestErrorKind::Zk(ZkEventError::ProofGenerationFailed(message))
+            if message.contains("C4 verifier process failed") && message.contains(expected_dir.to_string_lossy().as_ref()))
+        );
+    }
+    // SS requires a smudging proof; SyncDec forbids one. Both reject the wrong shape before VK lookup.
+    for (profile, smudging) in [
+        (BfvProfile::SsInsecure64, vec![]),
+        (BfvProfile::SsSecure8192, vec![]),
+        (BfvProfile::SyncDecSecure8192, vec![c4b]),
+    ] {
+        let request = c4_request(profile, smudging);
+        let response = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {})
+            .expect("an invalid C4 bundle shape should be rejected before VK lookup");
+        assert_eq!(response.correlation_id, request.correlation_id);
+        assert_eq!(response.e3_id, request.e3_id);
+        let ZkResponse::VerifyShareDecryptionProofs(result) = response.try_into_zk().unwrap()
+        else {
+            panic!("wrong response variant")
+        };
+        let [party] = result.party_results.as_slice() else {
+            panic!("expected one C4 verdict for {profile:?}")
+        };
+        assert_eq!(party.sender_party_id, 2);
+        assert!(!party.all_verified);
+        assert!(party.failed_signed_payload.is_none());
+    }
 }
 
 #[actix::test]
