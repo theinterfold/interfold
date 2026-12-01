@@ -3,8 +3,8 @@
 The manifests identify the two parts of the same signed request: DKG publication and decryption of
 one ciphertext by two designated parties. Select by the request's full `cryptoConfigId`, committee,
 circuit group/role and verifier target. The release builder packages the secure Minimum artifacts
-and both original manifests; their historical `admissionEnabled` fields describe the rehearsal.
-The insecure profile remains rehearsal-only.
+and both original manifests; their historical `admissionEnabled` fields describe the rehearsal. The
+insecure profile remains rehearsal-only.
 
 The [Minimum coexistence rehearsal](minimum-coexistence.md) records the tested SS archives,
 post-#2542 synchronized proofs, verifier routing and remaining qualification limits.

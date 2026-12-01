@@ -36,6 +36,12 @@ pub struct Stamp {
     pub built_at: String,
 }
 
+impl Stamp {
+    fn identifies(&self, preset: &str, committee: &str) -> bool {
+        self.preset == preset && self.committee == committee && !self.source_hash.is_empty()
+    }
+}
+
 pub fn discover(root: &Path, request: &Request) -> Result<Vec<Circuit>> {
     let profile = match request.preset {
         PresetSelection::Single(profile) => profile,
@@ -342,7 +348,7 @@ pub fn hydration_stamp(
     }
     let stamp =
         read_stamp(&pair.join(".build-stamp.json"))?.context("Artifact pair has no build stamp")?;
-    if stamp.preset != preset || stamp.committee != committee || stamp.source_hash.is_empty() {
+    if !stamp.identifies(preset, committee) {
         bail!("Artifact stamp does not identify {preset}/{committee}");
     }
     if profile(preset)? == BfvProfile::SyncDecSecure8192 {
@@ -373,9 +379,7 @@ pub fn dist_current(
     }
     Ok(
         read_stamp(&pair.join(".build-stamp.json"))?.is_some_and(|stamp| {
-            stamp.preset == preset
-                && stamp.committee == committee
-                && hash.is_none_or(|hash| stamp.source_hash == hash)
+            stamp.identifies(preset, committee) && hash.is_none_or(|hash| stamp.source_hash == hash)
         }) && if profile(preset)? == BfvProfile::SyncDecSecure8192 {
             committee == "minimum" && validate_secure_minimum(pair).is_ok()
         } else {
@@ -391,9 +395,7 @@ pub fn bin_current(root: &Path, preset: &str, committee: &str, hash: Option<&str
         return Ok(false);
     }
     let stamped = read_active_stamp(root)?.is_some_and(|stamp| {
-        stamp.preset == preset
-            && stamp.committee == committee
-            && hash.is_none_or(|hash| stamp.source_hash == hash)
+        stamp.identifies(preset, committee) && hash.is_none_or(|hash| stamp.source_hash == hash)
     });
     Ok(stamped && bin_markers(root)?.iter().all(|path| path.is_file()))
 }
@@ -894,42 +896,44 @@ pub fn checksums(dir: &Path) -> Result<()> {
     )
 }
 
-pub fn build(root: &Path, request: &Request) -> Result<()> {
-    // The shared build policy rejects disabled pairs before any tool run or write.
-    request.validate(root)?;
-    let pairs = request.selected_pairs(root)?;
+pub(super) fn selected_circuits(
+    root: &Path,
+    request: &Request,
+) -> Result<Vec<(Request, Vec<Circuit>)>> {
     let mut selections = Vec::new();
-    for selected in pairs {
+    for [preset, committee] in request.selected_pairs(root)? {
         let mut selected_request = request.clone();
-        selected_request.preset = PresetSelection::Single(profile(&selected[0])?);
-        selected_request.committee = CommitteeSelection::Single(selected[1].parse()?);
+        selected_request.preset = PresetSelection::Single(profile(&preset)?);
+        selected_request.committee = CommitteeSelection::Single(committee.parse()?);
         let circuits = discover(root, &selected_request)?;
         if circuits.is_empty() {
-            bail!(
-                "No circuits match the build selection for {}/{}",
-                selected[0],
-                selected[1]
-            );
+            bail!("No circuits match the build selection for {preset}/{committee}");
         }
-        selections.push((selected, selected_request, circuits));
+        selections.push((selected_request, circuits));
     }
+    Ok(selections)
+}
+
+pub fn build(root: &Path, request: &Request) -> Result<()> {
+    request.validate(root)?;
+    let selections = selected_circuits(root, request)?;
     // A dry run only reads the selection; it needs no tools and writes nothing.
     if request.dry_run {
-        for (_, _, circuits) in selections {
+        for (_, circuits) in selections {
             for circuit in circuits {
                 println!("{}/{}", circuit.group, circuit.name);
             }
         }
         return Ok(());
     }
-    let output = request.output_dir(root);
+    let output = request.absolute_output_dir(root)?;
     let mut built = 0;
     let mut errors = Vec::new();
     let mut first_hash = None;
-    for (selected, selected_request, circuits) in selections {
-        let preset_name = selected[0].as_str();
-        let committee = selected[1].as_str();
+    for (selected_request, circuits) in selections {
         let selected_profile = selected_request.single_profile()?;
+        let preset_name = selected_profile.artifacts_namespace();
+        let committee = selected_request.single_committee()?.as_str();
         let pair = output.join(preset_name).join(committee);
         let mut started = false;
         let result = (|| -> Result<()> {

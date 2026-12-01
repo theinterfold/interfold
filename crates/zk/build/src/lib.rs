@@ -373,6 +373,11 @@ impl Request {
             .clone()
             .unwrap_or_else(|| root.join("dist/circuits"))
     }
+
+    /// External tools run from the checkout or a package, not necessarily the caller's directory.
+    fn absolute_output_dir(&self, root: &Path) -> Result<PathBuf> {
+        std::path::absolute(self.output_dir(root)).context("Resolve circuit output directory")
+    }
 }
 
 impl PresetSelection {

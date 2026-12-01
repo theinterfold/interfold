@@ -7,7 +7,19 @@
 
 import { execFileSync, execSync } from 'child_process'
 import { createHash } from 'crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs'
 import { dirname, join, relative, resolve } from 'path'
 import { isDeepStrictEqual } from 'node:util'
 import type { CircuitCommittee, CircuitPreset } from './constants'
@@ -24,6 +36,10 @@ const METADATA_FILES = new Set(['.git', 'SOURCE_HASH', 'SHA256SUMS', 'checksums.
 export const RELEASE_REQUIRED_PAIRS = supportedConfigurations.map(
   ([preset, committee]) => [preset as CircuitPreset, committee as CircuitCommittee] as const,
 )
+const SYNC_MINIMUM_FILES = new Set([
+  ...requiredArtifactMarkers('sync-secure-8192', 'minimum'),
+  join('sync-secure-8192', 'minimum', '.build-stamp.json'),
+])
 
 const run = (cmd: string, cwd = ROOT) => execSync(cmd, { encoding: 'utf-8', cwd, stdio: 'pipe' }).trim()
 const runV = (cmd: string, cwd = ROOT) => execSync(cmd, { cwd, stdio: 'inherit' })
@@ -49,11 +65,17 @@ function copyArtifactsInto(target: string): void {
 function artifactFiles(dir: string, base = dir): string[] {
   const files: string[] = []
   for (const entry of readdirSync(dir)) {
-    if (METADATA_FILES.has(entry)) continue
     const full = join(dir, entry)
-    const stat = statSync(full)
-    if (stat.isDirectory()) files.push(...artifactFiles(full, base))
-    else if (stat.isFile()) files.push(relative(base, full))
+    const file = relative(base, full)
+    const synchronized = file.startsWith('sync-')
+    if (!synchronized && METADATA_FILES.has(entry)) continue
+    const stat = synchronized ? lstatSync(full) : statSync(full)
+    if (stat.isDirectory()) {
+      files.push(...artifactFiles(full, base))
+      continue
+    }
+    if (synchronized && (!stat.isFile() || !SYNC_MINIMUM_FILES.has(file))) throw new Error(`Unexpected synchronized artifact: ${file}`)
+    if (stat.isFile()) files.push(file)
   }
   return files.sort()
 }
@@ -89,6 +111,7 @@ export function validateChecksums(dir: string): void {
   if (manifest.algorithm !== 'sha256') throw new Error('checksums.json must use sha256')
   const files = Object.entries(manifest.files ?? {})
   if (files.length === 0) throw new Error('checksums.json lists no files')
+  const artifacts = artifactFiles(dir)
   const listed = new Set<string>()
   for (const [file, digest] of files) {
     if (file.startsWith('/') || file.split('/').some((part) => part === '' || part === '.' || part === '..')) {
@@ -100,7 +123,7 @@ export function validateChecksums(dir: string): void {
     if (actual !== digest) throw new Error(`checksums.json has the wrong digest for ${file}`)
     listed.add(file)
   }
-  for (const file of artifactFiles(dir)) {
+  for (const file of artifacts) {
     if (!file.endsWith('.build-stamp.json') && !listed.has(file)) {
       throw new Error(`checksums.json does not list ${file}`)
     }

@@ -117,7 +117,7 @@ the release node against the exact archive:
 pnpm store:circuits prepare-release
 pnpm store:circuits verify-release
 version=$(node -p 'require("./package.json").version')
-(cd dist && tar -czf "circuits-${version}.tar.gz" circuits/)
+(cd dist && COPYFILE_DISABLE=1 tar -czf "circuits-${version}.tar.gz" circuits/)
 archive="$PWD/dist/circuits-${version}.tar.gz"
 digest=$(shasum -a 256 "$archive" | cut -d' ' -f1)
 
@@ -331,14 +331,7 @@ Circuits are built locally and stored in a git branch:
 disagrees with the committed catalogue, rebuild the matching artifacts.
 
 ```bash
-pnpm build:circuits --preset insecure-64 --committee minimum
-pnpm build:circuits --preset insecure-64 --committee micro
-pnpm build:circuits --preset insecure-64 --committee small
-pnpm build:circuits --preset insecure-64 --committee large
-pnpm build:circuits --preset secure-8192 --committee minimum
-pnpm build:circuits --preset secure-8192 --committee micro
-pnpm build:circuits --preset secure-8192 --committee small
-pnpm build:circuits --preset secure-8192 --committee large
+pnpm build:circuits --preset all --committee all
 pnpm store:circuits push
 ```
 
@@ -351,9 +344,10 @@ The release archive must include:
 - `insecure-64/{minimum,micro,small,large}` for Sepolia and local rehearsals
 - `secure-8192/{minimum,micro,small,large}` for Sepolia secure-parameter tests. Mainnet committees
   use only `minimum`, `micro` and `small`
+- `sync-secure-8192/minimum` for secure synchronized DKG and decryption
 
-Nodes download one archive and select the artifact directory from the E3's on-chain BFV parameter
-set and committee size.
+Nodes download one archive and select artifacts by the E3's frozen configuration ID and committee
+size. The threshold BFV parameters alone do not distinguish SS from SyncDec.
 
 ## Verifier Generator
 

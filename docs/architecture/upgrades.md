@@ -74,10 +74,10 @@ from SemVer.
 
 Sampler/smudging/BFV validation and non-centered C3/user-encryption/CRISP k1 scale change witnesses
 and bounds. That cutover used fhe.rs v0.4.2; the workspace now pins fhe.rs v0.6.0, with both native
-decryption features compiled. Production 10/2 deployments shipped with synchronized admission disabled.
-Node, client configuration
-IDs, circuit archives, and OpenVM guest/receipt identity must match; v1–v4 requests cannot be
-treated as v5. Runtime/SDK tooling reject old configuration IDs for new requests.
+decryption features compiled. Production 10/2 deployments shipped with synchronized admission
+disabled. Node, client configuration IDs, circuit archives, and OpenVM guest/receipt identity must
+match; v1–v4 requests cannot be treated as v5. Runtime/SDK tooling reject old configuration IDs for
+new requests.
 
 **Mainnet parameter-set index 1 remains the previous secure tuple.** v0.19 registered its secure
 tuple at index **2** in the paused/drained governance batch; never overwrite/reinterpret old E3
@@ -531,12 +531,12 @@ applies. Activation, mixed-version policy and rollback need human review under #
 
 ### Synchronized Minimum rollout proposal (v1, pending review)
 
-1. **Candidate scope.** The local candidate admits `sync-secure-8192/minimum` for one ciphertext.
-   SS retains its scheme route; secure Minimum requires a pair under its full configuration ID.
-   Both addresses are frozen per request. Insecure synchronized Minimum and larger synchronized
-   committees are not admission options. [Late outside-H setup](dkg.md) changes when a node can finish
-   its existing records. The candidate adds no encoded field, peer message or contract storage slot.
-   It retains schema 9, gossip/sync 7/6 and 10/2 for local staging. An older binary
+1. **Candidate scope.** The local candidate admits `sync-secure-8192/minimum` for one ciphertext. SS
+   retains its scheme route; secure Minimum requires a pair under its full configuration ID. Both
+   addresses are frozen per request. Insecure synchronized Minimum and larger synchronized
+   committees are not admission options. [Late outside-H setup](dkg.md) changes when a node can
+   finish its existing records. The candidate adds no encoded field, peer message or contract
+   storage slot. It retains schema 9, gossip/sync 7/6 and 10/2 for local staging. An older binary
    can discard an unfinished join at `KeyPublished`; keep each qualification store with its matching
    binary. No admitted synchronized requests need migration. Do not relabel an older allocation or
    resume it with a fresh draw
@@ -563,15 +563,16 @@ applies. Activation, mixed-version policy and rollback need human review under #
    and `unreleasedCommitteeCount` to be zero. Preserve the pre-upgrade binary, artifacts, keys and
    store backup. Follow the [BFV profile cutover](#bfv-profile-cutover); rehearse request creation
    and verifier routing for both protocols before resuming. Activate secure Minimum only by a
-   separately authorized [governance release](https://github.com/theinterfold/interfold/issues/2588).
-   Sepolia [shipped 10/2](https://github.com/theinterfold/interfold/pull/2585) without this capability:
+   separately authorized
+   [governance release](https://github.com/theinterfold/interfold/issues/2588). Sepolia
+   [shipped 10/2](https://github.com/theinterfold/interfold/pull/2585) without this capability:
    require a new protocol version before activation so old nodes cannot qualify.
-4. **Rollback.** Before activation, retain the prior deployed routes and use matching qualification state.
-   After activation, pause new requests and finish or settle each admitted E3 under its frozen
-   routes and deadlines. Preserve allocated shares and the designated set through failover. Keep the
-   current nodes running until `activeE3Count` and `unreleasedCommitteeCount` are both zero and
-   every node has finished any accusation or slashing work it retains for failed E3s. Then use the
-   [rollback procedure](#rollback-and-evidence) with reviewed routes and compatible state; never
+4. **Rollback.** Before activation, retain the prior deployed routes and use matching qualification
+   state. After activation, pause new requests and finish or settle each admitted E3 under its
+   frozen routes and deadlines. Preserve allocated shares and the designated set through failover.
+   Keep the current nodes running until `activeE3Count` and `unreleasedCommitteeCount` are both zero
+   and every node has finished any accusation or slashing work it retains for failed E3s. Then use
+   the [rollback procedure](#rollback-and-evidence) with reviewed routes and compatible state; never
    lower required counters or run an old node against live synchronized allocations.
 
 ### Retiring a BFV profile
@@ -593,14 +594,13 @@ work that it still owes. Retire a profile in this order:
 Step 3 changes the circuit source hash of every preset/committee pair, although no circuit and no
 configuration ID changes. The hash covers `crates/bfv/params/src`, where the flag lives, and the
 generated `packages/interfold-contracts/crypto-config.json`, which records it. The release workflow
-picks circuit artifacts by their ordered matrix source hash, so rebuild the release
-pairs of `scripts/circuits/build-pairs.json` for that release, push them with
-`pnpm store:circuits push` and qualify them again (see the
-[circuit builder usage](../../scripts/circuits/README.md#usage)). Regenerate the sources with
-`pnpm generate:crypto-config`. `BfvProtocol.sol` retains exact identity constants even for disabled
-profiles; identity is not admission. `ActiveCryptoConfig.sol` must stop referencing retired
-identities in step 1. `pnpm check:crypto-config` checks all identity constants separately from
-exactly admitted request identities.
+picks circuit artifacts by their ordered matrix source hash, so rebuild the release pairs of
+`scripts/circuits/build-pairs.json` for that release, push them with `pnpm store:circuits push` and
+qualify them again (see the [circuit builder usage](../../scripts/circuits/README.md#usage)).
+Regenerate the sources with `pnpm generate:crypto-config`. `BfvProtocol.sol` retains exact identity
+constants even for disabled profiles; identity is not admission. `ActiveCryptoConfig.sol` must stop
+referencing retired identities in step 1. `pnpm check:crypto-config` checks all identity constants
+separately from exactly admitted request identities.
 
 If a node of that release still refuses to start, it still owes work under the profile, such as
 accusation or slashing work for a failed E3. Run the previous release until that work ends. Do not

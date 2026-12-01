@@ -83,21 +83,21 @@ tree** under the old hash scheme. Another tree needs a rebuild, not a new label.
 
 `required_circuits_version` equals Interfold release version without v; binary resolves GitHub tag
 `v{version}` / `circuits-{version}.tar.gz`. Release workflow rejects mismatch. All nine pairs in
-[supported-configurations](../../crates/zk/prover/supported-configurations.json) must ship:
-the eight SS pairs and `sync-secure-8192/minimum`. That matrix is canonical for
-release/installation and must be a subset of `scripts/circuits/build-pairs.json` (tooling test).
-Both Rust and TypeScript read that build policy. Wildcards preserve its order, not a Cartesian
-product; an unsupported explicit pair fails before tools or writes.
+[supported-configurations](../../crates/zk/prover/supported-configurations.json) must ship: the
+eight SS pairs and `sync-secure-8192/minimum`. That matrix is canonical for release/installation and
+must be a subset of `scripts/circuits/build-pairs.json` (tooling test). Both Rust and TypeScript
+read that build policy. Wildcards preserve its order, not a Cartesian product; an unsupported
+explicit pair fails before tools or writes.
 
 The builder's legacy `--preset` option now selects a protocol profile; SS retains its existing
-`insecure-64`/`secure-8192` artifact namespaces. The synchronized Minimum profiles use
-separate `circuits/bin/synchronized` and `circuits/bin/synchronized_secure` sources/targets and
-generated static configuration, never SS JSON/VK fallback. Only the two parameter-independent outer
-statements share sources; their staged keys still belong to the chosen profile. A complete secure
-Minimum build checks both manifests, ACIR, each target's VK and hash, and both rendered Honk
-sources against the original qualification records. It writes a separate source-bound build stamp.
-Partial/failed builds cannot retain a complete-pair stamp. Insecure Minimum remains outside release
-policy. The recipient setup verifier derives its full descendant pin from the selected local keys.
+`insecure-64`/`secure-8192` artifact namespaces. The synchronized Minimum profiles use separate
+`circuits/bin/synchronized` and `circuits/bin/synchronized_secure` sources/targets and generated
+static configuration, never SS JSON/VK fallback. Only the two parameter-independent outer statements
+share sources; their staged keys still belong to the chosen profile. A complete secure Minimum build
+checks both manifests, ACIR, each target's VK and hash, and both rendered Honk sources against the
+original qualification records. It writes a separate source-bound build stamp. Partial/failed builds
+cannot retain a complete-pair stamp. Insecure Minimum remains outside release policy. The recipient
+setup verifier derives its full descendant pin from the selected local keys.
 
 For synchronized **decryption only**, `decryption-candidate` rebuilds both ZK leaf VKs and the EVM
 outer VK in isolation. It publishes a local manifest only after the two ordered public pins match
@@ -161,13 +161,15 @@ too. CI candidate fixtures deliberately use that flag/subsets, not production po
 or staged `circuits/bin`) in local builds and tests: it applies the same manifest and
 required-artifact rules, without a release pin.
 
-Readiness requires the default bb executable to report the required version, every recorded artifact
-file to exist, and every installed pair to hold the current required-artifacts inventory. A release
-can require new artifacts under the same circuits version; an installation that predates them needs
-circuits again and repairs to that version. A downloaded bb that cannot run on the host or reports
-another version fails setup, and therefore node startup, without being recorded. The installer
-retains each resolved artifact path in version.json, including the committee selected for a legacy
-manifest key. Readiness checks file presence, not file hashes.
+Readiness checks the required bb version, every recorded artifact path, and the current inventory of
+each required or present pair. The installer records the selected pairs and the binary's release pin
+together in `version.json`; a changed pin requires setup even under the same circuits version. An
+explicit local subset stays ready under the pin for which it was installed. Older records have no
+selection: readiness requires the current pin's release matrix (SS only for the known historical
+digests). Reinstall an intentional older subset explicitly. The installer retains each resolved
+artifact path, including the committee selected for a legacy manifest key. Readiness checks file
+presence, not file hashes. A downloaded bb that cannot run on the host or reports another version
+fails setup, and therefore node startup, without being recorded.
 
 Validate before replacement so failure preserves installed circuits/version. Install errors trigger
 best-effort rollback but remain the returned error. Log every failed rollback rename source/target;

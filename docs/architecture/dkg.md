@@ -39,8 +39,8 @@ distinction for both presets.
 Both insecure-64 and secure-8192 use three threshold Shamir rows. Each recipient bundle therefore
 contains one C2a, one C2b, three C3a, and three C3b proofs.
 
-Both synchronized Minimum profiles pack the directed PRF key into the native SK share.
-Secure Minimum uses all 256 bits of the little-endian key; insecure Minimum uses the low 64 bits and
+Both synchronized Minimum profiles pack the directed PRF key into the native SK share. Secure
+Minimum uses all 256 bits of the little-endian key; insecure Minimum uses the low 64 bits and
 requires every higher bit to be zero. For native ascending coefficient j in threshold limb zero, the
 transport plaintext is `share[0][j] + key_bit[j] * q_0`. Other limbs are unchanged. All original
 residues must be canonical under their own threshold modulus. The synchronized DKG plaintext modulus
@@ -48,11 +48,11 @@ is twice `q_0`, the packing limb's modulus; these parameters are not interchange
 pair. Unpacking rejects out-of-range packed coefficients and restores SK residues before
 aggregation. Native round trips exercise the existing encrypted SK-share transport, not a new
 key-bearing wire field or signature. The isolated
-[C0–C4 leaves](proof-statements.md#synchronized-dkg-leaves) bind
-packed-message openings and directed-key roots/bundles. Native generation, encrypted proof-request
-preparation and keyshare planning now carry those keys without an SS smudging lane: synchronized
-recipient bundles have one C2a and three C3a proofs; C4 has one SK proof. Keys stay in the existing
-encrypted share plaintext, not a new public wire field. Only secure Minimum is admitted by the candidate.
+[C0–C4 leaves](proof-statements.md#synchronized-dkg-leaves) bind packed-message openings and
+directed-key roots/bundles. Native generation, encrypted proof-request preparation and keyshare
+planning now carry those keys without an SS smudging lane: synchronized recipient bundles have one
+C2a and three C3a proofs; C4 has one SK proof. Keys stay in the existing encrypted share plaintext,
+not a new public wire field. Only secure Minimum is admitted by the candidate.
 
 The draft setup context is
 `keccak256(abi.encode(keccak256("interfold:sync-dkg-setup:v1"), uint256(chainId), interfold, fullE3Id, committeeHash, cryptoConfigId))`,
@@ -75,23 +75,23 @@ input releases its slot and restarts collection with the valid retained inputs; 
 cannot authorize an H verdict.
 
 The synchronized definitions include separate dealer and per-recipient
-[provenance joins](proof-statements.md#synchronized-provenance-joins). They bind
-all H contributions to each recipient's C0/C4 and expose the aggregate-SK/key-bundle commitments
-without SS smudging proofs. Recipients outside H prove their own C2 root without requiring N C4
-proofs or changing the accepted dealer roster.
+[provenance joins](proof-statements.md#synchronized-provenance-joins). They bind all H contributions
+to each recipient's C0/C4 and expose the aggregate-SK/key-bundle commitments without SS smudging
+proofs. Recipients outside H prove their own C2 root without requiring N C4 proofs or changing the
+accepted dealer roster.
 
-The explicit proof API verifies a supplied canonical
-context/roster; it does not establish their chain/signature authority. The isolated
-[C5/publication boundary](proof-statements.md#synchronized-c5publication-boundary)
-joins H recipient setups to the aggregate key and a common dealer-batch anchor, with native and
-Solidity verification against independent expectations, including reopened runtime artifacts. The
-separate [registry authority](proof-statements.md#synchronized-registry-authority)
-requires every selected recipient's consent and stores distinct SK/key-bundle anchors. Its
-request-time context event freezes the synchronized wrapper, not the SS attestation verifier. Native
-ingestion joins confirmed request/context, full-authority and publication-proof observations in the
-existing shared canonical-key projection, including retained history before snapshot cursors. The
-authority is typed separately from SS anchors; it permits DKG byte validation, not
-decryption-domain repair or profile admission.
+The explicit proof API verifies a supplied canonical context/roster; it does not establish their
+chain/signature authority. The isolated
+[C5/publication boundary](proof-statements.md#synchronized-c5publication-boundary) joins H recipient
+setups to the aggregate key and a common dealer-batch anchor, with native and Solidity verification
+against independent expectations, including reopened runtime artifacts. The separate
+[registry authority](proof-statements.md#synchronized-registry-authority) requires every selected
+recipient's consent and stores distinct SK/key-bundle anchors. Its request-time context event
+freezes the synchronized wrapper, not the SS attestation verifier. Native ingestion joins confirmed
+request/context, full-authority and publication-proof observations in the existing shared
+canonical-key projection, including retained history before snapshot cursors. The authority is typed
+separately from SS anchors; it permits DKG byte validation, not decryption-domain repair or profile
+admission.
 
 Keyshare retains the exact native PK shares from the authenticated fixed C4 dealer batch before
 retiring encrypted transport. The consent boundary independently aggregates those bytes and checks
@@ -208,10 +208,10 @@ worker redrive, including on standbys. Storage retry revalidates that snapshot w
 unrelated in-flight correlations. Readiness and effects stay fenced until flush acknowledgment;
 canonical publication/termination cancels both retry owners.
 
-This publication route does not yet retire directly on `CommitteeMemberExpelled`. The
-registry still requires every fixed-H signer to be active, so expulsion cannot authorize a partial-H
-publication or a replacement roster; local proof work may continue until terminal lifecycle
-delivery. Direct expulsion retirement remains an activation prerequisite.
+This publication route does not yet retire directly on `CommitteeMemberExpelled`. The registry still
+requires every fixed-H signer to be active, so expulsion cannot authorize a partial-H publication or
+a replacement roster; local proof work may continue until terminal lifecycle delivery. Direct
+expulsion retirement remains an activation prerequisite.
 
 Retryable setup storage failures retain the candidate. Retries wait for current-boot effects and
 back off from one to thirty seconds plus jitter, with one journal error per failure episode. Invalid

@@ -87,10 +87,10 @@ the rule in the
 The C6 witness contains private openings and noise; it is not a log, transport payload or recovery
 record. Its range checks do not prove sampling freshness.
 
-**Fixed-set runtime policy (#2460, pending independent review).** For synchronized Minimum the
-node can derive a read-only C6 plan from confirmed `CiphertextReady`, the confirmed registry setup,
-and the ciphertext publication (inline or DA reference). A local DA result can supply bytes but
-cannot set either their Keccak hash or the published SAFE commitment. Check both and decode one
+**Fixed-set runtime policy (#2460, pending independent review).** For synchronized Minimum the node
+can derive a read-only C6 plan from confirmed `CiphertextReady`, the confirmed registry setup, and
+the ciphertext publication (inline or DA reference). A local DA result can supply bytes but cannot
+set either their Keccak hash or the published SAFE commitment. Check both and decode one
 two-component level-zero ciphertext before allocating private work. The node checks the signer at
 the designated committee ID; the coordinator, arrival order, and retry correlation are not inputs to
 this choice. A second position or different publication is not a retry. Terminal history retires the

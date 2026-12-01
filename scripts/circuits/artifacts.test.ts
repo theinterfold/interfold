@@ -219,6 +219,20 @@ test('release verification refuses the checksum manifests that a node refuses', 
   }
 })
 
+test('a correct checksum does not admit an extra synchronized archive file', (t) => {
+  const dir = makeCompleteMatrix()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  execFileSync('pnpm', ['tsx', 'scripts/circuits/artifacts.ts', 'checksums', '--dir', dir])
+  const file = 'sync-secure-8192/minimum/review-notes.txt'
+  writeFileSync(join(dir, file), '{}')
+  const path = join(dir, 'checksums.json')
+  const manifest = JSON.parse(readFileSync(path, 'utf8'))
+  manifest.files[file] = manifest.files['sync-secure-8192/minimum/manifest.json']
+  writeFileSync(path, JSON.stringify(manifest))
+  assert.throws(() => validateChecksums(dir), /unexpected synchronized artifact.*review-notes/i)
+  assert.throws(() => validateArtifactSet(dir, sourceHash), /unexpected synchronized artifact.*review-notes/i)
+})
+
 test('artifact selection uses the newest matching build, not another source tree at the branch tip', () => {
   const dir = mkdtempSync(join(tmpdir(), 'interfold-circuit-history-'))
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim()

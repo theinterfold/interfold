@@ -63,6 +63,11 @@ fn archive_configurations(digest: &str) -> Vec<(&'static str, &'static str)> {
     pairs
 }
 
+fn valid_configurations(configurations: &[(&str, &str)]) -> bool {
+    let supported = supported_configurations();
+    !configurations.is_empty() && configurations.iter().all(|pair| supported.contains(pair))
+}
+
 /// Collect candidate on-disk paths for a manifest entry (legacy flat + per-committee layouts).
 fn circuit_manifest_candidates(circuits_dir: &Path, rel_path: &str) -> Vec<PathBuf> {
     let direct = circuits_dir.join(rel_path);
@@ -207,7 +212,30 @@ impl ZkBackend {
         if !recorded {
             return false;
         }
-        match missing_required_artifact(&self.circuits_dir, &[]) {
+        let pin = self
+            .config
+            .circuits_checksums
+            .get(&self.config.required_circuits_version);
+        let required = if version_info.circuits_configurations.is_empty() {
+            // Legacy inventories did not distinguish a local subset from a release installation.
+            archive_configurations(pin.map(String::as_str).unwrap_or_default())
+        } else {
+            if version_info.circuits_install_pin.as_ref() != pin {
+                warn!("circuit archive pin has changed since installation");
+                return false;
+            }
+            let pairs: Vec<_> = version_info
+                .circuits_configurations
+                .iter()
+                .map(|(preset, committee)| (preset.as_str(), committee.as_str()))
+                .collect();
+            if !valid_configurations(&pairs) {
+                warn!("installed circuit configurations are no longer supported");
+                return false;
+            }
+            pairs
+        };
+        match missing_required_artifact(&self.circuits_dir, &required) {
             Some(artifact) => {
                 warn!(%artifact, "installed circuits lack a required artifact");
                 false
@@ -514,6 +542,15 @@ impl ZkBackend {
         let mut installed_version = version_info.clone();
         installed_version.circuits = circuit_infos;
         installed_version.circuits_version = Some(self.config.required_circuits_version.clone());
+        installed_version.circuits_install_pin = self
+            .config
+            .circuits_checksums
+            .get(&self.config.required_circuits_version)
+            .cloned();
+        installed_version.circuits_configurations = configurations
+            .iter()
+            .map(|&(preset, committee)| (preset.to_owned(), committee.to_owned()))
+            .collect();
         installed_version.last_updated = Some(chrono::Utc::now().to_rfc3339());
         let staged_version = staging_dir.path().join("version.json");
         installed_version.save(&staged_version).await?;
@@ -659,12 +696,7 @@ async fn verify_circuits_dir(
     circuits_dir: &Path,
     required_configurations: &[(&str, &str)],
 ) -> Result<HashMap<String, CircuitInfo>, ZkError> {
-    let supported = supported_configurations();
-    if required_configurations.is_empty()
-        || required_configurations
-            .iter()
-            .any(|pair| !supported.contains(pair))
-    {
+    if !valid_configurations(required_configurations) {
         return Err(ZkError::InvalidInput(
             "select at least one supported circuit configuration".into(),
         ));
@@ -839,7 +871,7 @@ async fn download_with_progress(url: &str, message: &str) -> Result<Vec<u8>, ZkE
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::config::ZkConfig;
     use crate::BBPath;
@@ -897,6 +929,43 @@ mod tests {
 
     fn ss_configurations() -> Vec<(&'static str, &'static str)> {
         archive_configurations(SS_ONLY_ARCHIVES[2])
+    }
+
+    #[tokio::test]
+    async fn readiness_rechecks_the_archive_policy_when_the_same_version_is_repinned() {
+        let temp = TempDir::new().unwrap();
+        let mut backend = test_backend(&temp);
+        let source = temp.path().join("source");
+        write_circuits_dir(&source, b"circuit");
+        let pin = |backend: &mut ZkBackend, digest: &str| {
+            backend
+                .config
+                .circuits_checksums
+                .insert("candidate".into(), digest.into());
+        };
+        pin(&mut backend, SS_ONLY_ARCHIVES[2]);
+        backend
+            .install_circuits_dir(&source, &ss_configurations())
+            .await
+            .unwrap();
+        let installed = backend.load_version_info().await;
+        // Old version.json had no record of an explicitly selected subset.
+        let legacy: VersionInfo = serde_json::from_value(serde_json::json!({
+            "circuits": installed.circuits,
+            "circuits_version": installed.circuits_version,
+        }))
+        .unwrap();
+        assert!(backend.circuits_files_exist(&installed));
+        assert!(backend.circuits_files_exist(&legacy));
+
+        pin(&mut backend, &sha256_hex(b"full matrix"));
+        assert!(!backend.circuits_files_exist(&legacy));
+        assert!(!backend.circuits_files_exist(&installed));
+        backend
+            .install_circuits_dir(&source, &ss_configurations())
+            .await
+            .unwrap();
+        assert!(backend.circuits_files_exist(&backend.load_version_info().await));
     }
 
     #[tokio::test]
@@ -1077,7 +1146,7 @@ mod tests {
         );
     }
 
-    fn write_circuits_dir(root: &Path, circuit: &[u8]) {
+    pub(in crate::backend) fn write_circuits_dir(root: &Path, circuit: &[u8]) {
         for path in fixture_artifacts() {
             write_file(root, &path, circuit);
         }

@@ -21,8 +21,8 @@ configuration's transport owner. Supply C4's actual decoded packed plaintexts, d
 and authenticated expected commitments; preparation validates shape, packing and openings, not their
 source's authentication. These new private types deliberately have no Debug or general persistence
 derives. Their opaque setup binding and draft root/bundle schema are described under
-[proof contracts](../../../docs/architecture/proof-statements.md#synchronized-dkg-leaves);
-they do not authorize admission or replace the runtime SS encoders.
+[proof contracts](../../../docs/architecture/proof-statements.md#synchronized-dkg-leaves); they do
+not authorize admission or replace the runtime SS encoders.
 
 SS C7 reads only the native ascending prefix selected by `config.max_msg_non_zero_coeffs`. It checks
 exactly `T+1` shares, strictly increasing one-based committee IDs, and level-zero contexts. It pads
