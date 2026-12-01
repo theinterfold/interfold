@@ -160,21 +160,12 @@ pnpm test:integration --no-prebuild
 				</a>
 			</td>
 			<td align="center">
-				<a href="https://github.com/neogiacomo">
-					<img src="https://avatars.githubusercontent.com/u/20580910?v=4" width="100;" alt="neogiacomo"/>
-					<br />
-					<sub><b>Giacomo Corrias</b></sub>
-				</a>
-			</td>
-			<td align="center">
 				<a href="https://github.com/cedoor">
 					<img src="https://avatars.githubusercontent.com/u/11427903?v=4" width="100;" alt="cedoor"/>
 					<br />
 					<sub><b>Cedoor</b></sub>
 				</a>
 			</td>
-		</tr>
-		<tr>
 			<td align="center">
 				<a href="https://github.com/0xjei">
 					<img src="https://avatars.githubusercontent.com/u/20580910?v=4" width="100;" alt="0xjei"/>
@@ -182,6 +173,8 @@ pnpm test:integration --no-prebuild
 					<sub><b>Giacomo</b></sub>
 				</a>
 			</td>
+		</tr>
+		<tr>
 			<td align="center">
 				<a href="https://github.com/samepant">
 					<img src="https://avatars.githubusercontent.com/u/6718506?v=4" width="100;" alt="samepant"/>
@@ -217,8 +210,6 @@ pnpm test:integration --no-prebuild
 					<sub><b>Zara</b></sub>
 				</a>
 			</td>
-		</tr>
-		<tr>
 			<td align="center">
 				<a href="https://github.com/eccogrinder">
 					<img src="https://avatars.githubusercontent.com/u/100447090?v=4" width="100;" alt="eccogrinder"/>
@@ -226,6 +217,8 @@ pnpm test:integration --no-prebuild
 					<sub><b>marv</b></sub>
 				</a>
 			</td>
+		</tr>
+		<tr>
 			<td align="center">
 				<a href="https://github.com/0xkeygen">
 					<img src="https://avatars.githubusercontent.com/u/211014662?v=4" width="100;" alt="0xkeygen"/>
@@ -261,8 +254,6 @@ pnpm test:integration --no-prebuild
 					<sub><b>Héctor</b></sub>
 				</a>
 			</td>
-		</tr>
-		<tr>
 			<td align="center">
 				<a href="https://github.com/jfschwarz">
 					<img src="https://avatars.githubusercontent.com/u/524089?v=4" width="100;" alt="jfschwarz"/>
@@ -270,6 +261,8 @@ pnpm test:integration --no-prebuild
 					<sub><b>Jan-Felix</b></sub>
 				</a>
 			</td>
+		</tr>
+		<tr>
 			<td align="center">
 				<a href="https://github.com/callumweb3">
 					<img src="https://avatars.githubusercontent.com/u/314530502?v=4" width="100;" alt="callumweb3"/>
