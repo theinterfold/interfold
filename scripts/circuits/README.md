@@ -67,14 +67,12 @@ pnpm build:circuits sync-config --preset insecure-64 --committee minimum
 # Regenerate static declarations without proving
 pnpm build:circuits sync-preset --preset insecure-64 --committee minimum
 
-# Compare generated files in an isolated copy
-pnpm build:circuits check --committee all
-
 # Prepare all pairs explicitly (this switches live selectors)
 pnpm build:circuits --preset all --committee all
 # Normalize unselected preset declarations after the last pair; retain its active selection.
 # This refreshes sources only, not compiled artifacts or their stamps.
 pnpm generate:crypto-config
+pnpm build:circuits check --committee all
 pnpm generate:vk-commitments
 pnpm check:crypto-config --full
 
@@ -103,22 +101,56 @@ configuration; files on disk are derived artifacts, not hand-tuned data.
 
 The legacy `--preset` spelling selects a `BfvProfile`; SS names/paths remain unchanged.
 `--preset sync-secure-8192 --committee minimum` builds the nine signed-DKG and three decryption
-roles. Both manifests preserve their original qualification bytes. The pair has its own build
-stamp; `pnpm generate:verifiers --preset sync-secure-8192 --committee minimum` uses its two
-archived Honk sources independently of the active SS selection. The insecure synchronized
-profile remains rehearsal-only.
+roles. Both manifests preserve their original qualification bytes. The pair has its own build stamp;
+`pnpm generate:verifiers --preset sync-secure-8192 --committee minimum` uses its two archived Honk
+sources independently of the active SS selection. The insecure synchronized profile remains
+rehearsal-only.
 
-To package a local candidate from a complete matrix without publishing it:
+### Local release candidate
+
+Use the checkout's rustup toolchain (`export PATH="$HOME/.cargo/bin:$PATH"` if system Cargo takes
+precedence), the pinned Nargo and bb, and `pnpm install --frozen-lockfile`. Run the matrix build,
+generation and checks above in order. From the repository root, package that matrix once and build
+the release node against the exact archive:
 
 ```sh
 pnpm store:circuits prepare-release
 pnpm store:circuits verify-release
 version=$(node -p 'require("./package.json").version')
 (cd dist && tar -czf "circuits-${version}.tar.gz" circuits/)
+archive="$PWD/dist/circuits-${version}.tar.gz"
+digest=$(shasum -a 256 "$archive" | cut -d' ' -f1)
+
+# Hand the checkout back to the committed Minimum selection before building the node or contracts.
+pnpm build:circuits --preset insecure-64 --committee minimum --hydrate-bin-only
+pnpm generate:crypto-config
+pnpm build:circuits check --committee all
+git diff --exit-code HEAD -- circuits packages/interfold-contracts/scripts/utils.ts \
+  packages/interfold-contracts/crypto-config.json packages/interfold-contracts/contracts/lib/BfvProtocol.sol
+
+GIT_SHA="$(git rev-parse HEAD)" E3_CIRCUITS_ARCHIVE_SHA256="$digest" \
+  E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo build --locked --release -p e3-cli --bin interfold
+target/release/interfold rev
+target/release/interfold rev --features
 ```
 
-Pin the SHA-256 of that exact archive with `E3_CIRCUITS_ARCHIVE_SHA256` when building the
-release node. Install it with `interfold noir setup --circuits-archive <archive>`.
+The fixture-build flag stops Cargo from rebuilding **test fixtures** over the prepared circuits.
+Record the revision, empty release feature list, `dist/circuits/SOURCE_HASH` and SHA-256 of the
+archive, node and bb used for the run. Repacking the archive can change its digest.
+
+When using the [staged Minimum deployment](../../packages/interfold-contracts/README.md#to-deploy),
+install **once before starting the nodes**, with their configuration:
+
+```sh
+config=tests/integration/interfold.config.yaml
+target/release/interfold noir setup --config "$config" --circuits-archive "$archive"
+target/release/interfold noir status --config "$config"
+```
+
+Check the archive pin and installed paths in that status. The integration nodes share
+`tests/integration/.interfold/noir`; a default-user install populates a different directory.
+Starting several nodes against an empty directory can race their installers and trigger a download
+of the published archive for the same version.
 
 ### Synchronized decryption candidates
 
@@ -153,11 +185,11 @@ has its own source stamp; the original stamp is never rewritten. Use `dkg-candid
 candidate for review. `decryption-candidate` checks the decryption proof from that same request.
 Neither operation changes the installable archive or enables admission.
 
-The two-argument runner proves decryption from native openings. PR CI
-type-checks the secure packages, exercises the secure C6 constraints on a small fixture, and
-compares the rebuilt secure C7 recursive VK bytes and field pin with the recorded candidate. Secure
-C6 compilation alone exceeds the 16 GiB proof runner budget; rerun the guarded qualification on a
-larger host when changing that leaf or its shared dependencies.
+The two-argument runner proves decryption from native openings. PR CI type-checks the secure
+packages, exercises the secure C6 constraints on a small fixture, and compares the rebuilt secure C7
+recursive VK bytes and field pin with the recorded candidate. Secure C6 compilation alone exceeds
+the 16 GiB proof runner budget; rerun the guarded qualification on a larger host when changing that
+leaf or its shared dependencies.
 
 The local artifact cache selection is written to `circuits/bin/.active-preset.json`. Source checks
 compare `active.nr` and `utils.ts`; a different hydrated cache is only a note. Switching committee
@@ -175,8 +207,8 @@ hand; the check will reject pushes where they drift from what the generator woul
 
 ### Options
 
-- `--preset <name>` - Profile namespace: `insecure-64` (default), `secure-8192`,
-  `sync-secure-8192` (Minimum only), or `all`
+- `--preset <name>` - Profile namespace: `insecure-64` (default), `secure-8192`, `sync-secure-8192`
+  (Minimum only), or `all`
 - `--committee <name>` - Committee size: `minimum` (default), `micro`, `small`, `large`
 - `--skip-utils-patch` - Skip selecting deployment preset/committee names in
   `packages/interfold-contracts/scripts/utils.ts`
@@ -256,11 +288,11 @@ pnpm store:circuits pull --latest
 
 ### Source hash
 
-`pnpm build:circuits hash --preset all --committee all` derives `SOURCE_HASH` from the named
-pairs and their individual source hashes in matrix order. Each pair's hash covers the Noir
-circuits and the config for the selected preset and committee, shared constants, the pinned nargo
-and bb versions, the Rust configuration, witness and build sources and templates, and the external
-crate pins in `Cargo.lock`. It ignores the generated bound values, Rust `#[cfg(test)]` modules, the
+`pnpm build:circuits hash --preset all --committee all` derives `SOURCE_HASH` from the named pairs
+and their individual source hashes in matrix order. Each pair's hash covers the Noir circuits and
+the config for the selected preset and committee, shared constants, the pinned nargo and bb
+versions, the Rust configuration, witness and build sources and templates, and the external crate
+pins in `Cargo.lock`. It ignores the generated bound values, Rust `#[cfg(test)]` modules, the
 workspace release version, and the dependency graph between workspace crates. `SOURCE_DIRS` and
 `SOURCE_FILES` in [`identity.rs`](../../crates/zk/build/src/identity.rs) are the exact inputs, and
 [circuit artifacts](../../docs/architecture/circuit-artifacts.md) describes the boundary. A change
@@ -279,9 +311,9 @@ outside those inputs does not need a circuit rebuild.
   local artifacts. `verify-release` still checks every required pair and build stamp. With
   `--latest`, the command takes the branch tip and does not check `SOURCE_HASH`. Non-release proof
   jobs use `--compatible`: select by the checkout's exact VK catalogue, validate published checksums
-   and recompute the expected VK trees before replacing the local set. An older SS-only build
-   can satisfy this development check, but cannot pass `verify-release`. A corrupt selected build
-  fails; the command does not retry older builds to evade validation.
+  and recompute the expected VK trees before replacing the local set. An older SS-only build can
+  satisfy this development check, but cannot pass `verify-release`. A corrupt selected build fails;
+  the command does not retry older builds to evade validation.
 - **Replace**: `pnpm store:circuits push --replace` rewrites the branch from local `dist/circuits/`;
   use only when intentionally deleting old artifact sets
 - **Restamp**: `pnpm store:circuits restamp --expect-source-hash <previous hash>` rewrites the build

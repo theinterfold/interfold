@@ -53,16 +53,30 @@ examples.
 
 ## To deploy
 
-SS keeps its verifier pair under the BFV scheme ID. For `sync-secure-8192/minimum`
-the owner registers both direct wrappers under the **full configuration ID**.
-Each request snapshots both addresses. The separate registry publication entry
-requires all H recipient signatures and stores versioned SK/key-bundle authority.
-The request-context event identifies the signing wrapper even if defaults rotate.
-The decryption wrapper is bound to that request's registry and C6/C7 keys.
+SS keeps its verifier pair under the BFV scheme ID. For
+`sync-secure-8192/minimum` the owner registers both direct wrappers under the
+**full configuration ID**. Each request snapshots both addresses. The separate
+registry publication entry requires all H recipient signatures and stores
+versioned SK/key-bundle authority. The request-context event identifies the
+signing wrapper even if defaults rotate. The decryption wrapper is bound to that
+request's registry and C6/C7 keys.
 
-For a local staged deployment, build the release matrix and the contracts, run
-`ENABLE_ZK_VERIFICATION=true pnpm deploy:mocks`, then `pnpm stage:minimum-routes`.
-The latter requires `localhost` chain 31337. Production activation is a separate
+For a fresh staged deployment on `localhost` chain `31337`, first prepare the
+[local release candidate](../../scripts/circuits/README.md#local-release-candidate).
+Follow its selector restoration step before compiling contracts: the matrix
+leaves `secure-8192/large` selected for SS, whereas the initial local deployment
+expects `insecure-64/minimum`. A Large verifier has threshold 22 where it
+expects 1. From the repository root:
+
+```sh
+pnpm evm:build
+ENABLE_ZK_VERIFICATION=true pnpm --dir packages/interfold-contracts deploy:mocks
+pnpm --dir packages/interfold-contracts stage:minimum-routes
+pnpm --dir packages/interfold-contracts utils:sync-integration-config
+```
+
+Use that configuration for the single archive install and for all release nodes.
+Production activation is a separate
 [governance cutover](../../docs/architecture/upgrades.md#synchronized-minimum-rollout-proposal-v1-pending-review).
 
 Registry implementations now link `DkgPublicationLib` as well as the existing
@@ -448,9 +462,45 @@ pnpm run hardhat committee:new --network [network]
 
 The task defaults to the SS profile of the active circuit build. Select another
 with `--profile ss-insecure-64`, `--profile ss-secure-8192` or
-`--profile sync-secure-8192 --committee-size 0`; the profile and
-committee derive the configuration ID and registry slot. Unknown or disabled profiles and unregistered parameter sets stop
-the task before it sends a transaction.
+`--profile sync-secure-8192 --committee-size 0`; the profile and committee
+derive the configuration ID and registry slot. Unknown or disabled profiles and
+unregistered parameter sets stop the task before it sends a transaction.
+
+For secure Minimum qualification on chain `31337`, run two serial
+`committee:new` requests on the same controller and registry:
+`--network localhost --committee-size 0 --profile ss-secure-8192`, then
+`--profile sync-secure-8192` with the same network and size. Both use slot `3`;
+record each request's `expectedCryptoConfigId` and frozen PK/decryption
+verifiers. Complete the SS request before opening SyncDec. Wire the staged
+program with `pnpm e3-program:setMockInterfold --network localhost`.
+
+After each DKG key is confirmed, use that **E3's own key** and encoded threshold
+parameters to produce one level-zero `Enc(19) + Enc(18)` and its SAFE
+commitment. From the repository root, with `CONTROLLER`, `E3_ID` and the local
+`RPC_URL` from this deployment:
+
+```sh
+out="$PWD/run/$E3_ID"
+mkdir -p "$out"
+pnpm committee:get-public-key --network localhost --e3-id "$E3_ID" --out-file "$out/pubkey.bin"
+params=$(cast call --rpc-url "$RPC_URL" "$CONTROLLER" 'paramSetRegistry(uint8)(bytes)' 3)
+cargo run --locked -p e3-tests --bin fake_encrypt -- --input "$out/pubkey.bin" \
+  --params "$params" --plaintext 19 --add-plaintext 18 \
+  --output "$out/ciphertext.bin" --commitment-output "$out/commitment.bin"
+```
+
+After the input window closes, publish from the root with `DA_DIR` set to the
+absolute directory served by the staged DA endpoint:
+
+```sh
+pnpm e3-program:publishInput --network localhost --e3-id "$E3_ID" \
+  --data-file "$out/ciphertext.bin" --ciphertext-commitment-file "$out/commitment.bin" \
+  --mock-data-availability-directory "$DA_DIR"
+```
+
+Retain the mined receipts and read both E3s at one recorded block hash. For
+SyncDec also retain the confirmed H roster, its lowest canonical `T+1` owners,
+and evidence of the same owners across takeover and reopen.
 
 To publish the public key of a committee, run
 
