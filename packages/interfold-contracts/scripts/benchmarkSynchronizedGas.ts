@@ -7,7 +7,10 @@ import {
   compileSynchronized,
   deployCompiled,
 } from "../test/fixtures/synchronizedSolidity";
-import { decodeBenchmarkProof } from "./benchmarkProof";
+import {
+  decodeBenchmarkPlaintext,
+  decodeBenchmarkProof,
+} from "./benchmarkProof";
 
 const { ethers } = await network.connect();
 const read = (key: string) => readFileSync(process.env[key]!, "utf8");
@@ -24,6 +27,9 @@ const config = profile.configurations.find(
 )!;
 const { proof_hex, public_inputs_hex } = folded_artifacts.decryption_aggregator;
 const { proof, fields } = decodeBenchmarkProof(proof_hex, public_inputs_hex);
+const plaintextHash = ethers.keccak256(
+  decodeBenchmarkPlaintext(authority.plaintext),
+);
 const [signer] = await ethers.getSigners();
 const source = "SynchronizedHonk.sol";
 const honk = await deployCompiled(
@@ -56,7 +62,7 @@ const verifier = await ethers.deployContract("SynchronizedDecryptionVerifier", [
 const call = [
   id,
   authority.domain,
-  ethers.keccak256(Uint8Array.from(authority.plaintext)),
+  plaintextHash,
   committee,
   authority.ciphertext,
   ethers.AbiCoder.defaultAbiCoder().encode(

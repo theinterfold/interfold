@@ -519,7 +519,8 @@ pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Re
         pair,
         manifest,
     };
-    let result = runner.graph(&cfg, last).and_then(|summary| {
+    let graph = runner.graph(&cfg, last);
+    let result = record_graph(&output, ROLES[last], graph).and_then(|summary| {
         if let Some(summary) = summary {
             gas(root, &output, &dest, &runner.manifest, &summary)?;
         }
@@ -527,5 +528,22 @@ pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Re
     });
     render_saved(&output)?;
     println!("Benchmark output: {}", output.display());
+    result
+}
+
+/// A leaf may verify even when its public signals fail the subsequent graph join.
+pub(super) fn record_graph(
+    output: &Path,
+    last_role: CircuitName,
+    result: Result<Option<Value>>,
+) -> Result<Option<Value>> {
+    write_json(
+        &output.join("graph_outcome.json"),
+        &json!({
+            "last_requested_circuit": last_role.dir_path(),
+            "complete": result.is_ok(),
+            "error": result.as_ref().err().map(|error| format!("{error:#}")),
+        }),
+    )?;
     result
 }

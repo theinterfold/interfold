@@ -13,6 +13,8 @@
 //! frozen DKG window (1,200 s; the benchmark's is ten times the key timeout) is far longer than a
 //! run's DKG, so no progress deadline fires. The benchmark's timings and proofs are observed too.
 
+pub(super) mod request;
+
 use super::history::{
     aggregator_role_histories, key_roster, wait_for_event, wait_for_event_on_any, wait_until,
 };

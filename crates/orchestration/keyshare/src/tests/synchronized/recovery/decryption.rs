@@ -532,14 +532,7 @@ pub(super) async fn qualify(
                 .await?
                 .context("missing mined plaintext")?;
         let plaintext_observed = e3_test_support::BenchmarkInstant::now();
-        let state = lifecycle.getE3(numeric).call().await?;
-        ensure!(
-            mined.status()
-                && state.plaintextOutput == output
-                && state.decryptionVerifier == cli.decryption
-                && state.pkVerifier == cli.dkg
-                && lifecycle.getE3Stage(numeric).call().await? == 5
-        );
+        ensure!(mined.status(), "plaintext publication reverted");
         ensure!(
             mined
                 .logs()
@@ -555,7 +548,7 @@ pub(super) async fn qualify(
         cli.record(
             controller,
             &plan,
-            u64::from_le_bytes(state.plaintextOutput[..8].try_into()?),
+            u64::from_le_bytes(output[..8].try_into()?),
             [
                 key,
                 super::cli::Publication {
@@ -568,6 +561,15 @@ pub(super) async fn qualify(
                 },
             ],
         )?;
+        let state = lifecycle.getE3(numeric).call().await?;
+        ensure!(
+            state.plaintextOutput == output
+                && state.decryptionVerifier == cli.decryption
+                && state.pkVerifier == cli.dkg
+                && lifecycle.getE3Stage(numeric).call().await?
+                    == u8::from(e3_evm_contracts::E3Stage::Complete),
+            "final SyncDec state differs from the mined request or plaintext"
+        );
         node.close().await?;
         return Ok(());
     }

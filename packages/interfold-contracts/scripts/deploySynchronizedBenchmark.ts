@@ -2,17 +2,16 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { BFV_ENCRYPTION_SCHEME_ID } from "../bfv";
 import {
   BFV_PARAMS_SECURE,
   deployInterfoldSystem,
   ethers,
 } from "../test/fixtures";
+import { installBenchmarkRoutes } from "../test/fixtures/synchronizedBenchmarkRoutes";
 import {
   compileSynchronized,
   deployCompiled,
 } from "../test/fixtures/synchronizedSolidity";
-import { getProxyAdmin } from "./proxy";
 
 const output = process.env.E3_BENCHMARK_DEPLOYMENTS!;
 const directory = process.env.E3_BENCHMARK_PAIR!;
@@ -41,26 +40,6 @@ const system = await deployInterfoldSystem({
 const { interfold, ciphernodeRegistry, owner, mocks } = system;
 const address = await interfold.getAddress();
 const registry = await ciphernodeRegistry.getAddress();
-const benchmarkLifecycle = await ethers.deployContract(
-  "SynchronizedBenchmarkLifecycle",
-  {
-    libraries: { InterfoldLifecycle: system.interfoldLifecycle },
-  },
-);
-const implementation = await ethers.deployContract("Interfold", {
-  libraries: {
-    InterfoldLifecycle: await benchmarkLifecycle.getAddress(),
-    InterfoldPricing: system.interfoldPricing,
-  },
-});
-const admin = await ethers.getContractAt(
-  "ProxyAdmin",
-  await getProxyAdmin(ethers.provider, address),
-  owner,
-);
-await (
-  await admin.upgradeAndCall(address, await implementation.getAddress(), "0x")
-).wait();
 const deployHonk = async (path: string, name: string) => {
   const source = "SynchronizedHonk.sol";
   const compiled = compileSynchronized({
@@ -84,15 +63,9 @@ const verifier = await ethers.deployContract("SynchronizedDecryptionVerifier", [
 ]);
 if (dec.profile === "sync-secure-8192")
   await (await interfold.setParamSet(3, BFV_PARAMS_SECURE)).wait();
-await (
-  await interfold.setPkVerifier(BFV_ENCRYPTION_SCHEME_ID, await pk.getAddress())
-).wait();
-await (
-  await interfold.setDecryptionVerifier(
-    BFV_ENCRYPTION_SCHEME_ID,
-    await verifier.getAddress(),
-  )
-).wait();
+const pkAddress = await pk.getAddress();
+const decryptionAddress = await verifier.getAddress();
+await installBenchmarkRoutes(system, pkAddress, decryptionAddress);
 await (await mocks.randomnessProvider!.setAutoFulfill(false)).wait();
 writeFileSync(
   output,
@@ -108,8 +81,8 @@ writeFileSync(
       MockDecryptionVerifier: {
         address: await mocks.decryptionVerifier.getAddress(),
       },
-      SynchronizedDecryptionVerifier: { address: await verifier.getAddress() },
-      SynchronizedDkgPublicationVerifier: { address: await pk.getAddress() },
+      SynchronizedDecryptionVerifier: { address: decryptionAddress },
+      SynchronizedDkgPublicationVerifier: { address: pkAddress },
     },
   }),
   { flag: "wx" },

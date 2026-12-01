@@ -1,6 +1,23 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { getBytes, hexlify } from "ethers";
 
+import { CIRCUIT_DIMENSIONS } from "../bfv";
+
+export function decodeBenchmarkPlaintext(value: unknown): Uint8Array {
+  if (
+    !Array.isArray(value) ||
+    value.length !== CIRCUIT_DIMENSIONS.plaintextByteLen
+  )
+    throw new Error(
+      `Expected ${CIRCUIT_DIMENSIONS.plaintextByteLen} plaintext bytes`,
+    );
+  for (const byte of value) {
+    if (!Number.isInteger(byte) || byte < 0 || byte > 255)
+      throw new Error("Invalid plaintext byte");
+  }
+  return Uint8Array.from(value);
+}
+
 /** Decode the same nonempty proof and whole public fields as Rust's artifact_measures. */
 export function decodeBenchmarkProof(
   proofHex: string,

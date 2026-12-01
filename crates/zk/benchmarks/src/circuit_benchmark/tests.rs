@@ -47,6 +47,9 @@ fn synchronized_selection_requires_minimum_and_verified_children() {
             false,
         ),
         ("list", vec!["--committee", "micro"], false),
+        ("run", vec!["--witness-only"], true),
+        ("run", vec!["--bench-vk"], true),
+        ("run", vec!["--witness-only", "--bench-vk"], false),
         ("request", vec!["--witness-only"], false),
     ] {
         let options = Options::parse_from(
@@ -234,6 +237,45 @@ fn chunk_and_limb_cases_always_run_in_the_default_variant() {
 }
 
 #[test]
+fn saved_graph_outcome_distinguishes_a_failed_join_from_a_successful_leaf_run() -> Result<()> {
+    use e3_zk_config::{CircuitName, CircuitVariant};
+    let [_, leaf, outer] = CircuitName::SYNCHRONIZED_DECRYPTION;
+    for (last, result) in [
+        (leaf, Ok(None)),
+        (
+            outer,
+            Err(anyhow::anyhow!("outer public signals differ from C7")),
+        ),
+    ] {
+        let output = tempfile::tempdir()?;
+        let raw = output.path().join("raw");
+        fs::create_dir(&raw)?;
+        let mut record = Record::new(
+            Case::Named(leaf),
+            "sync-secure-8192",
+            CircuitVariant::Recursive,
+        );
+        record.verification.success = Some(true);
+        write_json(&raw.join("c7.json"), &record)?;
+        let complete = result.is_ok();
+        assert_eq!(
+            synchronized::record_graph(output.path(), last, result).is_ok(),
+            complete
+        );
+        let data = report::load(output.path(), None, None)?;
+        assert_eq!(data.leaves.len(), 1);
+        let text = report::render(&data)?;
+        assert!(text.contains(&format!("| complete | {complete} |")));
+        assert!(text.contains(&format!("| last_requested_circuit | {} |", last.dir_path())));
+        assert_eq!(
+            text.contains("outer public signals differ from C7"),
+            !complete
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn unmeasured_and_failed_stages_are_distinct_and_calldata_uses_actual_bytes() {
     let mut record = Record::new(Case::Ude, "secure", e3_zk_config::CircuitVariant::Recursive);
     let before = serde_json::to_value(&record).unwrap();
@@ -340,6 +382,7 @@ fn report_reads_both_schemas_without_relabeling_metrics_or_confusing_ude_legs() 
         metadata: serde_json::json!({"shared_preparations":[{"id":"ude","preparation":{"metric":"production_encryption_and_preparation_wall","time_seconds":0.25,"success":true}}]}),
         integration: serde_json::Value::Null,
         gas: serde_json::json!({"verify_gas":{"user":123}}),
+        graph_outcome: serde_json::Value::Null,
         request: serde_json::Value::Null,
         request_outcome: serde_json::Value::Null,
         files: vec![],
@@ -393,6 +436,7 @@ fn report_excludes_failed_schema_two_phase_durations() {
         metadata: serde_json::Value::Null,
         integration: serde_json::Value::Null,
         gas: serde_json::Value::Null,
+        graph_outcome: serde_json::Value::Null,
         request: serde_json::Value::Null,
         request_outcome: serde_json::Value::Null,
         files: vec![],

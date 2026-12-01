@@ -247,6 +247,7 @@ pub(crate) struct Data {
     pub metadata: Value,
     pub integration: Value,
     pub gas: Value,
+    pub graph_outcome: Value,
     pub request: Value,
     pub request_outcome: Value,
     pub files: Vec<String>,
@@ -262,6 +263,7 @@ pub(crate) fn load(input: &Path, summary: Option<&Path>, gas: Option<&Path>) -> 
         || input.join("integration_summary.json").exists()
         || input.join("request_receipt.json").exists()
         || input.join("request_outcome.json").exists()
+        || input.join("graph_outcome.json").exists()
     {
         input
     } else {
@@ -269,6 +271,7 @@ pub(crate) fn load(input: &Path, summary: Option<&Path>, gas: Option<&Path>) -> 
     };
     let receipt_path = base.join("request_receipt.json");
     let request_outcome = optional_json(&base.join("request_outcome.json"))?;
+    let graph_outcome = optional_json(&base.join("graph_outcome.json"))?;
     let request = match optional_json(&receipt_path) {
         // The saved validation error explains a truncated or unreadable receipt. Leave it on disk.
         Err(_) if request_outcome["receipt_valid"] == false => Value::Null,
@@ -320,6 +323,7 @@ pub(crate) fn load(input: &Path, summary: Option<&Path>, gas: Option<&Path>) -> 
         && gas.is_null()
         && request.is_null()
         && request_outcome.is_null()
+        && graph_outcome.is_null()
     {
         bail!("No saved benchmark records in {}", input.display());
     }
@@ -328,6 +332,7 @@ pub(crate) fn load(input: &Path, summary: Option<&Path>, gas: Option<&Path>) -> 
         metadata,
         integration,
         gas,
+        graph_outcome,
         request,
         request_outcome,
         files,
@@ -348,6 +353,11 @@ fn settings(out: &mut String, title: &str, values: &Value) {
 pub(crate) fn render(data: &Data) -> Result<String> {
     let mut out = String::from("# Circuit and protocol benchmarks\n\n## Run configuration\n");
     settings(&mut out, "Saved benchmark settings", &data.metadata);
+    settings(
+        &mut out,
+        "Synchronized proof graph outcome",
+        &data.graph_outcome,
+    );
     settings(&mut out, "CLI request outcome", &data.request_outcome);
     settings(
         &mut out,

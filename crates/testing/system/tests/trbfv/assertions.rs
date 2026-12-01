@@ -10,12 +10,84 @@
 //! Nothing here touches a live node, and nothing asserts how the nodes' actors order their events.
 
 use super::history::collect_honest_run_faults;
-use super::runner::Observations;
+use super::runner::{request, Observations};
 use super::scenario::{Scenario, VOTES_PER_VOTER};
 use e3_bfv_client::decode_bytes_to_vec_u64;
 use e3_events::{prelude::*, EventSource, InterfoldEvent, InterfoldEventData};
+use e3_sdk::evm::contracts::E3Stage;
 use e3_utils::utility_types::ArcBytes;
 use fhe::bfv::BfvParameters;
+
+pub(super) fn check_finalization(stage: u8) -> anyhow::Result<()> {
+    // A live node can publish the key before this read. Only the driver submits ciphertext.
+    let stage = E3Stage::try_from(stage)?;
+    anyhow::ensure!(
+        matches!(stage, E3Stage::CommitteeFinalized | E3Stage::KeyPublished),
+        "unexpected stage after committee finalization: {stage:?}"
+    );
+    Ok(())
+}
+
+/// Check the mined SS result against the request snapshot and return the plaintext and its owners.
+pub(super) fn check_cli_request(
+    observed: &request::Observations,
+) -> anyhow::Result<(u64, Vec<u64>)> {
+    use alloy::{
+        primitives::{Bytes, B256, U256},
+        sol_types::SolValue,
+    };
+    use anyhow::{ensure, Context};
+    use e3_committee::CiphernodesCommitteeSize::Minimum;
+    use e3_zk_config::output_layout::DecryptionAggregatorLayout;
+
+    let state = &observed.state;
+    let frozen = &observed.requested.e3;
+    ensure!(
+        state.pkVerifier == frozen.pkVerifier
+            && state.decryptionVerifier == frozen.decryptionVerifier
+            && state.ciphertextCommitment == observed.commitment
+            && state.plaintextOutput == observed.output.plaintextOutput
+            && observed.stage == u8::from(E3Stage::Complete)
+            && observed.current_default == observed.rotated_to,
+        "final SS state differs from the mined request or plaintext"
+    );
+    let coefficients = decode_bytes_to_vec_u64(&observed.output.plaintextOutput)?;
+    ensure!(
+        coefficients.first() == Some(&37) && coefficients[1..].iter().all(|&x| x == 0),
+        "unexpected decrypted sum"
+    );
+    let (_, fields) = <(Bytes, Vec<B256>)>::abi_decode_params(&observed.output.proof)?;
+    let layout = DecryptionAggregatorLayout::current();
+    let threshold = Minimum.values().threshold;
+    ensure!(fields.len() == layout.public_inputs_length(threshold));
+    let mut owners = Vec::new();
+    for field in &fields[layout.party_id_offset()..layout.sk_offset(threshold)] {
+        // SS uses one-based interpolation coordinates; the registry uses zero-based slots.
+        let owner = u64::try_from(U256::from_be_slice(field.as_slice()))?
+            .checked_sub(1)
+            .context("zero SS interpolation coordinate")?;
+        ensure!(observed.anchored_parties.contains(&U256::from(owner)) && !owners.contains(&owner));
+        owners.push(owner);
+    }
+    Ok((coefficients[0], owners))
+}
+
+#[test]
+fn finalization_allows_an_already_published_key_but_not_ciphertext_or_failure() {
+    for stage in [E3Stage::CommitteeFinalized, E3Stage::KeyPublished] {
+        assert!(check_finalization(stage.into()).is_ok());
+    }
+    for stage in [
+        E3Stage::None,
+        E3Stage::Requested,
+        E3Stage::CiphertextReady,
+        E3Stage::Complete,
+        E3Stage::Failed,
+    ] {
+        assert!(check_finalization(stage.into()).is_err());
+    }
+    assert!(check_finalization(u8::MAX).is_err());
+}
 
 /// Panics when the run's observations miss what its scenario expects.
 pub fn check(scenario: &Scenario, observed: &Observations) {

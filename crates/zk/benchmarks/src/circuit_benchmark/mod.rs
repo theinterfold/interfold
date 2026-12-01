@@ -167,6 +167,9 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
     if options.bench_compile && options.artifacts.is_some() {
         bail!("--bench-compile writes canonical dist artifacts; omit --artifacts");
     }
+    if options.witness_only && options.bench_vk {
+        bail!("--bench-vk cannot be measured with --witness-only");
+    }
     if options.command == "report" {
         let input = resolve(
             root,

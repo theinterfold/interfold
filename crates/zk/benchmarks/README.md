@@ -131,15 +131,17 @@ python3 scripts/circuits/guard-proof-rss.py pnpm bench:circuits request \
 - **`run` / `gas`:** one native `19 + 18` ciphertext; recursive C6 for each of `[0,2]`, recursive C7
   over those two verified rows, then the EVM outer. The standalone contract call checks the saved
   proof against the selected child pins and public sample expectations. `--circuit` includes its
-  prerequisites; `--leaf-only` stops after C7; `--witness-only` stops at the two C6 witnesses.
+  prerequisites; `--leaf-only` stops after C7; `--witness-only` stops at the two C6 witnesses and
+  excludes `--bench-vk`. A saved graph outcome distinguishes a failed join from a successful partial
+  run even when both contain verified leaf records.
 - **`request` / `protocol`:** the regular `committee:new` task submits to a private, temporary Anvil
-  deployment. The production `Interfold` implementation is linked to a benchmark-only lifecycle
-  adapter: it checks the candidate quote and forwards other calls to the normal library. The mined
-  request freezes the DKG and decryption wrappers before ticket submission; the decryption default
-  then rotates. The signed recovery scenario uses that E3, its registry and finalized committee
-  through key chunks, ciphertext publication, aggregator failover and the mined plaintext.
-  Production admission stays disabled. The application compute verifier and HTTP DA object service
-  are test fixtures.
+  Prague deployment. The production `Interfold` implementation is linked to a benchmark-only
+  lifecycle adapter: it checks the candidate quote and both deployed verifier addresses before
+  charging the fee, and forwards other calls to the normal library. The mined request freezes the
+  DKG and decryption wrappers before ticket submission; the decryption default then rotates. The
+  signed recovery scenario uses that E3, its registry and finalized committee through key chunks,
+  ciphertext publication, aggregator failover and the mined plaintext. Production admission stays
+  disabled. The application compute verifier and HTTP DA object service are test fixtures.
 - **Timing:** `request_receipt.json` records the host monotonic time from the CLI's `request(...)`
   dispatch to the observed plaintext receipt. Incomparable or missing dispatch readings leave those
   durations `null`; the mined transactions and gas remain available. The longer interval from CLI

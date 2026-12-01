@@ -89,7 +89,7 @@ impl Chain {
         pair: &Path,
         work: &Path,
     ) -> Result<Self> {
-        let anvil = Anvil::new().chain_id(31337).try_spawn()?;
+        let anvil = Anvil::new().prague().chain_id(31337).try_spawn()?;
         let signer = PrivateKeySigner::from_slice(&anvil.keys()[0].to_bytes())?;
         let provider = ProviderBuilder::new()
             .wallet(signer)

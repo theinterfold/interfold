@@ -14,6 +14,14 @@ import {
 /// @dev Link only on the private benchmark chain. Interfold still takes the request snapshot;
 /// all lifecycle selectors except the quote check delegate to the normal library.
 contract SynchronizedBenchmarkLifecycle is Proxy {
+    address private immutable expectedPkVerifier;
+    SynchronizedDecryptionVerifier private immutable expectedDecryptionVerifier;
+
+    constructor(address pk, SynchronizedDecryptionVerifier decryption) {
+        expectedPkVerifier = pk;
+        expectedDecryptionVerifier = decryption;
+    }
+
     function _implementation() internal pure override returns (address) {
         return address(InterfoldLifecycle);
     }
@@ -36,16 +44,13 @@ contract SynchronizedBenchmarkLifecycle is Proxy {
         if (expectedId != id)
             revert IInterfold.CryptoConfigChanged(expectedId, id);
         Interfold controller = Interfold(address(this));
-        SynchronizedDecryptionVerifier verifier = SynchronizedDecryptionVerifier(
-                address(
-                    controller.getDecryptionVerifier(
-                        BfvProtocol.ENCRYPTION_SCHEME_ID
-                    )
-                )
-            );
+        bytes32 scheme = BfvProtocol.ENCRYPTION_SCHEME_ID;
         if (
-            verifier.CRYPTO_CONFIG_ID() != id ||
-            address(verifier.REGISTRY()) !=
+            address(controller.getPkVerifier(scheme)) != expectedPkVerifier ||
+            address(controller.getDecryptionVerifier(scheme)) !=
+            address(expectedDecryptionVerifier) ||
+            expectedDecryptionVerifier.CRYPTO_CONFIG_ID() != id ||
+            address(expectedDecryptionVerifier.REGISTRY()) !=
             address(controller.ciphernodeRegistry())
         ) revert IInterfold.UnsupportedCryptoConfig();
         // Reuse the normal token, supported parameter slot, committee and fee checks. Only the
