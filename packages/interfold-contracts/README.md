@@ -61,10 +61,12 @@ versioned SK/key-bundle authority. The request-context event identifies the
 signing wrapper even if defaults rotate. The decryption wrapper is bound to that
 request's registry and C6/C7 keys.
 
-On the private benchmark chain (`31337`), insecure SyncDec can also register its
-pinned pair under its own configuration ID. Only the benchmark quote guard
-admits that request; registering the pair leaves ordinary request admission and
-the SS route unchanged.
+On chain ID `31337`, the owner can also register the pinned insecure SyncDec
+pair under its own configuration ID. This includes a Hardhat fork using `31337`:
+success there does not establish that production would accept those setter
+calls. Only the benchmark quote guard admits an insecure SyncDec request.
+Registering the pair leaves ordinary request admission and the SS route
+unchanged.
 
 For a fresh staged deployment on `localhost` chain `31337`, first prepare the
 [local release candidate](../../scripts/circuits/README.md#local-release-candidate).
