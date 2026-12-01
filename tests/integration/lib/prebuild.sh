@@ -44,14 +44,13 @@ rm -rf "${INTEGRATION_NOIR}/circuits"
 mkdir -p "${INTEGRATION_NOIR}/circuits" "${INTEGRATION_NOIR}/bin"
 
 if [[ "${FULL_PROOF_AGGREGATION:-false}" == "true" ]]; then
-  # Full-proof tests use published artifacts without requiring a local source-hash match.
+  # Compatible pulls validate the published SS catalogue, including on SS-only releases.
   (cd "$ROOT_DIR" && pnpm store:circuits pull --compatible)
   (cd "$ROOT_DIR" && pnpm build:circuits \
     --preset insecure-64 \
     --committee minimum \
     --hydrate-bin-only \
     --no-clean-targets)
-  (cd "$ROOT_DIR" && pnpm build:circuits prepare-vk-commitments)
   for preset in insecure-64 secure-8192; do
     mkdir -p "${INTEGRATION_NOIR}/circuits/${preset}"
     cp -R "${ROOT_DIR}/dist/circuits/${preset}/minimum" \

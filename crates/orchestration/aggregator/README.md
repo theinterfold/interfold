@@ -41,7 +41,7 @@ Aggregation follows the canonical roster and active/standby roles, not the faste
 Plaintext reconstruction needs T+1 valid roster shares. Local aggregation results are publication
 intents; confirmed contract events establish canonical completion.
 
-The disabled synchronized publication path fixes its batch from the node collector's local recipient
+The synchronized publication path fixes its batch from the node collector's local recipient
 verdict. It binds authenticated C1 inputs to the canonical request and native PK bytes even before
 that verdict, independently aggregates the shares, joins selected recipient proofs, and requires
 every H recipient's consent over the exact frozen domain and anchors. Standbys retain inputs too;

@@ -27,7 +27,7 @@ guard=(python3 scripts/circuits/guard-proof-rss.py)
 if [[ ${3:-} == --signed ]]; then
   export RUST_MIN_STACK=${RUST_MIN_STACK:-16777216}
   "${guard[@]}" cargo test --locked -p e3-keyshare --lib synchronized_disk_reopen_uses_real_proofs_and_restored_private_inputs -- --ignored --nocapture --test-threads=1
-  "${guard[@]}" pnpm build:circuits dkg-candidate --preset "$1" --committee minimum --output "$E3_SYNC_DECRYPTION_EXPORT"
+  "${guard[@]}" pnpm build:circuits qualify-dkg-candidate --preset "$1" --committee minimum --output "$E3_SYNC_DECRYPTION_EXPORT"
 else
   "${guard[@]}" cargo test --locked -p e3-trbfv --test synchronized_dkg threshold_decryption:: -- --ignored --nocapture
 fi

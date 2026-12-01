@@ -1019,7 +1019,6 @@ async fn exercise(
         });
     }
     stopped?;
-    ensure!(!profile.admission_enabled());
     Ok(())
 }
 

@@ -65,6 +65,10 @@ interface ISynchronizedDkgPublicationVerifier {
     // solhint-disable-next-line func-name-mixedcase
     function CRYPTO_CONFIG_ID() external view returns (bytes32);
     // solhint-disable-next-line func-name-mixedcase
+    function SETUP_TREE_HASH() external view returns (bytes32);
+    // solhint-disable-next-line func-name-mixedcase
+    function C5_KEY_HASH() external view returns (bytes32);
+    // solhint-disable-next-line func-name-mixedcase
     function N() external view returns (uint256);
     // solhint-disable-next-line func-name-mixedcase
     function H() external view returns (uint256);

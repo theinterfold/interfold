@@ -724,7 +724,7 @@ interface IInterfold {
 
     /// @notice Sets or enables a decryption verifier for a specific encryption scheme.
     /// @dev This function MUST revert if the verifier address is zero or already set to the same value.
-    /// @param encryptionSchemeId The unique identifier for the encryption scheme.
+    /// @param encryptionSchemeId SS scheme ID, or the full config ID for secure synchronized Minimum.
     /// @param decryptionVerifier The address of the decryption verifier contract.
     function setDecryptionVerifier(
         bytes32 encryptionSchemeId,
@@ -732,8 +732,8 @@ interface IInterfold {
     ) external;
 
     /// @notice Sets the C5 (pk_aggregation) proof verifier for an encryption scheme.
-    /// @param encryptionSchemeId The encryption scheme identifier.
-    /// @param pkVerifier The pk verifier contract (optional; address(0) to disable).
+    /// @param encryptionSchemeId SS scheme ID, or the full config ID for secure synchronized Minimum.
+    /// @param pkVerifier The SS public key verifier or synchronized DKG publication verifier.
     function setPkVerifier(
         bytes32 encryptionSchemeId,
         IPkVerifier pkVerifier

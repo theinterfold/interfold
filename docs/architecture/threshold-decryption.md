@@ -87,7 +87,7 @@ the rule in the
 The C6 witness contains private openings and noise; it is not a log, transport payload or recovery
 record. Its range checks do not prove sampling freshness.
 
-**Fixed-set runtime policy for review (#2460).** For a disabled synchronized Minimum definition the
+**Fixed-set runtime policy (#2460, pending independent review).** For synchronized Minimum the
 node can derive a read-only C6 plan from confirmed `CiphertextReady`, the confirmed registry setup,
 and the ciphertext publication (inline or DA reference). A local DA result can supply bytes but
 cannot set either their Keccak hash or the published SAFE commitment. Check both and decode one

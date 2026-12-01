@@ -201,8 +201,8 @@ impl BfvProfile {
     /// `docs/architecture/upgrades.md`.
     pub fn admission_enabled(self) -> bool {
         match self {
-            Self::SsInsecure64 | Self::SsSecure8192 => true,
-            Self::SyncDecInsecure64 | Self::SyncDecSecure8192 => false,
+            Self::SsInsecure64 | Self::SsSecure8192 | Self::SyncDecSecure8192 => true,
+            Self::SyncDecInsecure64 => false,
         }
     }
 

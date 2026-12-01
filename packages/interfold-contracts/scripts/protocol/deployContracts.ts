@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: LGPL-3.0-only
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { COMMITTEES, bfvConfiguration } from "../../bfv";
 import { CiphernodeRegistryOwnable__factory as RegistryFactory } from "../../types";
 import {
   ActiveBfvConfig,
@@ -312,16 +316,6 @@ async function deployMockCiphertextVerifier(ethers: any) {
   return deployedAddress(verifier);
 }
 
-function bfvHonkSource(
-  config: ActiveBfvConfig,
-  contractName: "DkgAggregatorVerifier" | "DecryptionAggregatorVerifier",
-): string {
-  if (config.preset === "insecure-64" && config.committee === "minimum") {
-    return `contracts/verifiers/bfv/honk/${contractName}.sol`;
-  }
-  return `contracts/verifiers/bfv/honk/${config.preset}/${config.committee}/${contractName}.sol`;
-}
-
 async function deployBfvVerifiers(
   ethers: any,
   registry: string,
@@ -418,17 +412,14 @@ export async function deployBfvVerifierRoutes(
   };
 }
 
-async function deployBfvVerifierRoute(
-  ethers: any,
-  registry: string,
-  config: ActiveBfvConfig,
-  commitments: BfvVkCommitments,
-) {
-  const dkgSource = bfvHonkSource(config, "DkgAggregatorVerifier");
-  const decryptionSource = bfvHonkSource(
-    config,
-    "DecryptionAggregatorVerifier",
-  );
+async function deployHonkPair(ethers: any, preset: string, committee: string) {
+  const base = "contracts/verifiers/bfv/honk";
+  const directory =
+    preset === "insecure-64" && committee === "minimum"
+      ? base
+      : `${base}/${preset}/${committee}`;
+  const dkgSource = `${directory}/DkgAggregatorVerifier.sol`;
+  const decryptionSource = `${directory}/DecryptionAggregatorVerifier.sol`;
 
   const zkTranscriptFactory = await ethers.getContractFactory(
     `${dkgSource}:ZKTranscriptLib`,
@@ -480,10 +471,25 @@ async function deployBfvVerifierRoute(
   await decryptionAggregator.waitForDeployment();
   const decryptionAggregatorVerifier =
     await deployedAddress(decryptionAggregator);
+  return {
+    dkgAggregatorVerifier,
+    decryptionAggregatorVerifier,
+    verifierZkTranscriptLib,
+    dkgVerifierRelationsLib,
+    decryptionVerifierRelationsLib,
+  };
+}
 
+async function deployBfvVerifierRoute(
+  ethers: any,
+  registry: string,
+  config: ActiveBfvConfig,
+  commitments: BfvVkCommitments,
+) {
+  const honk = await deployHonkPair(ethers, config.preset, config.committee);
   const pkFactory = await ethers.getContractFactory("BfvPkVerifier");
   const pk = await pkFactory.deploy(
-    dkgAggregatorVerifier,
+    honk.dkgAggregatorVerifier,
     commitments.nodesFold,
     commitments.c5,
     config.h,
@@ -495,7 +501,7 @@ async function deployBfvVerifierRoute(
     "BfvDecryptionVerifier",
   );
   const decryption = await decryptionFactory.deploy(
-    decryptionAggregatorVerifier,
+    honk.decryptionAggregatorVerifier,
     registry,
     commitments.c6Fold,
     commitments.c7,
@@ -511,10 +517,49 @@ async function deployBfvVerifierRoute(
     committeeSize: config.committeeSize,
     decryptionVerifier,
     pkVerifier,
-    dkgAggregatorVerifier,
-    decryptionAggregatorVerifier,
-    verifierZkTranscriptLib,
-    dkgVerifierRelationsLib,
-    decryptionVerifierRelationsLib,
+    ...honk,
+  };
+}
+
+/** Prepare the direct wrappers; registering either route is a separate controller-owner action. */
+export async function deploySynchronizedMinimumRoute(
+  ethers: any,
+  controller: string,
+  registry: string,
+  circuitsDirectory: string,
+) {
+  const profile = "sync-secure-8192";
+  const { n, h, committeeSize } = COMMITTEES.minimum;
+  const { configId, artifactsDir } = bfvConfiguration(profile, committeeSize);
+  const dkg = JSON.parse(
+    readFileSync(
+      join(circuitsDirectory, artifactsDir, "dkg-publication.json"),
+      "utf8",
+    ),
+  );
+  if (dkg.cryptoConfigId !== configId || dkg.scope !== "dkg-publication") {
+    throw new Error(`Wrong signed DKG manifest for ${artifactsDir}`);
+  }
+  const honk = await deployHonkPair(ethers, profile, "minimum");
+  const pk = await ethers.deployContract("SynchronizedDkgPublicationVerifier", [
+    honk.dkgAggregatorVerifier,
+    controller,
+    configId,
+    dkg.setupTreeHash,
+    dkg.c5KeyHash,
+    n,
+    h,
+  ]);
+  await pk.waitForDeployment();
+  const decryption = await ethers.deployContract(
+    "SynchronizedDecryptionVerifier",
+    [honk.decryptionAggregatorVerifier, registry, configId],
+  );
+  await decryption.waitForDeployment();
+  return {
+    ...honk,
+    configId,
+    pkVerifier: await deployedAddress(pk),
+    decryptionVerifier: await deployedAddress(decryption),
   };
 }

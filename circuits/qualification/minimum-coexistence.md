@@ -22,12 +22,14 @@ used full aggregation and each run's own proof export. With one configured job, 
 test took 1,250.53 s; the guarded Cargo command peaked at 18.91 GiB (debug build). The separate
 insecure standby run tallied 14/14.
 
-For each synchronized profile the registry verified ordered H consent, and the later plaintext
-receipt belonged to the same E3. The gas figures exclude key-chunk transactions. The secure run
-reconstructed all 368,670 native key bytes from the mined chunks. The two decryption outer VKs are
-identical; the C6 and C7 pins each differ. The four recorded manifests come from a final source
-rebuild that verified the signed-run proofs and reproduced their circuit JSON, keys and generated
-Solidity byte for byte. See the
+SS gas is a standalone Hardhat estimate (Prague). The synchronized figures are mined receipts on
+Anvil `1.3.1-stable` (Prague), excluding key-chunk transactions. They predate the registry's
+setup-tree and C5 pin checks. Later forks reprice ModExp; compare gas on the same fork and contract
+build. For each synchronized profile the registry verified ordered H consent, and the later
+plaintext receipt belonged to the same E3. The secure run reconstructed all 368,670 native key bytes
+from the mined chunks. The two decryption outer VKs are identical; the C6 and C7 pins each differ.
+The four recorded manifests come from a final source rebuild that verified the signed-run proofs and
+reproduced their circuit JSON, keys and generated Solidity byte for byte. See the
 [signed proof costs](../benchmarks/synchronized-decryption.md#signed-dkg-through-mined-plaintext--2026-11-26-2549).
 `pnpm test:sync-prf` matched all 15 Rust/Noir mask vectors (eight base, five Micro, two
 secure-moduli).

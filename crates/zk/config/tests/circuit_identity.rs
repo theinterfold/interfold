@@ -4,11 +4,11 @@ use e3_fhe_params::BfvProfile;
 use e3_zk_config::{CircuitName, CircuitVariant};
 
 #[test]
-fn secure_minimum_binds_its_setup_and_decryption_definitions_below_admission() {
+fn admitted_secure_minimum_binds_its_setup_and_decryption_definitions() {
     use e3_committee::CiphernodesCommitteeSize::{Micro, Minimum};
     use e3_zk_config::synchronized::Configs;
     let secure = BfvProfile::SyncDecSecure8192;
-    assert!(secure.ensure_admission_enabled().is_err());
+    secure.ensure_admission_enabled().unwrap();
     assert!(secure.artifacts_dir_for_committee(Micro).is_err());
     assert_eq!(
         secure.artifacts_dir_for_committee(Minimum).unwrap(),

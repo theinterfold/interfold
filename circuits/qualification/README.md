@@ -2,16 +2,18 @@
 
 The manifests identify the two parts of the same signed request: DKG publication and decryption of
 one ciphertext by two designated parties. Select by the request's full `cryptoConfigId`, committee,
-circuit group/role and verifier target. Neither profile is admitted; these are not installable SS
-archives or deployment configurations.
+circuit group/role and verifier target. The release builder packages the secure Minimum artifacts
+and both original manifests; their historical `admissionEnabled` fields describe the rehearsal.
+The insecure profile remains rehearsal-only.
 
 The [Minimum coexistence rehearsal](minimum-coexistence.md) records the tested SS archives,
 post-#2542 synchronized proofs, verifier routing and remaining qualification limits.
 
 In both profiles the local registry accepted a signed DKG publication and the request's decryption
-verifier accepted the matching plaintext proof. Supply the DKG wrapper's setup-tree and C5 pins from
-its nine-role manifest. The decryption wrapper selects the recorded C6 and C7 pins by configuration
-ID. Each manifest records its outer VK and generated Solidity checksum.
+verifier accepted the matching plaintext proof. Both wrappers select pins by full configuration ID.
+The DKG constructor requires the supplied setup-tree and C5 pins to match the nine-role manifest;
+the decryption wrapper uses its recorded C6 and C7 pins. Each manifest records its outer VK and
+generated Solidity checksum.
 
 Use the [candidate builder](../../scripts/circuits/README.md#synchronized-decryption-candidates) to
 recreate the artifacts and proof checks. Each manifest is generated against the source tree that

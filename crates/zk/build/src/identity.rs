@@ -38,6 +38,10 @@ const SOURCE_FILES: &[&str] = &[
     "crates/zk/build/Cargo.toml",
     "scripts/circuits/constants.ts",
     "scripts/circuits/build-pairs.json",
+    "scripts/circuits/render-sync-honk.ts",
+    "scripts/circuits/verifiers.ts",
+    "circuits/qualification/sync-secure-8192/minimum/dkg-publication.json",
+    "circuits/qualification/sync-secure-8192/minimum/manifest.json",
     "packages/interfold-contracts/scripts/protocol/constants.ts",
     "packages/interfold-contracts/bfv.ts",
     "packages/interfold-contracts/crypto-config.json",
@@ -275,6 +279,20 @@ pub fn source_hash(
     selected_preset: Option<&str>,
     committee: Option<&str>,
 ) -> Result<String> {
+    if selected_preset.is_none() || committee.is_none() {
+        let mut hash = Sha256::new();
+        hash.update(b"interfold:zk-source-matrix:v1\0");
+        for [preset, size] in request.selected_pairs(root)? {
+            let digest = source_hash_with_updates(root, request, Some(&preset), Some(&size), &[])?;
+            hash_record(
+                &mut hash,
+                b'p',
+                &format!("{preset}/{size}"),
+                digest.as_bytes(),
+            );
+        }
+        return Ok(hex::encode(hash.finalize())[..16].to_string());
+    }
     source_hash_with_updates(root, request, selected_preset, committee, &[])
 }
 
@@ -324,6 +342,8 @@ pub fn source_hash_with_updates(
     circuits.sort_by(|left, right| left.path.cmp(&right.path));
     let mut workspaces = std::collections::BTreeSet::new();
     for circuit in circuits {
+        // The shared outers and rehearsal packages live in workspaces; the secure leaves
+        // are standalone packages whose Nargo.toml is already included below.
         if circuit
             .path
             .starts_with(root.join("circuits/bin/synchronized"))

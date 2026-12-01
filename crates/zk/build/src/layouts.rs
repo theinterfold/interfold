@@ -121,6 +121,35 @@ pub fn check(root: &Path, request: &Request) -> Result<()> {
             .join(committee)
             .join("evm/recursive_aggregation/decryption_aggregator/decryption_aggregator.json");
         let artifact: Value = serde_json::from_slice(&fs::read(&path).with_context(|| format!("Read {}; prepare this pair with pnpm build:circuits --preset {preset} --committee {committee}", path.display()))?)?;
+        if preset == "sync-secure-8192" {
+            use e3_zk_config::{synchronized::Configs, CircuitName::DecryptionAggregator};
+            let config = Configs::for_profile(crate::profile(preset)?, committee.parse()?)?;
+            let count = config
+                .public_inputs(DecryptionAggregator)
+                .context("synchronized aggregator width")?;
+            let public: Vec<_> = artifact["abi"]["parameters"]
+                .as_array()
+                .context("aggregator ABI")?
+                .iter()
+                .filter(|p| p["visibility"] == "public")
+                .collect();
+            ensure!(
+                public.len() == 3
+                    && public[0]["name"] == "c6_key_hash"
+                    && public[0]["type"]["kind"] == "field"
+                    && public[1]["name"] == "c7_key_hash"
+                    && public[1]["type"]["kind"] == "field"
+                    && public[2]["name"] == "c7_public"
+                    && field_array(&public[2]["type"], count - 2)
+                    && artifact["abi"]["return_type"].is_null(),
+                "Wrong synchronized Minimum decryption layout"
+            );
+            validate_honk_count(
+                &fs::read_to_string(path.with_file_name("SynchronizedHonk.sol"))?,
+                count,
+            )?;
+            continue;
+        }
         let count = validate_abi(&artifact["abi"], threshold)
             .with_context(|| format!("{preset}/{committee} compiled decryption ABI"))?;
         // The development/CI pair occupies honk/ itself; other pairs coexist below it.

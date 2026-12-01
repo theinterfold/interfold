@@ -6,12 +6,19 @@ import type {
   LogDescription,
   TypedDataDomain,
 } from "ethers";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
-import { bfvConfiguration } from "../../bfv";
+import { COMMITTEES, bfvConfiguration } from "../../bfv";
 import {
+  BFV_PARAMS_SECURE,
   buildRequestParams,
   deployInterfoldSystem,
   ethers,
@@ -42,6 +49,15 @@ const candidate = (profile: string) =>
   };
 const insecure = candidate("sync-insecure-64");
 const secure = candidate("sync-secure-8192");
+const dkgCandidate = (profile: string) =>
+  JSON.parse(
+    readFileSync(
+      `../../circuits/qualification/${profile}/minimum/dkg-publication.json`,
+      "utf8",
+    ),
+  ) as { cryptoConfigId: string; setupTreeHash: string; c5KeyHash: string };
+const insecureDkg = dkgCandidate("sync-insecure-64");
+const secureDkg = dkgCandidate("sync-secure-8192");
 const config = insecure.cryptoConfigId;
 const pins = (m: typeof insecure) =>
   ["share_decryption", "decrypted_shares_aggregation"].map(
@@ -54,6 +70,7 @@ describe("Synchronized DKG registry authority", function () {
   }
 
   async function setupProfile(config: string) {
+    const dkg = config === secure.cryptoConfigId ? secureDkg : insecureDkg;
     const circuit = await ethers.deployContract("MockCircuitVerifier");
     await circuit.setReturnValue(true);
     const controller = await ethers.deployContract(
@@ -80,8 +97,8 @@ describe("Synchronized DKG registry authority", function () {
         await circuit.getAddress(),
         await controller.getAddress(),
         config,
-        field(10),
-        field(11),
+        dkg.setupTreeHash,
+        dkg.c5KeyHash,
         3,
         2,
       ],
@@ -111,8 +128,8 @@ describe("Synchronized DKG registry authority", function () {
     const ids = [0, 2];
     // Synthetic public fields and a mock circuit outcome test authority, not proof validity.
     const fields = [
-      field(10),
-      field(11),
+      dkg.setupTreeHash,
+      dkg.c5KeyHash,
       field(BigInt(binding) >> 128n),
       field(BigInt(binding) & ((1n << 128n) - 1n)),
       ...ids.map(field),
@@ -263,6 +280,24 @@ describe("Synchronized DKG registry authority", function () {
             E3_SYNC_DKG_EXPORT: join(dir, "dkg"),
           },
         });
+        const dkgDir = join(dir, "dkg");
+        copyFileSync(
+          join(dkgDir, "SynchronizedHonk.sol"),
+          join(dkgDir, "DkgHonk.sol"),
+        );
+        await runProofCommand(
+          deadline,
+          "pnpm",
+          [
+            "build:circuits",
+            "qualify-dkg-candidate",
+            "--preset",
+            "sync-insecure-64",
+            "--output",
+            dkgDir,
+          ],
+          { cwd: root },
+        );
         await runProofCommand(
           deadline,
           "pnpm",
@@ -757,8 +792,8 @@ describe("Synchronized DKG registry authority", function () {
         await f.circuit.getAddress(),
         await f.controller.getAddress(),
         config,
-        field(10),
-        field(11),
+        insecureDkg.setupTreeHash,
+        insecureDkg.c5KeyHash,
         3,
         2,
       ],
@@ -798,8 +833,8 @@ describe("Synchronized DKG registry authority", function () {
           await f.circuit.getAddress(),
           await f.controller.getAddress(),
           identity,
-          field(10),
-          field(11),
+          insecureDkg.setupTreeHash,
+          insecureDkg.c5KeyHash,
           n,
           h,
         ]),
@@ -807,7 +842,75 @@ describe("Synchronized DKG registry authority", function () {
     }
   });
 
-  it("does not admit synchronized requests or change the existing Interfold interface ID", async () => {
+  it("binds each Minimum DKG configuration to its own setup tree and C5 key", async () => {
+    for (const [local, other] of [
+      [insecureDkg, secureDkg],
+      [secureDkg, insecureDkg],
+    ] as const) {
+      const f = await setupProfile(local.cryptoConfigId);
+      const circuit = await f.circuit.getAddress();
+      const controller = await f.controller.getAddress();
+      const registry = await f.registry.getAddress();
+      const candidate = await publication(f);
+      const deploy = (tree: string, c5: string) =>
+        ethers.deployContract("SynchronizedDkgPublicationVerifier", [
+          circuit,
+          controller,
+          local.cryptoConfigId,
+          tree,
+          c5,
+          3,
+          2,
+        ]);
+      const wrapper = f.wrapper;
+      expect(await wrapper.SETUP_TREE_HASH()).to.equal(local.setupTreeHash);
+      expect(await wrapper.C5_KEY_HASH()).to.equal(local.c5KeyHash);
+      for (const [tree, c5] of [
+        [other.setupTreeHash, local.c5KeyHash],
+        [local.setupTreeHash, other.c5KeyHash],
+        [other.setupTreeHash, other.c5KeyHash],
+      ] as const) {
+        await expect(deploy(tree, c5)).to.be.revertedWithCustomError(
+          wrapper,
+          "InvalidConfiguration",
+        );
+        const stale = await ethers.deployContract(
+          "SynchronizedDkgMetadataHarness",
+          [controller, local.cryptoConfigId, tree, c5],
+        );
+        const id = f.e3Id + 1n;
+        const verifier = await stale.getAddress();
+        await f.controller.configure(
+          id,
+          registry,
+          verifier,
+          local.cryptoConfigId,
+        );
+        await expect(
+          f.registry.seed(id, controller, f.nodes),
+        ).to.be.revertedWithCustomError(
+          f.registry,
+          "InvalidSynchronizedDkgPublication",
+        );
+        // Model a request finalized before the registry began checking the frozen wrapper's pins.
+        await f.controller.configure(
+          f.e3Id,
+          registry,
+          verifier,
+          local.cryptoConfigId,
+        );
+        await expect(
+          f.registry.publishSynchronizedCommittee(f.e3Id, candidate),
+        ).to.be.revertedWithCustomError(
+          f.registry,
+          "InvalidSynchronizedDkgPublication",
+        );
+        await unchanged(f);
+      }
+    }
+  });
+
+  it("rejects synchronized identities under the insecure SS parameter slot and preserves ERC-165", async () => {
     const system = await deployInterfoldSystem();
     expect(await system.interfold.supportsInterface("0x1befd4d3")).to.equal(
       true,
@@ -825,6 +928,103 @@ describe("Synchronized DKG registry authority", function () {
           maxFee: ethers.MaxUint256,
         }),
       ).to.be.revertedWithCustomError(system.interfold, "CryptoConfigChanged");
+    }
+  });
+
+  it("freezes both secure Minimum routes alongside SS across verifier rotation", async () => {
+    const { interfold, ciphernodeRegistry, mocks, usdcToken } =
+      await deployInterfoldSystem({ deployCircuitVerifier: true });
+    const controller = await interfold.getAddress();
+    const registry = await ciphernodeRegistry.getAddress();
+    const honk = await mocks.circuitVerifier!.getAddress();
+    const id = secure.cryptoConfigId;
+    await interfold.setParamSet(3, BFV_PARAMS_SECURE);
+    await interfold.setCommitteeThresholds(1, [
+      COMMITTEES.micro.h,
+      COMMITTEES.micro.n,
+    ]);
+    await usdcToken.approve(controller, ethers.MaxUint256);
+    const request = async (
+      profile: "ss-secure-8192" | "sync-secure-8192",
+      size = 0,
+    ) =>
+      interfold.request({
+        ...(await buildRequestParams(
+          mocks.e3Program,
+          mocks.decryptionVerifier,
+          { paramSet: 3, committeeSize: size },
+        )),
+        expectedCryptoConfigId: bfvConfiguration(profile, 0).configId,
+        expectedFeeToken: await usdcToken.getAddress(),
+        maxFee: ethers.MaxUint256,
+      });
+    const newPk = () =>
+      ethers.deployContract("SynchronizedDkgPublicationVerifier", [
+        honk,
+        controller,
+        id,
+        secureDkg.setupTreeHash,
+        secureDkg.c5KeyHash,
+        3,
+        2,
+      ]);
+    const newDec = (authority = registry, configId = id) =>
+      ethers.deployContract("SynchronizedDecryptionVerifier", [
+        honk,
+        authority,
+        configId,
+      ]);
+    const ss = await interfold.nexte3Id();
+    await request("ss-secure-8192");
+    const first = await interfold.nexte3Id();
+    await expect(request("sync-secure-8192", 1)).to.be.revertedWithCustomError(
+      interfold,
+      "CryptoConfigChanged",
+    );
+    await expect(request("sync-secure-8192")).to.be.revertedWithCustomError(
+      interfold,
+      "InvalidEncryptionScheme",
+    );
+    const pk = await newPk();
+    const scheme = (await interfold.getE3(ss)).encryptionSchemeId;
+    await expect(
+      interfold.setPkVerifier(scheme, await pk.getAddress()),
+    ).to.be.revertedWithCustomError(interfold, "UnsupportedCryptoConfig");
+    await interfold.setPkVerifier(id, await pk.getAddress());
+    await expect(request("sync-secure-8192")).to.be.revertedWithCustomError(
+      interfold,
+      "InvalidEncryptionScheme",
+    );
+    for (const dec of [
+      await newDec(controller),
+      await newDec(registry, insecure.cryptoConfigId),
+    ]) {
+      await expect(
+        interfold.setDecryptionVerifier(id, await dec.getAddress()),
+      ).to.be.revertedWithCustomError(interfold, "UnsupportedCryptoConfig");
+    }
+    const dec = await newDec();
+    await expect(
+      interfold.setDecryptionVerifier(scheme, await dec.getAddress()),
+    ).to.be.revertedWithCustomError(interfold, "UnsupportedCryptoConfig");
+    await interfold.setDecryptionVerifier(id, await dec.getAddress());
+    await expect(request("sync-secure-8192"))
+      .to.emit(ciphernodeRegistry, "SynchronizedDkgContextEstablished")
+      .withArgs(first, registry, await pk.getAddress(), id);
+    const nextPk = await newPk(),
+      nextDec = await newDec();
+    await interfold.setPkVerifier(id, await nextPk.getAddress());
+    await interfold.setDecryptionVerifier(id, await nextDec.getAddress());
+    const second = await interfold.nexte3Id();
+    await request("sync-secure-8192");
+    for (const [e3Id, key, output] of [
+      [ss, mocks.pkVerifier, mocks.decryptionVerifier],
+      [first, pk, dec],
+      [second, nextPk, nextDec],
+    ] as const) {
+      const frozen = await interfold.getE3(e3Id);
+      expect(frozen.pkVerifier).to.equal(await key.getAddress());
+      expect(frozen.decryptionVerifier).to.equal(await output.getAddress());
     }
   });
 });

@@ -590,10 +590,7 @@ mod tests {
                 .unwrap();
             assert_eq!(converted.params_profile, profile);
             assert_eq!(converted.crypto_config_id, event.cryptoConfigId.0);
-            assert_eq!(
-                converted.params_profile.protocol(),
-                e3_fhe_params::BfvDecryptionProtocol::SecretShared
-            );
+            assert_eq!(converted.params_profile.protocol(), profile.protocol());
 
             let params = encode_bfv_params(&BfvParamSet::from(preset).build_arc());
             for version in [

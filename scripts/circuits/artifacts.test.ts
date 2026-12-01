@@ -106,7 +106,7 @@ test('checksums command covers exactly the staged circuit configurations', () =>
     assert.equal(manifest.algorithm, 'sha256')
     assert.deepEqual(
       Object.keys(manifest.files).sort(),
-      ['insecure-64', 'secure-8192']
+      ['insecure-64', 'secure-8192', 'sync-secure-8192']
         .flatMap((preset) => [...requiredArtifactMarkers(preset, 'minimum'), join(preset, 'minimum', '.build-stamp.json')])
         .sort(),
     )
@@ -148,13 +148,15 @@ test('partial push publishes the staged catalogue and does not advance the ref i
     'scripts/circuits/artifacts.ts',
     'crates/zk/prover/required-artifacts.json',
     'crates/zk/prover/supported-configurations.json',
+    'circuits/qualification/sync-secure-8192/minimum/dkg-publication.json',
+    'circuits/qualification/sync-secure-8192/minimum/manifest.json',
   ]) {
     mkdirSync(join(checkout, file, '..'), { recursive: true })
     copyFileSync(join(__dirname, '../..', file), join(checkout, file))
   }
   const pair = 'insecure-64/minimum'
   cpSync(join(seed, pair), join(checkout, 'dist/circuits', pair), { recursive: true })
-  mkdirSync(join(checkout, 'circuits'))
+  mkdirSync(join(checkout, 'circuits'), { recursive: true })
   writeFileSync(join(checkout, 'circuits/vk-commitments.json'), 'new')
   const selected = join('dist/circuits', pair, 'fixture-pin')
   writeFileSync(join(checkout, selected), 'new')
