@@ -1,0 +1,97 @@
+{
+  "admissionEnabled": false,
+  "bb": "6.0.0",
+  "c5KeyHash": "0x0fea4c0757b373b72617df0e0af2b4eb5c85d50d5fc50f35dd8e00769f86e80d",
+  "circuits": [
+    {
+      "circuitSha256": "8420be0060f2fd19ff43d5aad4643bc707b55f03d1ea7210ccf9e40b79a833f9",
+      "gates": 5302,
+      "path": "recursive/dkg/pk",
+      "role": "pk",
+      "target": "noir-recursive",
+      "vkHash": "0x1d7dc5aa626e10c2eadea0bd9f1ff72c6456adb1c09c6ed62e44f37029e1c254",
+      "vkSha256": "d61f2afe63a7b56fb32ee1cb1fc8a764edd99be6e043afd0cf78d9af9aa34208"
+    },
+    {
+      "circuitSha256": "8a2c5c5e88a041a24d829aa01fd99da4268d81e793729d77b9b553c637e8b7a6",
+      "gates": 9011,
+      "path": "recursive/threshold/pk_generation",
+      "role": "pk_generation",
+      "target": "noir-recursive",
+      "vkHash": "0x258b95ff8aa15ae0741264edcdcf7cc27171747b89479636780cd24847182999",
+      "vkSha256": "e738ae32e646f3b04b7fb5097375963511ab4c4ca2df5bf0cb40790f346cff39"
+    },
+    {
+      "circuitSha256": "0085d305948caef160a3ddeb7227a1ed98056fd7f260e7fd32280c34d4e6eeb9",
+      "gates": 35678,
+      "path": "recursive/dkg/sk_share_computation",
+      "role": "sk_share_computation",
+      "target": "noir-recursive",
+      "vkHash": "0x0717efadb16c1beee390697ed7435f8555a8eeeb373895bbbfd64232b460325f",
+      "vkSha256": "74125f86869e873320d38524fbc12acbc45a19aee152a32c81ad3d9ffe0f4592"
+    },
+    {
+      "circuitSha256": "a026d6729036bd3eb7ca7e52e9d735f59526f3e8e4e3c4a4f9eda653f6ac1e16",
+      "gates": 17127,
+      "path": "recursive/dkg/share_encryption",
+      "role": "share_encryption",
+      "target": "noir-recursive",
+      "vkHash": "0x21ca71e9d6fbe082e7af8d69fc3f3f9f1b1af38bcaba6db83bf6272e97e010af",
+      "vkSha256": "ec6d82a3dc8e3ae08ee052e41680dcbf6b207ac5d778ee1c55cb5c26500342c8"
+    },
+    {
+      "circuitSha256": "1cc99663c2f3ba64687d5b690cba8e7843a90631460cb10c2ef744d18ae45297",
+      "gates": 39713,
+      "path": "recursive/dkg/share_decryption",
+      "role": "share_decryption",
+      "target": "noir-recursive",
+      "vkHash": "0x032ebe36d15347dddb388b7a2211aa112e86d5f7dabe689500330a5af228fcae",
+      "vkSha256": "2a4876f409902752955530ba5891a50e653e6d7a1f00238319c038484c7c35bc"
+    },
+    {
+      "circuitSha256": "11c518520162e7cd92eaa3b346d7380e4a7b28915e1b63e3a2be289322d7e175",
+      "gates": 19837107,
+      "path": "default/recursive_aggregation/node_fold",
+      "role": "node_fold",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x1eef3ea42e41c4b6e928e8518038697dd86d2aee194b817e626067cf81df3bad",
+      "vkSha256": "cad734908e24add10d21e7ee0bb8b9ac82d793d0ecaccec38067d4efafbbafe2"
+    },
+    {
+      "circuitSha256": "80a1143f726f4ee3854d44c4b56bdfcc5733960e516ef11ccaabc211cec4eeaf",
+      "gates": 5972749,
+      "path": "default/recursive_aggregation/nodes_fold",
+      "role": "nodes_fold",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x2407475323e2e2e4ac6950adc2a180d181dde552dfce3db2980e3e711d7ee322",
+      "vkSha256": "3248e2ecbe003bcf3b6c385960034ce4d84027557808a8ed9797e1c08f94e2b1"
+    },
+    {
+      "circuitSha256": "ca2df1704c3da59df1b10448e29cbbdbc109cd10d3f3dddeba1b900ef78a5767",
+      "gates": 13373,
+      "path": "default/threshold/pk_aggregation",
+      "role": "pk_aggregation",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x0fea4c0757b373b72617df0e0af2b4eb5c85d50d5fc50f35dd8e00769f86e80d",
+      "vkSha256": "5af62e116d85233bdbc3b5fd8c1475be8c79a92616a8bbab49ee0ab1a5b3713b"
+    },
+    {
+      "circuitSha256": "1c0cac6c1b5b7ba7e7806245c87463bae5695d0709634b776a2a1b9fbd075e72",
+      "gates": 4401312,
+      "path": "evm/recursive_aggregation/dkg_aggregator",
+      "role": "dkg_aggregator",
+      "soliditySha256": "f079c4b0c30c5e0486909b38abc0b2d89b65fbb20d684a65047585402e2f0308",
+      "target": "evm",
+      "vkHash": "0x2637902f001f7098b77c41810b65eb5261b14c913bfea2bd409cb3b2b599e3a1",
+      "vkSha256": "d13dd17d9aed8adfae1455334c492732affa86b574037b55389496aae463b4cd"
+    }
+  ],
+  "committee": "micro",
+  "cryptoConfigId": "0x9e11edb7c9229c247b07be5e1e669cc24c56b9b99efb12371a95336502fb40db",
+  "formatVersion": 1,
+  "nargo": "1.0.0-rc.3",
+  "profile": "sync-insecure-64",
+  "scope": "dkg-publication",
+  "setupTreeHash": "0x2364dbb632fbf830bbc741b25b8934dfab6257e7561fe8f0d7658f44b61d2b3f",
+  "sourceHash": "8e0f475d98318dca"
+}

@@ -4,18 +4,28 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 type Profile = "sync-insecure-64" | "sync-secure-8192";
+type Committee = "minimum" | "micro" | "small";
 
-export function synchronizedDkgCandidate(profile: Profile) {
+export function synchronizedDkgCandidate(
+  profile: Profile,
+  committee: Committee = "minimum",
+) {
   return JSON.parse(
     readFileSync(
       resolve(
         "../../circuits/qualification",
         profile,
-        "minimum/dkg-publication.json",
+        committee,
+        "dkg-publication.json",
       ),
       "utf8",
     ),
-  ) as { cryptoConfigId: string; setupTreeHash: string; c5KeyHash: string };
+  ) as {
+    cryptoConfigId: string;
+    setupTreeHash: string;
+    c5KeyHash: string;
+    circuits: { role: string; soliditySha256?: string }[];
+  };
 }
 
 /** Source snapshots include more than the compiled statement. A changed VK/role requires
@@ -23,7 +33,7 @@ export function synchronizedDkgCandidate(profile: Profile) {
 export function decryptionCandidate(
   directory: string,
   profile: Profile,
-  committee: "minimum" | "micro" | "small" = "minimum",
+  committee: Committee = "minimum",
 ) {
   const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
   const manifest = read(join(directory, "manifest.json"));

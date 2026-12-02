@@ -1,4 +1,6 @@
-# Synchronized Minimum proof candidates
+# Synchronized proof candidates
+
+## Minimum
 
 The manifests identify the two parts of the same signed request: DKG publication and decryption of
 one ciphertext by two designated parties. Select by the request's full `cryptoConfigId`, committee,
@@ -32,3 +34,12 @@ independently selected artifacts and verify the confirmed setup, roster, domain,
 SK/key-bundle commitments and plaintext. The outer Honk verifier alone cannot authenticate any of
 that chain state. No release counter or deployment changes here. Activation, rollback and
 fresh-noise/retry policy require separate review.
+
+## Micro and Small
+
+For these committees, `manifest.json` identifies a standalone decryption graph.
+`dkg-publication.json`, where present, identifies a separate signed DKG fixture. The two fixtures
+use different keys. Neither manifest establishes a clean install, a request-frozen verifier, a mined
+plaintext or recovery with the same owners.
+[#2597](https://github.com/theinterfold/interfold/issues/2597) records the run revisions,
+measurements and remaining checks for each pair.

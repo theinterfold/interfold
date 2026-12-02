@@ -188,7 +188,15 @@ python3 scripts/circuits/guard-proof-rss.py pnpm build:circuits dkg-candidate \
 
 The test checks the non-self C3 fan-out, all H signed dealer and recipient joins and the H
 publication consents against native commitments. Its signing domain is local to the fixture. The
-rebuild checks the exported proof and its key tree; neither command publishes a key on chain.
+rebuild checks the exported proof and its key tree; neither command publishes a key on chain. Once
+the pair's DKG manifest is recorded, replay the export in Solidity and check the H consent
+signatures with ethers:
+
+```sh
+E3_SYNC_CANDIDATE_DKG_FIXTURE="$E3_SYNC_CANDIDATE_DKG_EXPORT" \
+  pnpm --dir packages/interfold-contracts exec hardhat test mocha --no-compile \
+  test/SynchronizedDkgCandidate.spec.ts
+```
 
 For the signed DKG → ciphertext → plaintext rehearsal, first build the contracts (`pnpm evm:build`)
 and put Anvil on PATH. Run the insecure control before the secure case:
