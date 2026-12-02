@@ -273,6 +273,14 @@ same recipient key. It exports context/dealer, descendant VK hash, threshold PK,
 N-wide messages, recipient keys and ciphertexts. Self C3 slots are zero; self C2 messages remain
 present.
 
+For the Small candidate, the 54 non-self C3 proofs exceed bb 6's recursive round limit in a single
+dealer circuit. Three local non-ZK group proofs each verify six recipients' complete ZK C3 rows.
+Each group's public fields are the C3 VK hash and the ordered commitments to recipient key, message
+and ciphertext. The dealer supplies these exact rows to `join_dealer`. Its tree is
+`VK_HASH(C1,C2,C3Group,C3)`; both intermediate and leaf keys are anchored. Group proofs never enter
+signed envelopes or snapshots. The signed dealer's public layout and the H-recipient join are
+unchanged.
+
 The synchronized `NodesFold` is a **per-recipient setup join**, not an SS sequential accumulator or
 the C5/publication wrapper. It verifies H dealer joins plus that recipient's C0, C2 and C4. Its
 public inputs are the expected descendant-tree hash, setup binding, recipient and exact sorted
@@ -289,9 +297,9 @@ SAFE payload is
 in the existing DKG domain. Proof bytes are not hashed: reproving the same public contribution does
 not replace the batch. Those commitments are a draft handoff, not a C6 witness.
 
-For the current definition, dealer IO is **3 inputs/24 outputs**; recipient IO is **6/5**. These
-layouts are profile-specific; no identity enum discriminant or SS layout changes. The complete
-genealogy is `dealer = VK_HASH(C1,C2,C3)` and `setup = VK_HASH(NodeFold,dealer,C0,C2,C4)`. All H
+For Minimum, dealer IO is **3 inputs/24 outputs**; recipient IO is **6/5**. These layouts are
+profile-specific; no serialized identity or SS layout changes. Minimum and Micro use
+`dealer = VK_HASH(C1,C2,C3)`; every size uses `setup = VK_HASH(NodeFold,dealer,C0,C2,C4)`. All H
 dealer hashes must agree, and the recipient circuit compares the complete setup hash with input
 zero. The verifier derives that expected hash from its local artifact keys, never from the received
 proof. Pinning only NodeFold's VK would leave its private leaf VKs unanchored. The C0 commitment

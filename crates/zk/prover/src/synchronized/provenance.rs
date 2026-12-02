@@ -109,6 +109,7 @@ pub(super) struct Keys {
     c1: VkArtifacts,
     c2: VkArtifacts,
     c3: VkArtifacts,
+    c3_group: Option<VkArtifacts>,
     c4: VkArtifacts,
     node: VkArtifacts,
 }
@@ -123,6 +124,10 @@ impl Keys {
             c1: vk::load_vk_artifacts(&recursive, CircuitName::PkGeneration)?,
             c2: vk::load_vk_artifacts(&recursive, CircuitName::SkShareComputation)?,
             c3: vk::load_vk_artifacts(&recursive, CircuitName::ShareEncryption)?,
+            c3_group: config
+                .c3_group_rows()
+                .map(|_| vk::load_vk_artifacts(&default, CircuitName::SynchronizedC3Group))
+                .transpose()?,
             c4: vk::load_vk_artifacts(&recursive, CircuitName::DkgShareDecryption)?,
             node: vk::load_vk_artifacts(&default, CircuitName::NodeFold)?,
         })
@@ -140,6 +145,7 @@ impl Keys {
             c1: key(&self.c1),
             c2: key(&self.c2),
             c3: key(&self.c3),
+            c3_group: self.c3_group.as_ref().map(key),
             c4: key(&self.c4),
             node: key(&self.node),
         }
@@ -154,6 +160,7 @@ pub(super) fn child(proof: &Proof) -> Child<'_> {
     }
 }
 
+/// Small needs locally proved C3 groups to prepare the final dealer witness.
 pub fn prepare_dealer(
     prover: &ZkProver,
     config: &Configs,
@@ -163,7 +170,7 @@ pub fn prepare_dealer(
 ) -> Result<Value> {
     let binding = definition_binding(config, context, e3_id)?;
     let keys = Keys::load(prover, config)?;
-    Ok(provenance::dealer(
+    let prepared = provenance::dealer_inputs(
         config,
         binding,
         context.party_id,
@@ -171,7 +178,24 @@ pub fn prepare_dealer(
         child(input.c2),
         &input.c3.iter().map(child).collect::<Vec<_>>(),
         &keys.as_inputs(),
-    )?)
+    )?;
+    let mut groups = Vec::new();
+    for (index, group) in prepared.groups().iter().enumerate() {
+        let job = format!("{e3_id}-dealer-{}-group-{index}", context.party_id);
+        groups.push(prove(
+            prover,
+            config,
+            CircuitName::SynchronizedC3Group,
+            group.inputs.clone(),
+            &job,
+            CircuitVariant::Default,
+            None,
+        )?);
+    }
+    // At this point any mismatched group's role or public fields came from the local prover.
+    prepared
+        .finish(&groups.iter().map(child).collect::<Vec<_>>())
+        .map_err(|error| anyhow::anyhow!("local synchronized dealer inputs: {error}"))
 }
 
 pub fn prepare_recipient(

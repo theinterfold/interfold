@@ -111,12 +111,13 @@ and the outer proof verifies against the rebuilt key. It records the profile/con
 identity, tool versions, roles, targets, gates and checksums of ACIR JSON, VKs and rendered
 Solidity. The role includes the circuit group: `dkg/share_decryption` is not C6. These candidates
 have no complete-pair stamp, archive hydration, active route, or SS fallback. For signed DKG,
-`dkg-candidate` independently rederives the recursive setup tree and C5 from that profile's nine DKG
-roles, verifies the exported EVM proof under the rebuilt outer key, and compares the generated
-Solidity verifier with the one used in the rehearsal. The signed runner's `qualify-dkg-candidate`
-also checks the rebuilt artifacts against the committed nine-role manifest before exporting them.
-The Rust bindings generator reads that manifest to bind the setup tree and C5 to the same request
-identity as the wrapper. See the
+`dkg-candidate` independently rederives the recursive setup tree and C5 from the pair's DKG roles,
+including the local C3 group key for Small. Both Small profiles share that group and its dealer
+consumer; the selected profile still supplies the leaf keys. The builder verifies the exported EVM
+proof under the rebuilt outer key and compares the generated Solidity verifier with the one used in
+the rehearsal. The signed runner's `qualify-dkg-candidate` also checks the rebuilt artifacts against
+the committed DKG manifest before exporting them. The Rust bindings generator reads that manifest to
+bind the setup tree and C5 to the same request identity as the wrapper. See the
 [qualification runner](../../scripts/circuits/qualify-sync-decryption.sh).
 
 The reserved secure profile and transport append enum variants. The layout fixtures add rows only

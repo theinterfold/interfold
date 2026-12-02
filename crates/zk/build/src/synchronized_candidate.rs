@@ -72,16 +72,28 @@ pub(super) fn recorded_dkg_pins(profile: BfvProfile) -> Result<(B256, B256)> {
 }
 
 impl Operation {
-    pub(super) fn candidate_roles(self) -> Option<&'static [CircuitName]> {
+    pub(super) fn synchronized_roles(
+        self,
+        committee: CiphernodesCommitteeSize,
+    ) -> Vec<CircuitName> {
         match self {
-            Self::DkgCandidate | Self::QualifyDkgCandidate => Some(&CircuitName::SYNCHRONIZED_DKG),
-            Self::DecryptionCandidate => Some(&CircuitName::SYNCHRONIZED_DECRYPTION),
-            _ => None,
+            Self::DkgCandidate | Self::QualifyDkgCandidate => {
+                CircuitName::synchronized_dkg(committee)
+            }
+            Self::DecryptionCandidate => CircuitName::SYNCHRONIZED_DECRYPTION.to_vec(),
+            _ => {
+                let mut roles = CircuitName::synchronized_dkg(committee);
+                roles.extend(CircuitName::SYNCHRONIZED_DECRYPTION);
+                roles
+            }
         }
     }
 }
 
-fn publication_pins(keys: &BuiltKeys) -> Result<[[u8; 32]; 2]> {
+fn publication_pins(
+    keys: &BuiltKeys,
+    committee: CiphernodesCommitteeSize,
+) -> Result<[[u8; 32]; 2]> {
     use e3_zk_witness::synchronized::{provenance, publication};
     use CircuitName::*;
     let key = |role| -> Result<provenance::VerificationKey<'_>> {
@@ -100,6 +112,9 @@ fn publication_pins(keys: &BuiltKeys) -> Result<[[u8; 32]; 2]> {
         c1: key(PkGeneration)?,
         c2: key(SkShareComputation)?,
         c3: key(ShareEncryption)?,
+        c3_group: (committee == CiphernodesCommitteeSize::Small)
+            .then(|| key(SynchronizedC3Group))
+            .transpose()?,
         c4: key(DkgShareDecryption)?,
         node: key(NodeFold)?,
     }
@@ -200,10 +215,7 @@ pub fn compile_candidate(
 fn compile_graph(root: &Path, request: &Request, bb_binary: &Path, dest: &Path) -> Result<Value> {
     let profile = request.single_profile()?;
     let committee = request.single_committee()?;
-    let roles = request
-        .operation
-        .candidate_roles()
-        .context("missing candidate graph")?;
+    let roles = request.operation.synchronized_roles(committee);
     identity::check_tools(root, true, false)?;
     let (noir, bb) = identity::toolchain(root)?;
     let observed = run(Command::new(bb_binary).arg("--version"))?;
@@ -223,7 +235,7 @@ fn compile_graph(root: &Path, request: &Request, bb_binary: &Path, dest: &Path) 
     )?;
     let circuits = artifacts::discover(sources.path(), request)?;
     let mut records = Vec::new();
-    for &role in roles {
+    for role in roles {
         let variant = role
             .synchronized_variant()
             .context("not a synchronized proof role")?;
@@ -297,11 +309,8 @@ pub(super) fn build(root: &Path, request: &Request) -> Result<()> {
     let destination = export.join(if dkg { "dkg-candidate" } else { "candidate" });
     ensure!(!destination.exists(), "candidate directory already exists");
     let evidence = tempfile::tempdir_in(&export)?;
-    let (outer, children) = request
-        .operation
-        .candidate_roles()
-        .and_then(|roles| roles.split_last())
-        .context("missing candidate graph")?;
+    let roles = request.operation.synchronized_roles(committee);
+    let (outer, children) = roles.split_last().context("missing candidate graph")?;
     let proof_dir = if dkg {
         let publication: Publication =
             serde_json::from_slice(&fs::read(export.join("publication.json"))?)?;
@@ -367,7 +376,7 @@ pub(super) fn build(root: &Path, request: &Request) -> Result<()> {
     });
     if dkg {
         ensure!(
-            publication_pins(&keys)?.concat() == fields[..64],
+            publication_pins(&keys, committee)?.concat() == fields[..64],
             "DKG proof does not pin the independently built setup tree and C5"
         );
         ensure!(

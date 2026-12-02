@@ -416,6 +416,29 @@ fn synchronized_policy_is_explicit_partial_and_minimum_only() {
 }
 
 #[test]
+fn small_dkg_selects_the_group_verifier_and_its_consumer_for_both_profiles() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut request = sync_request();
+    request.operation = Operation::DkgCandidate;
+    request.committee = CommitteeSelection::Single(CiphernodesCommitteeSize::Small);
+    request.circuits.clear();
+    for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
+        request.preset = PresetSelection::Single(profile);
+        let circuits = artifacts::discover(&repo, &request).unwrap();
+        let grouped = repo.join("circuits/bin/synchronized/small/recursive_aggregation");
+        for name in ["c3_group", "node_fold"] {
+            let circuit = circuits.iter().find(|c| c.name == name).unwrap();
+            assert_eq!(circuit.path, grouped.join(name));
+            assert_eq!(
+                circuit.synchronized_variant,
+                Some(e3_zk_config::CircuitVariant::Default)
+            );
+        }
+        assert_eq!(circuits.len(), 10);
+    }
+}
+
+#[test]
 fn synchronized_sources_and_targets_are_isolated_and_missing_descendants_never_fall_back() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let selected = sync_request();

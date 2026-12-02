@@ -285,9 +285,13 @@ impl Request {
     pub fn validate(&self, root: &Path) -> Result<()> {
         // This operation qualifies one definition from explicit proof evidence. It
         // never selects a release pair or hydrates/installs artifacts.
-        if self.operation == Operation::CandidateSources
-            || self.operation.candidate_roles().is_some()
-        {
+        if matches!(
+            self.operation,
+            Operation::CandidateSources
+                | Operation::DkgCandidate
+                | Operation::QualifyDkgCandidate
+                | Operation::DecryptionCandidate
+        ) {
             let profile = self.single_profile()?;
             profile.validate_definition_committee(self.single_committee()?)?;
             anyhow::ensure!(

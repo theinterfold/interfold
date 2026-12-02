@@ -338,6 +338,9 @@ pub fn source_hash_with_updates(
     if let Some(name) = selected_preset {
         selected_request.preset = super::PresetSelection::Single(profile(name)?);
     }
+    if let Some(size) = committee {
+        selected_request.committee = super::CommitteeSelection::Single(size.parse()?);
+    }
     let mut circuits = artifacts::discover(root, &selected_request)?;
     circuits.sort_by(|left, right| left.path.cmp(&right.path));
     let mut workspaces = std::collections::BTreeSet::new();

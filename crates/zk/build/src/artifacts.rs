@@ -8,7 +8,7 @@ use anyhow::{bail, Context, Result};
 use e3_fhe_params::{BfvDecryptionProtocol, BfvProfile};
 use e3_zk_config::{
     synchronized::verifier::{secure_minimum_checksums, SECURE_MINIMUM_MANIFESTS},
-    CircuitName, CircuitVariant,
+    CircuitVariant,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -49,23 +49,22 @@ pub fn discover(root: &Path, request: &Request) -> Result<Vec<Circuit>> {
     };
     if profile.protocol() == BfvDecryptionProtocol::Synchronized {
         let mut circuits = Vec::new();
-        for role in CircuitName::synchronized_definitions() {
+        let committee = request.single_committee()?;
+        for role in request.operation.synchronized_roles(committee) {
             let name = role.as_str();
             // A candidate hashes and builds its exact graph. In particular C4 and C6 have
             // the same basename in different groups.
-            if request
-                .operation
-                .candidate_roles()
-                .is_some_and(|roles| !roles.contains(&role))
-                || !request.groups.groups().contains(&role.group())
+            if !request.groups.groups().contains(&role.group())
                 || (!request.circuits.is_empty()
                     && !request.circuits.iter().any(|selected| selected == name))
             {
                 continue;
             }
-            let Some(source) = role.source_path(profile) else {
-                continue;
-            };
+            let source = role
+                .source_path_for_committee(profile, committee)
+                .with_context(|| {
+                    format!("Missing {profile}/{committee} {role} source definition")
+                })?;
             let path = root.join("circuits/bin").join(source);
             let manifest = path.join("Nargo.toml");
             let value: toml::Value =
