@@ -1,0 +1,106 @@
+{
+  "admissionEnabled": false,
+  "bb": "6.0.0",
+  "c5KeyHash": "0x2a1cc527e977397fa9b3723e1bec742555a90eb84d0ee3bfd92d9b3080f50326",
+  "circuits": [
+    {
+      "circuitSha256": "8420be0060f2fd19ff43d5aad4643bc707b55f03d1ea7210ccf9e40b79a833f9",
+      "gates": 5302,
+      "path": "recursive/dkg/pk",
+      "role": "pk",
+      "target": "noir-recursive",
+      "vkHash": "0x1d7dc5aa626e10c2eadea0bd9f1ff72c6456adb1c09c6ed62e44f37029e1c254",
+      "vkSha256": "d61f2afe63a7b56fb32ee1cb1fc8a764edd99be6e043afd0cf78d9af9aa34208"
+    },
+    {
+      "circuitSha256": "d843cc0d5ffa785bc421b41b155de91c4f325d816dc31ba8eafa2ada588ade40",
+      "gates": 9011,
+      "path": "recursive/threshold/pk_generation",
+      "role": "pk_generation",
+      "target": "noir-recursive",
+      "vkHash": "0x077b71d21af50d23d16d67416e2b3b7f024d8a6d0075361f2c349899cf43464e",
+      "vkSha256": "cc161d1d65bc7e7ef43c1b09a5544d76a42e320fcf2a37ae443de5e39c45f341"
+    },
+    {
+      "circuitSha256": "5dd1a327fdbb8018951483fcd10f567ba865757da6d4005758747806b92b2849",
+      "gates": 74004,
+      "path": "recursive/dkg/sk_share_computation",
+      "role": "sk_share_computation",
+      "target": "noir-recursive",
+      "vkHash": "0x13df40c2284537e7cf731b50fbf30fc2862203590cbad83a310cfdec2226ac03",
+      "vkSha256": "d1186038753a135fcceef4b52bf25c1da3781a21d3b85e6ed34c264d9a15a1f3"
+    },
+    {
+      "circuitSha256": "cd0d501332beb7460d6ea1c49c801d1026e18c69114f359727b67cee8f2368ff",
+      "gates": 17127,
+      "path": "recursive/dkg/share_encryption",
+      "role": "share_encryption",
+      "target": "noir-recursive",
+      "vkHash": "0x21ca71e9d6fbe082e7af8d69fc3f3f9f1b1af38bcaba6db83bf6272e97e010af",
+      "vkSha256": "ec6d82a3dc8e3ae08ee052e41680dcbf6b207ac5d778ee1c55cb5c26500342c8"
+    },
+    {
+      "circuitSha256": "e8252a562321132c77b2bfafacedc029f805ba79f81dac04a1559c8e5f9df7d9",
+      "gates": 93043,
+      "path": "recursive/dkg/share_decryption",
+      "role": "share_decryption",
+      "target": "noir-recursive",
+      "vkHash": "0x129f0f39493a8309a1d8caba8afafcc85ddb0746700b29ddb73a3f6cb7cea79a",
+      "vkSha256": "9da4f861421e245bc025179e40fe4d9c0a91458a4e768968d25aaa61be2c4764"
+    },
+    {
+      "circuitSha256": "1e2d4c196fee58a69676458bb9ad8a5aa468c28fe67cbb13025a88a401491449",
+      "gates": 13713146,
+      "path": "default/recursive_aggregation/c3_group",
+      "role": "c3_group",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x1fec0780d81350345afd237647b79a1596478c3440a8b319632c54f3cee83436",
+      "vkSha256": "cd83c75bc0c9c81b91ec0eb3f0a585c1c4d3a45f0bd3edaf1fe904e68301ac1d"
+    },
+    {
+      "circuitSha256": "429c416dd1e2c483c48768b79dbf853471937cd8a0ef48a8012f7f6f67c453bc",
+      "gates": 3707179,
+      "path": "default/recursive_aggregation/node_fold",
+      "role": "node_fold",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x27197b26b5e9987b619053c1f9fc38a12b0a78dd289350a47b25cc3b1271da36",
+      "vkSha256": "643991ed9da8cda7fed84269094a98cffa9b6fc07bbb1bf70b786fb96a63d179"
+    },
+    {
+      "circuitSha256": "49688c121109eede7c70899ac5d481a064cc96eba185d8c822a52f7c137bac7f",
+      "gates": 12760321,
+      "path": "default/recursive_aggregation/nodes_fold",
+      "role": "nodes_fold",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x1c8546c5b4d5a5031fc9aaf094724019966f9fcd0de5b8a27787cfc94cb1afb4",
+      "vkSha256": "2514f398070b14af7f9feef8ea890b6874c3ee29896e8130561788b5d3bb1c57"
+    },
+    {
+      "circuitSha256": "40746293b06e70c57a3959cef54c12b0bd6ceff45952180a37617ade7004e4fd",
+      "gates": 26045,
+      "path": "default/threshold/pk_aggregation",
+      "role": "pk_aggregation",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x2a1cc527e977397fa9b3723e1bec742555a90eb84d0ee3bfd92d9b3080f50326",
+      "vkSha256": "d2c7f471604d11665d33ddbe55df35af934203ce7428bb36ed86af96772d0fcf"
+    },
+    {
+      "circuitSha256": "bb79235683796e9f79770e3c294864c22bfcecfd647dcb0e484bd3a4529c4bb7",
+      "gates": 11105801,
+      "path": "evm/recursive_aggregation/dkg_aggregator",
+      "role": "dkg_aggregator",
+      "soliditySha256": "d565ddc4eb16c38938fef1ba35809cf455c9f8ae4b76ebb19c7a870d6a26c205",
+      "target": "evm",
+      "vkHash": "0x225d71d34c132146ffa4c20e162a324642ec8674e17ae7c365698f3e6f3bf03d",
+      "vkSha256": "5ef3fbfdd19967a4e57cc32031a3cf07b2ccf02e0f839fc9d9d9260d73480a08"
+    }
+  ],
+  "committee": "small",
+  "cryptoConfigId": "0x8d4fcea9a00719db96f590b3b3212c570ae8d7343ad7ffba92f34a69bf6a4445",
+  "formatVersion": 1,
+  "nargo": "1.0.0-rc.3",
+  "profile": "sync-insecure-64",
+  "scope": "dkg-publication",
+  "setupTreeHash": "0x295adb57f32f7b8981e7800554e688b860c67e14c228472df2e96986593d621d",
+  "sourceHash": "a61e67dcd2e8943b"
+}
