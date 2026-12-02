@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { CIRCUIT_DIMENSIONS, COMMITTEES } from "../bfv";
 import { ethers } from "./fixtures/connection";
 import { decryptionCandidate } from "./fixtures/synchronizedCandidate";
 import {
@@ -20,7 +21,10 @@ const fixture = process.env.E3_SYNC_CANDIDATE_FIXTURE;
       const profile = process.env.E3_SYNC_CANDIDATE_PROFILE;
       if (profile !== "sync-secure-8192" && profile !== "sync-insecure-64")
         throw new Error("Select the expected candidate profile");
-      const manifest = decryptionCandidate(candidate, profile);
+      const size = process.env.E3_SYNC_CANDIDATE_COMMITTEE ?? "minimum";
+      if (size !== "minimum" && size !== "micro" && size !== "small")
+        throw new Error("Select the expected candidate committee");
+      const manifest = decryptionCandidate(candidate, profile, size);
       const [c6, c7, outer] = manifest.circuits;
       const source = "SynchronizedHonk.sol";
       const solidity = readFileSync(
@@ -35,12 +39,22 @@ const fixture = process.env.E3_SYNC_CANDIDATE_FIXTURE;
         (await ethers.getSigners())[0]!,
       )(source, "DecryptionAggregatorVerifier");
       const proof = readFileSync(join(fixture!, "proof"));
-      const fields = readFileSync(join(fixture!, "public_inputs"))
+      const { h, t } = COMMITTEES[size];
+      const messageStart = 2 + (t + 1) * (10 + h);
+      const fieldCount = messageStart + CIRCUIT_DIMENSIONS.messageCoeffsCount;
+      const encoded = readFileSync(join(fixture!, "public_inputs"));
+      expect(encoded.length).to.equal(fieldCount * 32);
+      const fields = encoded
         .toString("hex")
         .match(/.{64}/g)!
         .map((x) => "0x" + x);
-      expect(fields).to.have.length(76);
       expect(fields.slice(0, 2)).to.deep.equal([c6.vkHash, c7.vkHash]);
+      if (size !== "minimum") {
+        expect(fields.slice(messageStart).map(BigInt)).to.deep.equal([
+          37n,
+          ...Array(CIRCUIT_DIMENSIONS.messageCoeffsCount - 1).fill(0n),
+        ]);
+      }
       const verify = () =>
         verifier.getFunction("verify").staticCall(proof, fields);
       expect(await verify()).to.equal(true);
@@ -51,7 +65,10 @@ const fixture = process.env.E3_SYNC_CANDIDATE_FIXTURE;
           verifier.getFunction("verify").staticCall(other, fields),
         ).to.be.revert(ethers);
       }
-      fields[75] = ethers.toBeHex(BigInt(fields[75]!) ^ 1n, 32);
+      fields[messageStart] = ethers.toBeHex(
+        BigInt(fields[messageStart]!) ^ 1n,
+        32,
+      );
       await expect(verify()).to.be.revert(ethers);
     });
   },

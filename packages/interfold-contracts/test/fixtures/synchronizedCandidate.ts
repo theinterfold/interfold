@@ -20,13 +20,23 @@ export function synchronizedDkgCandidate(profile: Profile) {
 
 /** Source snapshots include more than the compiled statement. A changed VK/role requires
  * a deliberate new candidate; a changed source hash is never copied into an old manifest. */
-export function decryptionCandidate(directory: string, profile: Profile) {
+export function decryptionCandidate(
+  directory: string,
+  profile: Profile,
+  committee: "minimum" | "micro" | "small" = "minimum",
+) {
   const read = (file: string) => JSON.parse(readFileSync(file, "utf8"));
   const manifest = read(join(directory, "manifest.json"));
   const recorded = read(
-    resolve("../../circuits/qualification", profile, "minimum/manifest.json"),
+    resolve(
+      "../../circuits/qualification",
+      profile,
+      committee,
+      "manifest.json",
+    ),
   );
   expect(manifest.profile).to.equal(profile);
+  expect(manifest.committee).to.equal(committee);
   for (const key of [
     "scope",
     "formatVersion",
