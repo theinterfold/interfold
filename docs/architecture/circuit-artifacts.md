@@ -99,6 +99,12 @@ original qualification records. It writes a separate source-bound build stamp. P
 cannot retain a complete-pair stamp. Insecure Minimum remains outside release policy. The recipient
 setup verifier derives its full descendant pin from the selected local keys.
 
+Micro and Small have candidate definitions for both synchronized profiles. Their definition IDs are
+available to the isolated builder; the request lookup and installer still reject those pairs. The
+[source-built graph](../../crates/zk/benchmarks/README.md#first-decryption-proof-for-a-new-committee)
+uses the chosen committee for the leaves and the shared outers, independently of the active
+checkout.
+
 For synchronized **decryption only**, `decryption-candidate` rebuilds both ZK leaf VKs and the EVM
 outer VK in isolation. It publishes a local manifest only after the two ordered public pins match
 and the outer proof verifies against the rebuilt key. It records the profile/config ID, source

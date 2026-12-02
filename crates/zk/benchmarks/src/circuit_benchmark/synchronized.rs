@@ -8,7 +8,7 @@ use super::{
     write_json, Options,
 };
 use anyhow::{ensure, Context, Result};
-use e3_committee::CiphernodesCommitteeSize::Minimum;
+use e3_committee::CiphernodesCommitteeSize::{self, Minimum};
 use e3_events::Proof;
 use e3_fhe_params::BfvProfile;
 use e3_zk_config::{synchronized::Configs, CircuitName, CircuitVariant};
@@ -123,13 +123,24 @@ fn validate_variant(options: &Options) -> Result<()> {
 
 fn selected(options: &Options) -> Result<usize> {
     validate_variant(options)?;
+    let committee: CiphernodesCommitteeSize =
+        options.committee.as_deref().unwrap_or("minimum").parse()?;
     ensure!(
-        options.committee.as_deref().unwrap_or("minimum") == "minimum",
-        "synchronized benchmarks support Minimum only"
+        !options.bench_compile
+            || (options.command == "run"
+                && options.candidate.is_none()
+                && options.circuit.is_empty()
+                && !options.leaf_only
+                && !options.witness_only),
+        "a fresh synchronized build requires the complete run without --candidate"
     );
     ensure!(
-        options.artifacts.is_none() && !options.bench_compile,
-        "use --candidate, not archive or compile options"
+        committee == Minimum || options.bench_compile,
+        "use run --bench-compile to qualify a new committee"
+    );
+    ensure!(
+        options.artifacts.is_none(),
+        "use --candidate or --bench-compile, not an installed archive"
     );
     ensure!(
         options.multithread_jobs == 1,
@@ -201,7 +212,7 @@ impl Runner<'_> {
             record.circuit_size_bytes = Some(fs::metadata(&path)?.len());
             record.vk_size_bytes = Some(fs::metadata(&vk)?.len());
             record.artifact = Some(ArtifactIdentity {
-                source_stamp: json!({"profile":self.manifest["profile"],"committee":"minimum","sourceHash":self.manifest["sourceHash"],"vkHash":entry["vkHash"]}),
+                source_stamp: json!({"profile":self.manifest["profile"],"committee":self.manifest["committee"],"sourceHash":self.manifest["sourceHash"],"vkHash":entry["vkHash"]}),
                 compiled_path: format!(
                     "{}/{}.json",
                     entry["path"].as_str().unwrap(),
@@ -252,7 +263,7 @@ impl Runner<'_> {
     fn graph(&self, cfg: &Configs, last: usize) -> Result<Option<Value>> {
         let sample = Sample::generate(cfg)?;
         let mut partials = Vec::new();
-        for (index, owner) in OWNERS.into_iter().enumerate() {
+        for (index, &owner) in sample.designated_owners().iter().enumerate() {
             if let Some(proof) = self.measure(0, Some(owner), || sample.c6_inputs(cfg, index))? {
                 partials.push(proof);
             }
@@ -272,24 +283,71 @@ impl Runner<'_> {
         }
         let outer = self
             .measure(2, None, || {
-                prepare_decryption(&self.prover, cfg, &partials, &c7)
+                if self.options.bench_compile {
+                    self.prepare_candidate_outer(cfg, &partials, &c7)
+                } else {
+                    prepare_decryption(&self.prover, cfg, &partials, &c7)
+                }
             })?
             .context("missing outer proof")?;
-        let pins = e3_zk_config::synchronized::verifier::SynchronizedChildPins::for_profile(
-            cfg.profile,
-            cfg.committee,
-        )?;
         ensure!(
-            outer.public_signals.get(..32) == Some(pins.c6.as_slice())
-                && outer.public_signals.get(32..64) == Some(pins.c7.as_slice())
-                && outer.public_signals[64..] == c7.public_signals[..],
-            "outer differs from the verified C7 statement or request child pins"
+            outer.public_signals.get(64..) == Some(c7.public_signals.as_ref()),
+            "outer differs from the verified C7 statement"
         );
+        for (i, pin) in outer.public_signals[..64].chunks_exact(32).enumerate() {
+            ensure!(
+                self.manifest["circuits"][i]["vkHash"] == format!("0x{}", hex::encode(pin)),
+                "outer differs from the selected child pins"
+            );
+        }
+        if self.options.bench_compile {
+            fs::write(self.output.join("proof"), &outer.data[..])?;
+            fs::write(self.output.join("public_inputs"), &outer.public_signals[..])?;
+        }
         Ok(Some(json!({
-            "benchmark_config":{"mode":cfg.profile.name(),"committee":"minimum","sourceHash":self.manifest["sourceHash"]},
+            "benchmark_config":{"mode":cfg.profile.name(),"committee":cfg.committee.as_str(),"sourceHash":self.manifest["sourceHash"]},
             "folded_artifacts":{"decryption_aggregator":{"proof_hex":format!("0x{}",hex::encode(&outer.data[..])), "public_inputs_hex":format!("0x{}",hex::encode(&outer.public_signals[..]))}},
             "authority":sample.public_authority(),
         })))
+    }
+
+    /// There is no request pin during first qualification. Use only the keys compiled into this
+    /// run's private directory. The candidate builder independently rederives both from source.
+    fn prepare_candidate_outer(
+        &self,
+        cfg: &Configs,
+        partials: &[Proof],
+        c7: &Proof,
+    ) -> Result<Value> {
+        use e3_zk_witness::synchronized::{
+            decryption_aggregation,
+            provenance::{Child, VerificationKey},
+        };
+        fn child(proof: &Proof) -> Child<'_> {
+            Child {
+                circuit: proof.circuit,
+                proof: &proof.data,
+                public_signals: &proof.public_signals,
+            }
+        }
+        let dir = self
+            .prover
+            .circuits_dir(CircuitVariant::Recursive, &self.pair);
+        let load = |role| e3_zk_prover::test_utils::load_vk_artifacts(&dir, role);
+        let keys = [load(ROLES[0])?, load(ROLES[1])?];
+        let [c6_key, c7_key] = keys.each_ref().map(|vk| VerificationKey {
+            fields: &vk.verification_key_bytes,
+            hash: vk.key_hash_bytes,
+        });
+        c6_key.validate_recursive_honk()?;
+        c7_key.validate_recursive_honk()?;
+        Ok(decryption_aggregation::prepare(
+            cfg,
+            &partials.iter().map(child).collect::<Vec<_>>(),
+            child(c7),
+            c6_key,
+            c7_key,
+        )?)
     }
 }
 
@@ -401,6 +459,8 @@ pub(super) fn replay(root: &Path, output: &Path, input: &Path, options: &Options
 
 pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Result<()> {
     let last = selected(options)?;
+    let committee = options.committee.as_deref().unwrap_or("minimum").parse()?;
+    profile.validate_definition_committee(committee)?;
     let request = matches!(options.command.as_str(), "protocol" | "request");
     if request {
         ensure!(options.circuit.is_empty() && !options.leaf_only && !options.witness_only
@@ -413,27 +473,24 @@ pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Re
     if options.command == "list" || options.dry_run {
         for role in &ROLES[..=last] {
             println!(
-                "{} ({profile}/minimum, {})",
+                "{} ({profile}/{committee}, {})",
                 role.dir_path(),
                 role.synchronized_variant().unwrap()
             );
         }
         return Ok(());
     }
-    let export = resolve(
-        root,
-        options
-            .candidate
-            .as_deref()
-            .context("specify --candidate <synchronized export directory>")?,
+    let export = options.candidate.as_deref().map(|path| resolve(root, path));
+    ensure!(
+        options.bench_compile || export.is_some(),
+        "specify --candidate <synchronized export directory> or --bench-compile"
     );
     let output = new_output(root, options)?;
     let work = tempfile::tempdir_in(&output)?;
-    let cfg = Configs::for_profile(profile, Minimum)?;
-    let pair = profile.artifacts_dir_for_committee(Minimum)?;
+    let cfg = Configs::for_profile(profile, committee)?;
+    let pair = format!("{}/{}", profile.artifacts_namespace(), committee);
     let artifacts = work.path().join("artifacts");
     let dest = artifacts.join(&pair);
-    let manifest = stage(root, &export, &dest, profile, false)?;
     let bb = artifacts::bb_binary(options.bb.as_deref().map(|p| resolve(root, p)).as_deref())?;
     let backend = ZkBackend::new(
         BBPath::Custom(bb.clone()),
@@ -442,26 +499,56 @@ pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Re
     );
     let version = run(Command::new(&bb).arg("--version"))?;
     ensure!(
-        manifest["bb"] == backend.config.required_bb_version
-            && e3_zk_build::reports_version(&version, &backend.config.required_bb_version),
+        e3_zk_build::reports_version(&version, &backend.config.required_bb_version),
         "wrong candidate BB version: {version}"
     );
+    let mut compilation = Stage::unmeasured("canonical_build_command_wall");
+    let built = if options.bench_compile {
+        fs::create_dir_all(dest.parent().context("missing artifact namespace")?)?;
+        let start = Instant::now();
+        let built = e3_zk_build::compile_decryption_candidate(root, profile, committee, &bb, &dest);
+        compilation.finish(start.elapsed(), &built);
+        built
+    } else {
+        stage(
+            root,
+            export.as_deref().context("missing candidate")?,
+            &dest,
+            profile,
+            false,
+        )
+    };
     let mut meta = RunMetadata::new(
         root,
         profile.name(),
         profile.name(),
-        Minimum,
+        committee,
         CircuitVariant::Recursive,
-        manifest.clone(),
+        built.as_ref().ok().cloned().unwrap_or(Value::Null),
         &bb,
         &version,
         &noir_pin(root)?,
-        Stage::unmeasured("canonical_build_command_wall"),
+        compilation,
         options,
     )?;
     meta.proof_aggregation = last == 2;
+    write_json(&output.join("benchmark_run_meta.json"), &meta)?;
+    let manifest = match built {
+        Ok(record) => record,
+        Err(error) => return record_graph(&output, ROLES[last], Err(error)).map(|_| ()),
+    };
+    ensure!(
+        manifest["bb"] == backend.config.required_bb_version,
+        "wrong candidate BB version: {version}"
+    );
     if request {
-        let dkg = stage(root, &export, &dest, profile, true)?;
+        let dkg = stage(
+            root,
+            export.as_deref().context("missing signed DKG candidate")?,
+            &dest,
+            profile,
+            true,
+        )?;
         ensure!(
             dkg["bb"] == manifest["bb"],
             "different BB versions for the two proof graphs"
@@ -509,7 +596,6 @@ pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Re
         println!("CLI request output: {}", output.display());
         return result;
     }
-    write_json(&output.join("benchmark_run_meta.json"), &meta)?;
     let runner = Runner {
         root,
         output: &output,
@@ -522,7 +608,11 @@ pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Re
     let graph = runner.graph(&cfg, last);
     let result = record_graph(&output, ROLES[last], graph).and_then(|summary| {
         if let Some(summary) = summary {
-            gas(root, &output, &dest, &runner.manifest, &summary)?;
+            if options.bench_compile {
+                write_json(&output.join("integration_summary.json"), &summary)?;
+            } else {
+                gas(root, &output, &dest, &runner.manifest, &summary)?;
+            }
         }
         Ok(())
     });

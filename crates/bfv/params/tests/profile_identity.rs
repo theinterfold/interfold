@@ -9,6 +9,22 @@ use e3_fhe_params::{
     BfvProfileError,
 };
 
+#[test]
+fn larger_synchronized_definitions_do_not_resolve_as_requests() {
+    use CiphernodesCommitteeSize::{Large, Micro, Small};
+    let mut ids = std::collections::BTreeSet::new();
+    for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
+        for size in [Micro, Small] {
+            let id = profile.definition_crypto_config_id(size).unwrap();
+            assert!(ids.insert(id));
+            assert!(profile.crypto_config_id(size).is_err());
+            assert!(profile.artifacts_dir_for_committee(size).is_err());
+            assert!(BfvProfile::from_crypto_config_id(profile.param_set(), size, id).is_err());
+        }
+        assert!(profile.definition_crypto_config_id(Large).is_err());
+    }
+}
+
 /// The lookup table must hold every supported pair, and each identity must resolve only under its
 /// own registry slot and committee. Admission is the caller's decision, so the disabled
 /// synchronized profile resolves too.

@@ -54,6 +54,7 @@ impl TrBFVRequest {
                 if let Some(sync) = &req.synchronized {
                     sync.profile
                         .ensure_admission_enabled()
+                        .and_then(|()| sync.profile.validate_committee(sync.committee))
                         .map_err(|error| self.failure(TrBFVFailure::from(error.to_string())))?;
                 }
                 let mut rng = lock_rng();
@@ -166,20 +167,35 @@ mod tests {
             .unwrap();
         let rng: SharedRng = Arc::new(Mutex::new(rand_chacha::ChaCha20Rng::seed_from_u64(245603)));
         let mut expected = rng.lock().unwrap().clone();
-        let request = TrBFVRequest::GenPkShareAndSkSss(GenPkShareAndSkSssRequest {
-            trbfv_config: TrBFVConfig::new(ArcBytes::default(), 3, 1),
-            crp: ArcBytes::default(),
-            lambda: BfvPreset::InsecureThreshold64.lambda_config(),
-            num_ciphertexts: 1,
-            synchronized: Some(SynchronizedDkgGeneration {
-                profile: BfvProfile::SyncDecInsecure64,
-                committee: CiphernodesCommitteeSize::Minimum,
-                owner: 2,
-                setup_binding: [1, 2],
-            }),
-        });
-        let error = request.execute(&rng, &cipher).unwrap_err();
-        assert!(error.to_string().contains("disabled"));
+        use CiphernodesCommitteeSize::{Micro, Minimum, Small};
+        for (profile, committee, reason) in [
+            (BfvProfile::SyncDecInsecure64, Minimum, "disabled"),
+            (
+                BfvProfile::SyncDecSecure8192,
+                Micro,
+                "Unsupported BFV profile/committee",
+            ),
+            (
+                BfvProfile::SyncDecSecure8192,
+                Small,
+                "Unsupported BFV profile/committee",
+            ),
+        ] {
+            let request = TrBFVRequest::GenPkShareAndSkSss(GenPkShareAndSkSssRequest {
+                trbfv_config: TrBFVConfig::new(ArcBytes::default(), 3, 1),
+                crp: ArcBytes::default(),
+                lambda: profile.threshold_preset().lambda_config(),
+                num_ciphertexts: 1,
+                synchronized: Some(SynchronizedDkgGeneration {
+                    profile,
+                    committee,
+                    owner: 2,
+                    setup_binding: [1, 2],
+                }),
+            });
+            let error = request.execute(&rng, &cipher).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
         assert_eq!(rng.lock().unwrap().next_u64(), expected.next_u64());
     }
 }

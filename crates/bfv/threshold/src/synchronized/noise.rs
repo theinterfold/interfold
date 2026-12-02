@@ -35,7 +35,7 @@ pub(super) fn noise_generator(
         profile.protocol() == BfvDecryptionProtocol::Synchronized,
         "SS does not use per-owner noise"
     );
-    profile.validate_committee(committee)?;
+    profile.validate_definition_committee(committee)?;
     let preset = profile.threshold_preset();
     let params = BfvParamSet::from(preset).build_arc();
     let generator = SmudgingNoiseGenerator::new(SmudgingBoundCalculatorConfig::new(

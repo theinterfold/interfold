@@ -191,6 +191,23 @@ impl BfvProfile {
         Ok(())
     }
 
+    /// Native arithmetic and circuit preparation can exercise a pair before its verifier keys
+    /// are qualified. Request lookup, recovery and installed artifact paths use `validate_committee`.
+    pub fn validate_definition_committee(
+        self,
+        committee: CiphernodesCommitteeSize,
+    ) -> Result<(), BfvProfileError> {
+        if self.protocol() == BfvDecryptionProtocol::Synchronized
+            && matches!(
+                committee,
+                CiphernodesCommitteeSize::Micro | CiphernodesCommitteeSize::Small
+            )
+        {
+            return Ok(());
+        }
+        self.validate_committee(committee)
+    }
+
     /// Release-level gate only. Chain-specific policy can restrict admission further.
     ///
     /// Recovery rechecks this gate for every saved E3 that still has work, including a failed E3
@@ -239,6 +256,17 @@ impl BfvProfile {
         committee: CiphernodesCommitteeSize,
     ) -> Result<alloy_primitives::B256, BfvProfileError> {
         self.validate_committee(committee)?;
+        self.definition_crypto_config_id(committee)
+    }
+
+    /// Identity of a circuit definition, including pairs still undergoing qualification.
+    /// Request construction and lookup continue to require a supported pair.
+    #[cfg(feature = "abi-encoding")]
+    pub fn definition_crypto_config_id(
+        self,
+        committee: CiphernodesCommitteeSize,
+    ) -> Result<alloy_primitives::B256, BfvProfileError> {
+        self.validate_definition_committee(committee)?;
         let (threshold, dkg) = self.build_pair()?;
         Ok(crate::bfv_profile_crypto_config_id(
             self.protocol(),

@@ -68,7 +68,7 @@ pub(crate) struct Options {
     pub leaf_only: bool,
     #[arg(long)]
     pub skip_gates: bool,
-    /// Measure the canonical source-build command. This explicitly changes the active selection.
+    /// Measure a source build. SS changes the active selection; synchronized builds are isolated.
     #[arg(long)]
     pub bench_compile: bool,
     /// Measure selected VK generation in the run's private directory.

@@ -199,7 +199,9 @@ fn generate_synchronized<R: RngCore + CryptoRng>(
 ) -> Result<GenPkShareAndSkSssResponse> {
     use anyhow::ensure;
     use e3_fhe_params::{create_deterministic_crp_from_default_seed, encode_bfv_params};
-    config.profile.validate_committee(config.committee)?;
+    config
+        .profile
+        .validate_definition_committee(config.committee)?;
     ensure!(
         config.profile.prf_key_bits().is_some(),
         "synchronized DKG requires its own profile"

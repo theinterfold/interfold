@@ -45,7 +45,7 @@ impl Configs {
             return Err(invalid("synchronized DKG requires a synchronized profile"));
         }
         profile
-            .validate_committee(committee)
+            .validate_definition_committee(committee)
             .map_err(|error| invalid(&error.to_string()))?;
         crate::parameters::require_threshold_preset(profile.threshold_preset(), threshold)?;
         let transport_preset = crate::parameters::matching_preset(transport, ParameterType::DKG)?;
@@ -68,7 +68,7 @@ impl Configs {
             ));
         }
         let id = profile
-            .crypto_config_id(committee)
+            .definition_crypto_config_id(committee)
             .map_err(|error| invalid(&error.to_string()))?;
         let profile_id = [
             u128::from_be_bytes(id.as_slice()[..16].try_into().unwrap()),
@@ -279,7 +279,7 @@ mod tests {
         assert!(Configs::new(BfvProfile::SsInsecure64, committee, &threshold, &transport).is_err());
         assert!(Configs::new(
             profile,
-            CiphernodesCommitteeSize::Micro,
+            CiphernodesCommitteeSize::Large,
             &threshold,
             &transport
         )

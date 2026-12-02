@@ -180,6 +180,24 @@ saves the matching mined plaintext before the final state reads; `owners` appear
 route and registry checks pass. All SS nodes remain online; the timed SyncDec request includes
 failover and reopen. Standalone verifier estimates replay the mined calls after the timing interval.
 
+### First decryption proof for a new committee
+
+For Micro or Small, build the selected C6, C7 and EVM outer in a private directory. The native
+sample encrypts `19` and `18` under the key of all `H` dealers, adds the ciphertexts once, and
+decrypts with the lowest `T+1` owners. `run` saves timings, public proof bytes and the expected
+authority. Then independently rebuild the three keys and verify the saved outer:
+
+```bash
+python3 scripts/circuits/guard-proof-rss.py pnpm bench:circuits run \
+  --mode "$profile" --committee "$size" --bench-compile --output "$runs/graph"
+python3 scripts/circuits/guard-proof-rss.py pnpm build:circuits decryption-candidate \
+  --preset "$profile" --committee "$size" --output "$runs/graph"
+```
+
+This measures the standalone decryption graph. It does not produce a signed DKG publication,
+installable pair, deployed route or mined plaintext. The secure Small mask alone exceeds the
+[pinned prover's round limit](../../../circuits/benchmarks/synchronized-prf.md).
+
 ## Focused checks
 
 ```bash

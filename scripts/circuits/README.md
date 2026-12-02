@@ -165,6 +165,14 @@ existing public proof export,
 `pnpm build:circuits decryption-candidate --preset PROFILE --output EXPORT` runs just the rebuild
 and native verification step. An existing candidate is never overwritten.
 
+For Micro or Small, the
+[standalone run](../../crates/zk/benchmarks/README.md#first-decryption-proof-for-a-new-committee)
+starts from source without a previously pinned verifier. To inspect or size individual packages
+without changing the active checkout, use
+`pnpm build:circuits candidate-sources --preset PROFILE --committee SIZE --output NEW_DIRECTORY`.
+The export retains the `circuits/` source layout. Both generated parameter modules select the same
+committee because the two EVM outers share source.
+
 For the signed DKG → ciphertext → plaintext rehearsal, first build the contracts (`pnpm evm:build`)
 and put Anvil on PATH. Run the insecure control before the secure case:
 

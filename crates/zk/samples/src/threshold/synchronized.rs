@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! One artificial Minimum decryption. Native setup and sampling are outside the measured phases.
+//! One artificial decryption. Native setup and sampling are outside the measured phases.
 use super::receiver_shares;
 use anyhow::{ensure, Context, Result};
 use e3_fhe_params::create_deterministic_crp_from_default_seed;
@@ -24,6 +24,7 @@ use num_bigint::BigInt;
 use rand::RngCore;
 use zeroize::Zeroizing;
 
+/// Historical Minimum roster used when replaying saved benchmarks.
 pub const OWNERS: [u32; 2] = [0, 2];
 const SETUP: SetupBinding = [2461, 1];
 const DOMAIN: [u128; 2] = [2461, 2];
@@ -34,13 +35,16 @@ struct Partial {
     incoming: Zeroizing<Vec<KeyBytes>>,
     noise: Vec<BigInt>,
     share: Poly<PowerBasis>,
-    sk_commitment: BigInt,
-    bundle: BigInt,
+    owner_coordinate: usize,
+    designated_coordinates: Vec<usize>,
 }
 
 pub struct Sample {
     ciphertext: Ciphertext,
     commitment: BigInt,
+    roster: Vec<u32>,
+    sk_commitments: Vec<BigInt>,
+    bundles: Vec<BigInt>,
     partials: Vec<Partial>,
     plaintext: Vec<u64>,
 }
@@ -48,14 +52,18 @@ pub struct Sample {
 impl Sample {
     pub fn generate(cfg: &Configs) -> Result<Self> {
         let committee = cfg.committee.values();
-        ensure!(committee.n == 3 && committee.h == OWNERS.len() && committee.threshold == 1);
+        // Include both ends of the committee, so a roster index is not a full-committee ID.
+        let roster: Vec<u32> = std::iter::once(0)
+            .chain(((committee.n - committee.h + 1) as u32)..committee.n as u32)
+            .collect();
+        let designated = &roster[..=committee.threshold];
         let params = &cfg.threshold;
         let mut rng = rand::rng();
         let mut manager = ShareManager::new(committee.n, committee.threshold, params.clone())?;
         let crp = create_deterministic_crp_from_default_seed(params);
         let mut public_shares = Vec::new();
         let mut dealer_shares = Vec::new();
-        let keys = OWNERS
+        let keys = roster
             .iter()
             .map(|_| {
                 (0..committee.n)
@@ -63,7 +71,7 @@ impl Sample {
                     .collect::<Result<Vec<_>>>()
             })
             .collect::<Result<Vec<_>>>()?;
-        for _ in OWNERS {
+        for _ in &roster {
             let secret = SecretKey::random(params, &mut rng);
             public_shares.push(PublicKeyShare::new(&secret, crp.clone(), &mut rng)?);
             let polynomial = manager.coeffs_to_poly_level0(secret.coeffs.as_ref())?;
@@ -85,7 +93,9 @@ impl Sample {
             SynchronizedDecryptor::new(committee.n, committee.threshold, params.clone())?;
         let mut partials = Vec::new();
         let mut native = Vec::new();
-        for (dealer_index, owner) in OWNERS.into_iter().enumerate() {
+        let mut sk_commitments = Vec::with_capacity(committee.h);
+        let mut bundles = Vec::with_capacity(committee.h);
+        for (dealer_index, &owner) in roster.iter().enumerate() {
             let i = owner as usize;
             let sk = Zeroizing::new(
                 manager.aggregate_collected_shares(
@@ -114,11 +124,17 @@ impl Sample {
                 cfg,
                 SETUP,
                 owner,
-                &OWNERS,
+                &roster,
                 &sk_commitment,
                 &outgoing,
                 &incoming,
             )?;
+            sk_commitments.push(sk_commitment);
+            bundles.push(bundle);
+            // All H rows belong to the DKG authority. Only the canonical T+1 owners decrypt.
+            if dealer_index >= designated.len() {
+                continue;
+            }
             let mut seed = Zeroizing::new([0u8; 32]);
             rng.fill_bytes(&mut *seed);
             let noise = contribution_noise_v1(cfg.profile, cfg.committee, &seed)?;
@@ -126,8 +142,8 @@ impl Sample {
                 cfg.profile,
                 cfg.committee,
                 owner,
-                &OWNERS,
-                &OWNERS,
+                &roster,
+                designated,
                 &outgoing,
                 &incoming,
                 &sk,
@@ -135,15 +151,15 @@ impl Sample {
                 &noise,
             )?;
             native.push(share.clone());
-            let (share, _, _) = share.into_parts();
+            let (share, owner_coordinate, designated_coordinates) = share.into_parts();
             partials.push(Partial {
                 sk,
                 outgoing,
                 incoming,
                 noise,
                 share,
-                sk_commitment,
-                bundle,
+                owner_coordinate,
+                designated_coordinates,
             });
         }
         let pt = decryptor.decrypt_from_shares(&native, &ciphertext)?;
@@ -156,9 +172,16 @@ impl Sample {
         Ok(Self {
             ciphertext,
             commitment,
+            roster,
+            sk_commitments,
+            bundles,
             partials,
             plaintext,
         })
+    }
+
+    pub fn designated_owners(&self) -> &[u32] {
+        &self.roster[..self.partials.len()]
     }
 
     pub fn c6_inputs(&self, cfg: &Configs, index: usize) -> Result<serde_json::Value> {
@@ -166,14 +189,14 @@ impl Sample {
             .partials
             .get(index)
             .context("unknown designated slot")?;
-        let owner = OWNERS[index];
+        let owner = self.roster[index];
         let opening = Opening {
             setup: SETUP,
             domain: DOMAIN,
             owner,
-            roster: &OWNERS,
-            expected_sk: &p.sk_commitment,
-            expected_bundle: &p.bundle,
+            roster: &self.roster,
+            expected_sk: &self.sk_commitments[index],
+            expected_bundle: &self.bundles[index],
             expected_ct: &self.commitment,
             outgoing: &p.outgoing,
             incoming: &p.incoming,
@@ -183,11 +206,7 @@ impl Sample {
             cfg,
             &self.ciphertext,
             &p.noise,
-            (
-                &p.share,
-                owner as usize + 1,
-                &OWNERS.map(|i| i as usize + 1),
-            ),
+            (&p.share, p.owner_coordinate, &p.designated_coordinates),
         )?)
     }
 
@@ -208,7 +227,7 @@ impl Sample {
             cfg,
             SETUP,
             DOMAIN,
-            &OWNERS,
+            &self.roster,
             &self.ciphertext,
             &contributions,
             &self.plaintext,
@@ -219,9 +238,9 @@ impl Sample {
     pub fn public_authority(&self) -> serde_json::Value {
         let binding = |[hi, lo]: [u128; 2]| format!("0x{hi:032x}{lo:032x}");
         serde_json::json!({
-            "setup": binding(SETUP), "domain": binding(DOMAIN), "owners": OWNERS,
-            "sk": self.partials.iter().map(|p| format!("0x{:064x}",p.sk_commitment)).collect::<Vec<_>>(),
-            "bundles": self.partials.iter().map(|p| format!("0x{:064x}",p.bundle)).collect::<Vec<_>>(),
+            "setup": binding(SETUP), "domain": binding(DOMAIN), "owners": self.roster,
+            "sk": self.sk_commitments.iter().map(|v| format!("0x{v:064x}")).collect::<Vec<_>>(),
+            "bundles": self.bundles.iter().map(|v| format!("0x{v:064x}")).collect::<Vec<_>>(),
             "ciphertext": format!("0x{:064x}",self.commitment),
             "plaintext": self.plaintext.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<_>>(),
         })
@@ -250,5 +269,41 @@ mod tests {
         }
         assert_eq!(sample.plaintext[0], 37);
         Ok(())
+    }
+
+    fn check_larger_committees(profile: BfvProfile) -> Result<()> {
+        use e3_committee::CiphernodesCommitteeSize::{Micro, Small};
+
+        for (size, h, decryptors) in [(Micro, 5, 5), (Small, 14, 10)] {
+            let cfg = Configs::for_profile(profile, size)?;
+            let sample = Sample::generate(&cfg)?;
+            let authority = sample.public_authority();
+            let roster = authority["owners"].as_array().unwrap();
+            assert_eq!(roster.len(), h);
+            assert_eq!(authority["sk"].as_array().unwrap().len(), h);
+            assert_eq!(authority["bundles"].as_array().unwrap().len(), h);
+            assert!(roster[1].as_u64().unwrap() > 1, "exercise non-prefix IDs");
+            for (slot, owner) in roster.iter().take(decryptors).enumerate() {
+                let opening = sample.c6_inputs(&cfg, slot)?;
+                assert_eq!(&opening["owner"], owner);
+                assert_eq!(opening["roster"], authority["owners"]);
+                assert_eq!(opening["incoming"].as_array().unwrap().len(), h);
+            }
+            assert!(sample.c6_inputs(&cfg, decryptors).is_err());
+            assert_eq!(sample.plaintext[0], 37);
+            assert!(sample.plaintext[1..].iter().all(|&v| v == 0));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn insecure_micro_and_small_recover_the_sum_with_the_designated_owners() -> Result<()> {
+        check_larger_committees(BfvProfile::SyncDecInsecure64)
+    }
+
+    #[test]
+    #[ignore = "degree-8192 native decryption and C6 preparation for both larger committees"]
+    fn secure_micro_and_small_recover_the_sum_with_the_designated_owners() -> Result<()> {
+        check_larger_committees(BfvProfile::SyncDecSecure8192)
     }
 }

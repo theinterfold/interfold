@@ -290,6 +290,30 @@ fn sync_request() -> Request {
 }
 
 #[test]
+fn secure_candidate_sources_select_the_same_committee_for_leaves_and_shared_outers() -> Result<()> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let tmp = tempfile::tempdir()?;
+    let mut source = request();
+    source.operation = "candidate-sources".parse().map_err(anyhow::Error::msg)?;
+    source.preset = PresetSelection::Single(BfvProfile::SyncDecSecure8192);
+    source.committee = CommitteeSelection::Single(CiphernodesCommitteeSize::Small);
+    source.output = Some(tmp.path().join("small"));
+    execute(&repo, &source)?;
+    let relative = "circuits/lib/src/configs/synchronized";
+    for module in ["sync_secure_8192.nr", "sync_insecure_64.nr"] {
+        let selected = configuration::declarations(&fs::read_to_string(
+            tmp.path().join("small").join(relative).join(module),
+        )?);
+        assert_eq!(selected["T"], "pub global T: u32 = 9;");
+        assert_eq!(selected["H"], "pub global H: u32 = 14;");
+    }
+    assert!(execute(&repo, &source).is_err(), "must not overwrite a run");
+    source.operation = Operation::Build;
+    assert!(source.validate(&repo).is_err(), "no installable pair");
+    Ok(())
+}
+
+#[test]
 fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();

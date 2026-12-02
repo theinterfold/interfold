@@ -15,6 +15,7 @@ pub use artifacts::{
     bin_current, checksums as write_checksums, dist_current, read_active_stamp, stage_bin, Stamp,
 };
 pub use identity::checksum;
+pub use synchronized_candidate::compile_decryption_candidate;
 pub use toolchain::{pinned_noir_version, reports_version};
 
 use anyhow::{bail, Context, Result};
@@ -78,6 +79,7 @@ pub enum Operation {
     CheckVkCommitments,
     QualifyVkCommitments,
     SyncSources,
+    CandidateSources,
     DecryptionCandidate,
     DkgCandidate,
     QualifyDkgCandidate,
@@ -101,11 +103,12 @@ impl FromStr for Operation {
             "check-vk-commitments" => Ok(Self::CheckVkCommitments),
             "qualify-vk-commitments" => Ok(Self::QualifyVkCommitments),
             "sync-sources" => Ok(Self::SyncSources),
+            "candidate-sources" => Ok(Self::CandidateSources),
             "decryption-candidate" => Ok(Self::DecryptionCandidate),
             "dkg-candidate" => Ok(Self::DkgCandidate),
             "qualify-dkg-candidate" => Ok(Self::QualifyDkgCandidate),
             other => Err(format!(
-                "unknown build operation {other}; expected build, hash, sync-config, sync-preset, check, export-config, sync-bindings, check-bindings, check-layouts, sync-vk-commitments, prepare-vk-commitments, check-vk-commitments, qualify-vk-commitments, sync-sources, dkg-candidate, qualify-dkg-candidate, or decryption-candidate"
+                "unknown build operation {other}; expected build, hash, sync-config, sync-preset, check, export-config, sync-bindings, check-bindings, check-layouts, sync-vk-commitments, prepare-vk-commitments, check-vk-commitments, qualify-vk-commitments, sync-sources, candidate-sources, dkg-candidate, qualify-dkg-candidate, or decryption-candidate"
             )),
         }
     }
@@ -128,6 +131,7 @@ impl fmt::Display for Operation {
             Self::CheckVkCommitments => "check-vk-commitments",
             Self::QualifyVkCommitments => "qualify-vk-commitments",
             Self::SyncSources => "sync-sources",
+            Self::CandidateSources => "candidate-sources",
             Self::DecryptionCandidate => "decryption-candidate",
             Self::DkgCandidate => "dkg-candidate",
             Self::QualifyDkgCandidate => "qualify-dkg-candidate",
@@ -281,11 +285,13 @@ impl Request {
     pub fn validate(&self, root: &Path) -> Result<()> {
         // This operation qualifies one definition from explicit proof evidence. It
         // never selects a release pair or hydrates/installs artifacts.
-        if self.operation.candidate_roles().is_some() {
+        if self.operation == Operation::CandidateSources
+            || self.operation.candidate_roles().is_some()
+        {
+            let profile = self.single_profile()?;
+            profile.validate_definition_committee(self.single_committee()?)?;
             anyhow::ensure!(
-                matches!(self.preset, PresetSelection::Single(p) if p.protocol() == BfvDecryptionProtocol::Synchronized)
-                    && self.committee
-                        == CommitteeSelection::Single(CiphernodesCommitteeSize::Minimum)
+                profile.protocol() == BfvDecryptionProtocol::Synchronized
                     && self.groups.is_complete()
                     && self.circuits.is_empty()
                     && self.output.is_some()
@@ -293,7 +299,7 @@ impl Request {
                     && !self.hydrate_bin_only
                     && !self.dry_run
                     && !self.skip_if_built,
-                "{} requires a synchronized Minimum profile and a proof export directory",
+                "{} requires one synchronized profile, committee, and export directory",
                 self.operation
             );
             return Ok(());
@@ -554,6 +560,7 @@ pub fn execute(root: &Path, request: &Request) -> Result<()> {
         Operation::CheckVkCommitments => vk_commitments::check(root, request)?,
         Operation::QualifyVkCommitments => vk_commitments::qualify(root, request)?,
         Operation::SyncSources => configuration::sync_sources(root)?,
+        Operation::CandidateSources => synchronized_candidate::export_sources(root, request)?,
         Operation::DecryptionCandidate
         | Operation::DkgCandidate
         | Operation::QualifyDkgCandidate => synchronized_candidate::build(root, request)?,

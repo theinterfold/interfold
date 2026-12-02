@@ -280,6 +280,21 @@ fn synchronized_sources(
     )])
 }
 
+pub(super) fn candidate_updates(
+    root: &Path,
+    committee: CiphernodesCommitteeSize,
+) -> Result<Vec<(PathBuf, String)>> {
+    // Both profiles use the same outer packages, which import their dimensions from
+    // sync_insecure_64. Project both modules even when only the secure leaves are built.
+    let mut updates = synchronized_sources(root, BfvProfile::SyncDecInsecure64, committee)?;
+    updates.extend(synchronized_sources(
+        root,
+        BfvProfile::SyncDecSecure8192,
+        committee,
+    )?);
+    formatted_noir_changes(root, &root.join("circuits/lib"), updates)
+}
+
 pub fn prepare_profile(
     root: &Path,
     profile: BfvProfile,
