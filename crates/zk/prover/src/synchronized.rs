@@ -38,8 +38,20 @@ pub fn request_binding(
     context: &SynchronizedProofContext,
     e3_id: &E3id,
 ) -> Result<[u128; 2]> {
+    config.profile.validate_committee(config.committee)?;
+    definition_binding(config, context, e3_id)
+}
+
+fn definition_binding(
+    config: &Configs,
+    context: &SynchronizedProofContext,
+    e3_id: &E3id,
+) -> Result<[u128; 2]> {
     ensure!(
-        context.setup.crypto_config_id == config.profile.crypto_config_id(config.committee)?
+        context.setup.crypto_config_id
+            == config
+                .profile
+                .definition_crypto_config_id(config.committee)?
             && !context.setup.interfold_address.is_zero()
             && !context.setup.committee_hash.is_zero()
             && (context.party_id as usize) < config.committee.values().n,

@@ -173,6 +173,23 @@ without changing the active checkout, use
 The export retains the `circuits/` source layout. Both generated parameter modules select the same
 committee because the two EVM outers share source.
 
+To obtain the first signed DKG proof for a candidate, select a new export path outside the checkout:
+
+```sh
+work=$(mktemp -d)
+export E3_SYNC_CANDIDATE_PROFILE=sync-insecure-64 E3_SYNC_CANDIDATE_COMMITTEE=micro
+export E3_SYNC_CANDIDATE_DKG_EXPORT="$work/dkg-micro"
+python3 scripts/circuits/guard-proof-rss.py cargo test --locked --release -p e3-trbfv \
+  --test synchronized_dkg candidate::signed_publication_candidate -- --exact --ignored --nocapture
+python3 scripts/circuits/guard-proof-rss.py pnpm build:circuits dkg-candidate \
+  --preset "$E3_SYNC_CANDIDATE_PROFILE" --committee "$E3_SYNC_CANDIDATE_COMMITTEE" \
+  --output "$E3_SYNC_CANDIDATE_DKG_EXPORT"
+```
+
+The test checks the non-self C3 fan-out, all H signed dealer and recipient joins and the H
+publication consents against native commitments. Its signing domain is local to the fixture. The
+rebuild checks the exported proof and its key tree; neither command publishes a key on chain.
+
 For the signed DKG → ciphertext → plaintext rehearsal, first build the contracts (`pnpm evm:build`)
 and put Anvil on PATH. Run the insecure control before the secure case:
 

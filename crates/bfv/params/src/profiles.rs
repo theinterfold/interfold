@@ -246,8 +246,16 @@ impl BfvProfile {
         committee: CiphernodesCommitteeSize,
     ) -> Result<String, BfvProfileError> {
         self.validate_committee(committee)?;
-        let directory = self.artifacts_namespace();
-        Ok(format!("{directory}/{committee}"))
+        self.definition_artifacts_dir(committee)
+    }
+
+    /// Proof definitions may be staged privately before a pair is supported by request lookup.
+    pub fn definition_artifacts_dir(
+        self,
+        committee: CiphernodesCommitteeSize,
+    ) -> Result<String, BfvProfileError> {
+        self.validate_definition_committee(committee)?;
+        Ok(format!("{}/{committee}", self.artifacts_namespace()))
     }
 
     #[cfg(feature = "abi-encoding")]

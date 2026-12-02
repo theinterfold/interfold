@@ -15,7 +15,7 @@ pub use artifacts::{
     bin_current, checksums as write_checksums, dist_current, read_active_stamp, stage_bin, Stamp,
 };
 pub use identity::checksum;
-pub use synchronized_candidate::compile_decryption_candidate;
+pub use synchronized_candidate::compile_candidate;
 pub use toolchain::{pinned_noir_version, reports_version};
 
 use anyhow::{bail, Context, Result};

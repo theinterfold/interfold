@@ -4,8 +4,8 @@
 //! contribution authority. This module never dispatches workers, signs an intent or enables a route.
 
 use super::{
+    definition_binding,
     provenance::{child, prove, Keys},
-    request_binding,
 };
 use crate::{circuits::vk, ZkProver};
 use anyhow::{ensure, Result};
@@ -108,9 +108,7 @@ struct PublicationKeys {
 
 impl PublicationKeys {
     fn load(prover: &ZkProver, config: &Configs) -> Result<Self> {
-        let directory = config
-            .profile
-            .artifacts_dir_for_committee(config.committee)?;
+        let directory = config.profile.definition_artifacts_dir(config.committee)?;
         let default = prover.circuits_dir(CircuitVariant::Default, &directory);
         Ok(Self {
             setup: vk::load_vk_artifacts(&default, CircuitName::NodesFold)?,
@@ -141,7 +139,7 @@ pub fn prepare_publication(
     e3: &E3id,
     input: &PublicationJoin<'_>,
 ) -> Result<Value> {
-    let binding = request_binding(config, context, e3)?;
+    let binding = definition_binding(config, context, e3)?;
     let keys = PublicationKeys::load(prover, config)?;
     Ok(encoding::publication(
         config,
@@ -199,7 +197,7 @@ pub(super) fn verify_publication_result(
     job: &str,
 ) -> Result<std::result::Result<PublicationCommitments, super::provenance::Rejection>> {
     use super::provenance::Rejection;
-    let binding = request_binding(config, context, e3)?;
+    let binding = definition_binding(config, context, e3)?;
     ensure!(
         expected.public_key.params == config.threshold && expected.public_key.c.len() == 2,
         "publication key has another profile or component count"
@@ -226,9 +224,7 @@ pub(super) fn verify_publication_result(
     {
         return Ok(Err(Rejection::Expectations));
     }
-    let directory = config
-        .profile
-        .artifacts_dir_for_committee(config.committee)?;
+    let directory = config.profile.definition_artifacts_dir(config.committee)?;
     if !prover.verify_proof_with_variant(proof, job, 0, CircuitVariant::Evm, &directory)? {
         return Ok(Err(Rejection::Proof));
     }

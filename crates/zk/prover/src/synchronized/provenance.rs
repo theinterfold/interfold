@@ -3,7 +3,7 @@
 //! Explicit disabled-definition API, not worker dispatch or publication. Signature admission and
 //! the canonical roster remain the caller's responsibility. No SS folds or proof-skip fallback.
 
-use super::request_binding;
+use super::definition_binding;
 use crate::{
     circuits::vk::{self, VkArtifacts},
     inputs_json_to_input_map, CompiledCircuit, WitnessGenerator, ZkProver,
@@ -115,9 +115,7 @@ pub(super) struct Keys {
 
 impl Keys {
     pub(super) fn load(prover: &ZkProver, config: &Configs) -> Result<Self> {
-        let directory = config
-            .profile
-            .artifacts_dir_for_committee(config.committee)?;
+        let directory = config.profile.definition_artifacts_dir(config.committee)?;
         let recursive = prover.circuits_dir(CircuitVariant::Recursive, &directory);
         let default = prover.circuits_dir(CircuitVariant::Default, &directory);
         Ok(Self {
@@ -163,7 +161,7 @@ pub fn prepare_dealer(
     e3_id: &E3id,
     input: &DealerJoin<'_>,
 ) -> Result<Value> {
-    let binding = request_binding(config, context, e3_id)?;
+    let binding = definition_binding(config, context, e3_id)?;
     let keys = Keys::load(prover, config)?;
     Ok(provenance::dealer(
         config,
@@ -183,7 +181,7 @@ pub fn prepare_recipient(
     e3_id: &E3id,
     input: &RecipientJoin<'_>,
 ) -> Result<Value> {
-    let binding = request_binding(config, context, e3_id)?;
+    let binding = definition_binding(config, context, e3_id)?;
     let keys = Keys::load(prover, config)?;
     Ok(provenance::recipient(
         config,
@@ -304,9 +302,7 @@ pub(super) fn prove(
     variant: CircuitVariant,
     peers: Option<PeerProofRows<'_>>,
 ) -> Result<Proof> {
-    let directory = config
-        .profile
-        .artifacts_dir_for_committee(config.committee)?;
+    let directory = config.profile.definition_artifacts_dir(config.committee)?;
     let path = prover
         .circuits_dir(variant, &directory)
         .join(circuit.dir_path())
@@ -391,7 +387,7 @@ pub(super) fn verify_recipient_result(
     proof: &Proof,
     job: &str,
 ) -> Result<std::result::Result<SetupCommitments, Rejection>> {
-    let binding = request_binding(config, context, e3_id)?;
+    let binding = definition_binding(config, context, e3_id)?;
     let keys = Keys::load(prover, config)?;
     let tree = keys.as_inputs().setup_tree()?;
     if proof.circuit != CircuitName::NodesFold {
@@ -413,9 +409,7 @@ pub(super) fn verify_recipient_result(
     {
         return Ok(Err(Rejection::Expectations));
     }
-    let directory = config
-        .profile
-        .artifacts_dir_for_committee(config.committee)?;
+    let directory = config.profile.definition_artifacts_dir(config.committee)?;
     if !prover.verify_fold_proof(proof, job, context.party_id as u64, &directory)? {
         return Ok(Err(Rejection::Proof));
     }

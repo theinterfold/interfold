@@ -153,17 +153,25 @@ pub(super) fn export_sources(root: &Path, request: &Request) -> Result<()> {
     Ok(())
 }
 
-/// Bootstrap a proof in a new private namespace. The returned record is a source build, not a
-/// qualification manifest: `decryption-candidate` separately rebuilds and checks the public proof.
-pub fn compile_decryption_candidate(
+/// Bootstrap either proof graph in a new private namespace. Only the subsequent rebuild against
+/// an exported proof can produce a qualification manifest.
+pub fn compile_candidate(
     root: &Path,
+    operation: Operation,
     profile: BfvProfile,
     committee: CiphernodesCommitteeSize,
     bb: &Path,
     dest: &Path,
 ) -> Result<Value> {
+    ensure!(
+        matches!(
+            operation,
+            Operation::DkgCandidate | Operation::DecryptionCandidate
+        ),
+        "select a synchronized DKG or decryption candidate"
+    );
     let request = Request {
-        operation: Operation::DecryptionCandidate,
+        operation,
         preset: PresetSelection::Single(profile),
         committee: CommitteeSelection::Single(committee),
         groups: GroupSelection::All,
@@ -244,6 +252,12 @@ fn compile_graph(root: &Path, request: &Request, bb_binary: &Path, dest: &Path) 
             .pointer("/functions/0/circuit_size")
             .and_then(|v| v.as_u64())
             .context("missing bb circuit size")?;
+        // bb 6 pads both recursive Ultra flavors to CONST_PROOF_SIZE_LOG_N=25. Generating a
+        // large VK cannot make a 26-round circuit fit its parent's fixed proof input.
+        ensure!(
+            bb != "6.0.0" || variant == e3_zk_config::CircuitVariant::Evm || count <= 1 << 25,
+            "{profile}/{committee} {role}: {count} gates exceed the 25-round {target} proof shape in bb {bb}"
+        );
         run(Command::new(bb_binary)
             .args(["write_vk", "-t", target, "-b"])
             .arg(&acir)

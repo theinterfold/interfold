@@ -72,12 +72,33 @@ async fn synchronized_join_work_is_disabled_before_artifacts_and_never_uses_ss_f
             },
         },
     ] {
-        for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SsInsecure64] {
+        use CiphernodesCommitteeSize::{Micro, Minimum, Small};
+        for (profile, committee, reason) in [
+            (BfvProfile::SyncDecInsecure64, Minimum, "disabled"),
+            (
+                BfvProfile::SsInsecure64,
+                Minimum,
+                "requires a synchronized profile",
+            ),
+            (
+                BfvProfile::SyncDecSecure8192,
+                Micro,
+                "Unsupported BFV profile/committee",
+            ),
+            (
+                BfvProfile::SyncDecSecure8192,
+                Small,
+                "Unsupported BFV profile/committee",
+            ),
+        ] {
+            let mut context = context.clone();
+            context.setup.crypto_config_id =
+                profile.definition_crypto_config_id(committee).unwrap();
             let request = ComputeRequest::zk(
                 ZkRequest::SynchronizedDkg(Box::new(SynchronizedDkgProofRequest {
                     params_profile: profile,
-                    committee_size: CiphernodesCommitteeSize::Minimum,
-                    context: context.clone(),
+                    committee_size: committee,
+                    context,
                     job: job.clone(),
                 })),
                 CorrelationId::new(),
@@ -86,21 +107,12 @@ async fn synchronized_join_work_is_disabled_before_artifacts_and_never_uses_ss_f
             let error =
                 execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {}).unwrap_err();
             assert_eq!(error.request(), &request);
-            match (profile, error.get_err()) {
-                (
-                    BfvProfile::SyncDecInsecure64,
-                    ComputeRequestErrorKind::Zk(ZkEventError::InvalidParams(message)),
-                ) => {
-                    assert!(message.contains("disabled"));
-                }
-                (
-                    BfvProfile::SsInsecure64,
-                    ComputeRequestErrorKind::Zk(ZkEventError::InvalidParams(message)),
-                ) => {
-                    assert!(message.contains("requires a synchronized profile"));
-                }
-                other => panic!("wrong local join-work rejection: {other:?}"),
-            }
+            assert!(
+                matches!(error.get_err(),
+                ComputeRequestErrorKind::Zk(ZkEventError::InvalidParams(message))
+                    if message.contains(reason)),
+                "{profile}/{committee}: {error:?}"
+            );
             assert!(!prover.work_dir().exists());
         }
     }

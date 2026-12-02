@@ -488,7 +488,7 @@ pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Re
     let output = new_output(root, options)?;
     let work = tempfile::tempdir_in(&output)?;
     let cfg = Configs::for_profile(profile, committee)?;
-    let pair = format!("{}/{}", profile.artifacts_namespace(), committee);
+    let pair = profile.definition_artifacts_dir(committee)?;
     let artifacts = work.path().join("artifacts");
     let dest = artifacts.join(&pair);
     let bb = artifacts::bb_binary(options.bb.as_deref().map(|p| resolve(root, p)).as_deref())?;
@@ -506,7 +506,14 @@ pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Re
     let built = if options.bench_compile {
         fs::create_dir_all(dest.parent().context("missing artifact namespace")?)?;
         let start = Instant::now();
-        let built = e3_zk_build::compile_decryption_candidate(root, profile, committee, &bb, &dest);
+        let built = e3_zk_build::compile_candidate(
+            root,
+            e3_zk_build::Operation::DecryptionCandidate,
+            profile,
+            committee,
+            &bb,
+            &dest,
+        );
         compilation.finish(start.elapsed(), &built);
         built
     } else {
