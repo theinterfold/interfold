@@ -527,7 +527,8 @@ A binary without these formats cannot resume the allocation or its verified plai
 each qualification store with its matching binary and key. Do not migrate, relabel, or redraw an
 in-flight allocation across the cutover. Before activation the dormant code can be reverted;
 restoring an older store for an in-flight request is not a rollback. The wider drain/reset still
-applies. Activation, mixed-version policy and rollback need human review under #2461.
+applies. [#2588](https://github.com/theinterfold/interfold/issues/2588) tracks human review of
+activation, mixed-version policy and rollback.
 
 ### Synchronized Minimum rollout proposal (v1, pending review)
 
@@ -556,10 +557,12 @@ applies. Activation, mixed-version policy and rollback need human review under #
    substitutions, fixed-set failover and reopen.
    [Independent crypto review](https://github.com/theinterfold/interfold/issues/2050#issuecomment-7015286864)
    of DKG provenance, PRF equivalence, noise bounds and retry policy, and protocol-owner review of
-   [late setup](https://github.com/theinterfold/interfold/issues/2459#issuecomment-6982354376)
-   remain open. Also resolve the
-   [pre-publication stall with H = `{1,2}`](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7318686595)
-   before activation; late setup after `KeyPublished` is a separate case.
+   [late setup](https://github.com/theinterfold/interfold/issues/2459#issuecomment-6982354376) are
+   required before activation. [#2588](https://github.com/theinterfold/interfold/issues/2588) also
+   tracks the
+   [pre-publication stall with H = `{1,2}`](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7318686595):
+   show that DKG can publish with the active outside H, including after standby takeover before
+   `KeyPublished`. Late recipient setup after that event exercises a different transition.
 3. **Cut over only after approval.** The proposed pre-upgrade SS policy is drain, not migration:
    pause new requests, finish SS under its original verifier snapshots, and require `activeE3Count`
    and `unreleasedCommitteeCount` to be zero. Preserve the pre-upgrade binary, artifacts, keys and
