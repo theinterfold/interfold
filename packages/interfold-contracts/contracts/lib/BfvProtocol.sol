@@ -45,8 +45,17 @@ library BfvProtocol {
     bytes32 internal constant SYNC_INSECURE_64_MINIMUM_CONFIG_ID =
         0xfe0e258735d79bc000f057bbc65136f31e6006884bd8d56f58a43bb236079fd7;
 
+    bytes32 internal constant SYNC_INSECURE_64_MICRO_CONFIG_ID =
+        0x9e11edb7c9229c247b07be5e1e669cc24c56b9b99efb12371a95336502fb40db;
+
+    bytes32 internal constant SYNC_INSECURE_64_SMALL_CONFIG_ID =
+        0x8d4fcea9a00719db96f590b3b3212c570ae8d7343ad7ffba92f34a69bf6a4445;
+
     bytes32 internal constant SYNC_SECURE_8192_MINIMUM_CONFIG_ID =
         0xe3996b372327803ad96baca6ffd6f0b506ee6015d2d7241818bfb20117cc09f7;
+
+    bytes32 internal constant SYNC_SECURE_8192_MICRO_CONFIG_ID =
+        0x434d557a61a8def93a07a1ff81fbd7cbb7e5a50f7c868791e1207d719f311181;
 
     uint8 internal constant MINIMUM_COMMITTEE_SIZE = 0;
     uint32 internal constant MINIMUM_T = 1;
@@ -84,41 +93,81 @@ library BfvProtocol {
     uint256 internal constant DEC_DOMAIN_LO_IDX = 5;
     uint256 internal constant DEC_CIPHERTEXT_COMMITMENT_IDX = 6;
 
-    function isSynchronizedMinimum(bytes32 id) internal pure returns (bool) {
-        return
-            id == SYNC_INSECURE_64_MINIMUM_CONFIG_ID ||
-            id == SYNC_SECURE_8192_MINIMUM_CONFIG_ID;
+    struct SynchronizedConfig {
+        uint8 paramSet;
+        uint8 committeeSize;
+        uint32 n;
+        uint32 h;
+        uint32 t;
+        bytes32 tree;
+        bytes32 c5;
+        bytes32 c6;
+        bytes32 c7;
     }
 
-    function synchronizedMinimumDkgKeys(
+    function synchronizedConfig(
         bytes32 id
-    ) internal pure returns (bytes32, bytes32) {
+    ) internal pure returns (SynchronizedConfig memory config) {
         if (id == SYNC_INSECURE_64_MINIMUM_CONFIG_ID)
-            return (
+            return SynchronizedConfig(
+                INSECURE_PARAM_SET,
+                MINIMUM_COMMITTEE_SIZE,
+                MINIMUM_N,
+                MINIMUM_H,
+                MINIMUM_T,
                 0x13f3351a1915a1886a74e673bf1b91a9ceb60c23efe8542d57bbe1926e842164,
-                0x070c5fad1cb98d7173666aeabf80e970be5480864e5e2a5fa0e186d6b0ef64e0
-            );
-        if (id == SYNC_SECURE_8192_MINIMUM_CONFIG_ID)
-            return (
-                0x2c03ccf4c9bdea2b992ba58d20292b2afea5a83e3f98980c30ccff9ec487dfb6,
-                0x06b8b089ed341146e56c7a3feca5458eaf002fe9471a473edc8d6f704a0cb608
-            );
-        return (bytes32(0), bytes32(0));
-    }
-
-    function synchronizedMinimumChildKeys(
-        bytes32 id
-    ) internal pure returns (bytes32, bytes32) {
-        if (id == SYNC_INSECURE_64_MINIMUM_CONFIG_ID)
-            return (
+                0x070c5fad1cb98d7173666aeabf80e970be5480864e5e2a5fa0e186d6b0ef64e0,
                 0x0b11c8bc109d0c0f8722741b403cc2ce1a9d8a509e6ff792c4cac1e10173ef8f,
                 0x256cc15a481c10fe45827039b8f7aaea4f91ee6f0a5c99e5d80e1fce6dfd963d
             );
         if (id == SYNC_SECURE_8192_MINIMUM_CONFIG_ID)
-            return (
+            return SynchronizedConfig(
+                SECURE_PARAM_SET,
+                MINIMUM_COMMITTEE_SIZE,
+                MINIMUM_N,
+                MINIMUM_H,
+                MINIMUM_T,
+                0x2c03ccf4c9bdea2b992ba58d20292b2afea5a83e3f98980c30ccff9ec487dfb6,
+                0x06b8b089ed341146e56c7a3feca5458eaf002fe9471a473edc8d6f704a0cb608,
                 0x075592c054e5bc09e4a7488c078460b607f78e601619eefc1768f5c83239e470,
                 0x1ce8f5c3d31d52edfdc905884917a67ef2025f0654151e5cd48f8932c735a4f8
             );
-        return (bytes32(0), bytes32(0));
+        if (id == SYNC_INSECURE_64_MICRO_CONFIG_ID)
+            return SynchronizedConfig(
+                INSECURE_PARAM_SET,
+                MICRO_COMMITTEE_SIZE,
+                MICRO_N,
+                MICRO_H,
+                MICRO_T,
+                0x2364dbb632fbf830bbc741b25b8934dfab6257e7561fe8f0d7658f44b61d2b3f,
+                0x0fea4c0757b373b72617df0e0af2b4eb5c85d50d5fc50f35dd8e00769f86e80d,
+                0x300cceebb8a74cd5e7d60e1a7b8a46d7e39cf1c04b7ffe1575b9d35e3d31f409,
+                0x27f0921f71de9cdd7caf11cae373e757acc7b7166f4567a950471221ee75876f
+            );
+        if (id == SYNC_SECURE_8192_MICRO_CONFIG_ID)
+            return SynchronizedConfig(
+                SECURE_PARAM_SET,
+                MICRO_COMMITTEE_SIZE,
+                MICRO_N,
+                MICRO_H,
+                MICRO_T,
+                0x1c4892f639b5eea514c4c2cbd40bd34b41b40d7b361ccbeb9f374d6c61005ab2,
+                0x22b80edd65add3a454b4f3dd09205c20234e1dceee9eaa083e8f324df64f4fe2,
+                0x2f5476e588cfa626ab1108ed090bc827ce2f0d149cbe691f33622e9131d61235,
+                0x2d5fca9178c22dee529cdd940547bc73a20f4906ad0ecbc734b81ed8c6f68a0a
+            );
+        if (id == SYNC_INSECURE_64_SMALL_CONFIG_ID)
+            return SynchronizedConfig(
+                INSECURE_PARAM_SET,
+                SMALL_COMMITTEE_SIZE,
+                SMALL_N,
+                SMALL_H,
+                SMALL_T,
+                0x295adb57f32f7b8981e7800554e688b860c67e14c228472df2e96986593d621d,
+                0x2a1cc527e977397fa9b3723e1bec742555a90eb84d0ee3bfd92d9b3080f50326,
+                0x2fe459598c555979479493afa7093e61263f2945aa5f1ef2ed919c9834c26f88,
+                0x1bca46337efdbf8f91d746008bbea987d15c77f763f239cec57c37a9a6029583
+            );
+        return config;
     }
 }

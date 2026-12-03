@@ -3,30 +3,10 @@ import { expect } from "chai";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+export { synchronizedDkgCandidate } from "../../scripts/benchmarkSynchronizedConfig";
+
 type Profile = "sync-insecure-64" | "sync-secure-8192";
 type Committee = "minimum" | "micro" | "small";
-
-export function synchronizedDkgCandidate(
-  profile: Profile,
-  committee: Committee = "minimum",
-) {
-  return JSON.parse(
-    readFileSync(
-      resolve(
-        "../../circuits/qualification",
-        profile,
-        committee,
-        "dkg-publication.json",
-      ),
-      "utf8",
-    ),
-  ) as {
-    cryptoConfigId: string;
-    setupTreeHash: string;
-    c5KeyHash: string;
-    circuits: { role: string; soliditySha256?: string }[];
-  };
-}
 
 /** Source snapshots include more than the compiled statement. A changed VK/role requires
  * a deliberate new candidate; a changed source hash is never copied into an old manifest. */

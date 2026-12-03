@@ -8,9 +8,9 @@ use crate::{
 use alloy_primitives::{Bytes, B256, U256};
 use anyhow::{ensure, Context, Result};
 use ark_ff::PrimeField;
-use e3_committee::CiphernodesCommitteeSize::{self, Minimum};
+use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::BfvProfile;
-use e3_zk_config::CircuitName;
+use e3_zk_config::{synchronized::verifier::RecordedGraphs, CircuitName};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -29,32 +29,24 @@ struct Publication {
 
 type BuiltKeys = HashMap<CircuitName, (Vec<u8>, [u8; 32])>;
 
-fn recorded_dkg_manifest(profile: BfvProfile) -> Result<Value> {
-    let json = match profile {
-        BfvProfile::SyncDecInsecure64 => include_str!(
-            "../../../../circuits/qualification/sync-insecure-64/minimum/dkg-publication.json"
-        ),
-        BfvProfile::SyncDecSecure8192 => include_str!(
-            "../../../../circuits/qualification/sync-secure-8192/minimum/dkg-publication.json"
-        ),
-        _ => anyhow::bail!("no recorded Minimum DKG candidate for {profile:?}"),
-    };
-    let record: Value = serde_json::from_str(json)?;
+fn recorded_dkg_manifest(graphs: &RecordedGraphs) -> Result<Value> {
+    let (profile, committee) = (graphs.profile, graphs.committee);
+    let record: Value = serde_json::from_str(graphs.publication)?;
     ensure!(
         record["scope"] == "dkg-publication"
             && record["formatVersion"] == 1
             && record["admissionEnabled"] == false
             && record["profile"] == profile.name()
-            && record["committee"] == Minimum.as_str()
-            && record["cryptoConfigId"] == profile.crypto_config_id(Minimum)?.to_string(),
-        "wrong recorded Minimum DKG candidate for {}",
-        profile.name()
+            && record["committee"] == committee.as_str()
+            && record["cryptoConfigId"]
+                == profile.definition_crypto_config_id(committee)?.to_string(),
+        "wrong recorded DKG candidate for {profile}/{committee}"
     );
     Ok(record)
 }
 
-pub(super) fn recorded_dkg_pins(profile: BfvProfile) -> Result<(B256, B256)> {
-    let manifest = recorded_dkg_manifest(profile)?;
+pub(super) fn recorded_dkg_pins(graphs: &RecordedGraphs) -> Result<(B256, B256)> {
+    let manifest = recorded_dkg_manifest(graphs)?;
     let pin = |name: &str| -> Result<B256> {
         let hash: B256 = manifest[name]
             .as_str()
@@ -63,8 +55,9 @@ pub(super) fn recorded_dkg_pins(profile: BfvProfile) -> Result<(B256, B256)> {
         ensure!(
             !hash.is_zero()
                 && U256::from_be_bytes(hash.0) < U256::from_limbs(ark_bn254::Fr::MODULUS.0),
-            "invalid {name} for {}",
-            profile.name()
+            "invalid {name} for {}/{}",
+            graphs.profile,
+            graphs.committee
         );
         Ok(hash)
     };
@@ -435,12 +428,19 @@ mod tests {
 
     #[test]
     fn qualification_preserves_source_provenance_but_rejects_artifact_drift() {
-        let recorded = recorded_dkg_manifest(BfvProfile::SyncDecSecure8192).unwrap();
+        let minimum = |profile| {
+            let graphs = e3_zk_config::synchronized::verifier::RECORDED_GRAPHS
+                .iter()
+                .find(|g| g.profile == profile && g.committee == CiphernodesCommitteeSize::Minimum)
+                .unwrap();
+            recorded_dkg_manifest(graphs).unwrap()
+        };
+        let recorded = minimum(BfvProfile::SyncDecSecure8192);
         let mut rebuilt = recorded.clone();
         rebuilt["sourceHash"] = json!("0123456789abcdef");
         check_dkg_manifest(recorded.clone(), rebuilt.clone()).unwrap();
 
-        let other = recorded_dkg_manifest(BfvProfile::SyncDecInsecure64).unwrap();
+        let other = minimum(BfvProfile::SyncDecInsecure64);
         for key in ["setupTreeHash", "c5KeyHash", "circuits"] {
             let mut changed = rebuilt.clone();
             changed[key] = other[key].clone();

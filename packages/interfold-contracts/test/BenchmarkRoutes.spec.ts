@@ -1,29 +1,53 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { expect } from "chai";
 
-import { BFV_ENCRYPTION_SCHEME_ID, BFV_PROFILES } from "../bfv";
+import { BFV_ENCRYPTION_SCHEME_ID, BFV_PROFILES, COMMITTEES } from "../bfv";
 import {
   BFV_PARAMS_SECURE,
   deployInterfoldSystem,
   ethers,
   networkHelpers,
 } from "./fixtures";
+import { setupOperatorForSortition } from "./fixtures/operators";
 import { installBenchmarkRoutes } from "./fixtures/synchronizedBenchmarkRoutes";
 import { synchronizedDkgCandidate } from "./fixtures/synchronizedCandidate";
 
 describe("Private synchronized benchmark request", function () {
-  for (const profile of ["sync-insecure-64", "sync-secure-8192"] as const) {
-    it(`freezes only the two deployed ${profile} verifiers`, async function () {
+  for (const [profile, size] of [
+    ["sync-insecure-64", "minimum"],
+    ["sync-secure-8192", "minimum"],
+    ["sync-insecure-64", "micro"],
+    ["sync-secure-8192", "micro"],
+    ["sync-insecure-64", "small"],
+  ] as const) {
+    it(`freezes only the two deployed ${profile}/${size} verifiers`, async function () {
+      const { committeeSize, n, h, t } = COMMITTEES[size];
       const system = await deployInterfoldSystem({
-        committeeThresholds: [[0, [2, 3]]],
+        committeeThresholds: [[committeeSize, [h, n]]],
         deployCircuitVerifier: true,
+        setupOperators: 0,
       });
       const { interfold, mocks, ciphernodeRegistry } = system;
+      // Small uses every non-deployer signer on Hardhat's 20-account chain.
+      const operators = (await ethers.getSigners()).slice(1, n + 1);
+      expect(operators).to.have.length(n);
+      for (const operator of operators) {
+        await setupOperatorForSortition(
+          operator,
+          operator,
+          system.bondingRegistry,
+          system.ciphernodeBondToken,
+          system.usdcToken,
+          system.ticketToken,
+          ciphernodeRegistry,
+          system.nodeReleaseRegistry,
+        );
+      }
       const {
         cryptoConfigId: config,
         setupTreeHash,
         c5KeyHash,
-      } = synchronizedDkgCandidate(profile);
+      } = synchronizedDkgCandidate(profile, size);
       const { paramSet } = BFV_PROFILES[profile];
       if (profile === "sync-secure-8192") {
         await interfold.setParamSet(paramSet, BFV_PARAMS_SECURE);
@@ -38,6 +62,7 @@ describe("Private synchronized benchmark request", function () {
         "SynchronizedDecryptionVerifier",
         wrapperArgs,
       );
+      expect(await decryption.threshold()).to.equal(t);
       const controller = await interfold.getAddress();
       const deployPk = () =>
         ethers.deployContract("SynchronizedDkgPublicationVerifier", [
@@ -46,8 +71,8 @@ describe("Private synchronized benchmark request", function () {
           config,
           setupTreeHash,
           c5KeyHash,
-          3,
-          2,
+          n,
+          h,
         ]);
       const pk = await (await deployPk()).getAddress();
       await installBenchmarkRoutes(
@@ -66,6 +91,7 @@ describe("Private synchronized benchmark request", function () {
       const now = await networkHelpers.time.latest();
       const request = {
         ...system.request,
+        committeeSize,
         paramSet,
         inputWindow: [now + 300, now + 600] as [number, number],
         expectedCryptoConfigId: config,

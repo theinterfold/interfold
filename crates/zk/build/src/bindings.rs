@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use crate::configuration::{OperationParams, HEADER};
-use alloy_primitives::B256;
 use anyhow::{bail, Context, Result};
 use e3_committee::{CiphernodesCommitteeSize, CommitteeMetadata};
 use e3_fhe_params::{BfvPreset, BfvProfile, BFV_ENCRYPTION_SCHEME, INTERFOLD_BFV_VERSION};
 use e3_zk_config::metadata::CircuitDimensions;
 use e3_zk_config::output_layout::DecryptionAggregatorLayout;
+use e3_zk_config::synchronized::verifier::RECORDED_GRAPHS;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -28,13 +28,17 @@ pub fn solidity(params: &OperationParams) -> Result<String> {
     }
     for profile in BfvProfile::ALL {
         for committee in CiphernodesCommitteeSize::ALL {
-            if !profile.supports_committee(committee) {
+            if !profile.supports_committee(committee)
+                && !RECORDED_GRAPHS
+                    .iter()
+                    .any(|g| g.profile == profile && g.committee == committee)
+            {
                 continue;
             }
             let label = format!("{}_{}", profile.name(), committee)
                 .replace('-', "_")
                 .to_uppercase();
-            let identity = profile.crypto_config_id(committee)?;
+            let identity = profile.definition_crypto_config_id(committee)?;
             text.push_str(&format!(
                 "\n    bytes32 internal constant {label}_CONFIG_ID =\n        {identity:#x};\n"
             ));
@@ -55,54 +59,50 @@ pub fn solidity(params: &OperationParams) -> Result<String> {
             field.name.to_uppercase()
         ));
     }
-    // The Minimum profiles share outer VKs. Select their descendant pins by request identity.
+    // Both dimensions and descendant keys belong to the same frozen identity. Some of these
+    // definitions have only a private benchmark route; this table does not admit a quote.
     text.push_str(
         "
-    function isSynchronizedMinimum(bytes32 id) internal pure returns (bool) {
-        return
-            id == SYNC_INSECURE_64_MINIMUM_CONFIG_ID ||
-            id == SYNC_SECURE_8192_MINIMUM_CONFIG_ID;
-    }\n",
-    );
-    synchronized_keys(
-        &mut text,
-        "synchronizedMinimumDkgKeys",
-        crate::synchronized_candidate::recorded_dkg_pins,
-    )?;
-    synchronized_keys(&mut text, "synchronizedMinimumChildKeys", |profile| {
-        let pins = e3_zk_config::synchronized::verifier::SynchronizedChildPins::for_profile(
-            profile,
-            CiphernodesCommitteeSize::Minimum,
-        )?;
-        Ok((pins.c6, pins.c7))
-    })?;
-    text.push_str("}\n");
-    Ok(text)
-}
+    struct SynchronizedConfig {
+        uint8 paramSet;
+        uint8 committeeSize;
+        uint32 n;
+        uint32 h;
+        uint32 t;
+        bytes32 tree;
+        bytes32 c5;
+        bytes32 c6;
+        bytes32 c7;
+    }
 
-fn synchronized_keys(
-    text: &mut String,
-    name: &str,
-    keys: impl Fn(BfvProfile) -> Result<(B256, B256)>,
-) -> Result<()> {
-    text.push_str(&format!(
-        "\n    function {name}(
+    function synchronizedConfig(
         bytes32 id
-    ) internal pure returns (bytes32, bytes32) {{\n"
-    ));
-    for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
-        let (first, second) = keys(profile)?;
-        let label = profile.name().replace('-', "_").to_uppercase();
+    ) internal pure returns (SynchronizedConfig memory config) {\n",
+    );
+    for graphs in RECORDED_GRAPHS {
+        let (tree, c5) = crate::synchronized_candidate::recorded_dkg_pins(graphs)?;
+        let children = graphs.child_pins()?;
+        let profile = graphs.profile.name().replace('-', "_").to_uppercase();
+        let size = graphs.committee.as_str().to_uppercase();
+        let tier = crate::tier(graphs.profile.threshold_preset()).to_uppercase();
+        let (c6, c7) = (children.c6, children.c7);
         text.push_str(&format!(
-            "        if (id == {label}_MINIMUM_CONFIG_ID)
-            return (
-                {first:#x},
-                {second:#x}
+            "        if (id == {profile}_{size}_CONFIG_ID)
+            return SynchronizedConfig(
+                {tier}_PARAM_SET,
+                {size}_COMMITTEE_SIZE,
+                {size}_N,
+                {size}_H,
+                {size}_T,
+                {tree:#x},
+                {c5:#x},
+                {c6:#x},
+                {c7:#x}
             );\n"
         ));
     }
-    text.push_str("        return (bytes32(0), bytes32(0));\n    }\n");
-    Ok(())
+    text.push_str("        return config;\n    }\n}\n");
+    Ok(text)
 }
 
 pub fn noir_sources(root: &Path) -> Vec<(PathBuf, String)> {

@@ -29,6 +29,71 @@ pub const SECURE_MINIMUM_MANIFESTS: [(&str, &str); 2] = [
     ("manifest.json", SECURE),
 ];
 
+/// Both independently rebuilt graphs for one definition. A record is not a request-admission flag.
+pub struct RecordedGraphs {
+    pub profile: BfvProfile,
+    pub committee: CiphernodesCommitteeSize,
+    pub publication: &'static str,
+    pub decryption: &'static str,
+}
+
+use BfvProfile::{SyncDecInsecure64, SyncDecSecure8192};
+use CiphernodesCommitteeSize::{Micro, Minimum, Small};
+
+pub const RECORDED_GRAPHS: &[RecordedGraphs] = &[
+    RecordedGraphs {
+        profile: SyncDecInsecure64,
+        committee: Minimum,
+        publication: include_str!(
+            "../../../../../circuits/qualification/sync-insecure-64/minimum/dkg-publication.json"
+        ),
+        decryption: INSECURE,
+    },
+    RecordedGraphs {
+        profile: SyncDecSecure8192,
+        committee: Minimum,
+        publication: SECURE_MINIMUM_MANIFESTS[0].1,
+        decryption: SECURE,
+    },
+    RecordedGraphs {
+        profile: SyncDecInsecure64,
+        committee: Micro,
+        publication: include_str!(
+            "../../../../../circuits/qualification/sync-insecure-64/micro/dkg-publication.json"
+        ),
+        decryption: include_str!(
+            "../../../../../circuits/qualification/sync-insecure-64/micro/manifest.json"
+        ),
+    },
+    RecordedGraphs {
+        profile: SyncDecSecure8192,
+        committee: Micro,
+        publication: include_str!(
+            "../../../../../circuits/qualification/sync-secure-8192/micro/dkg-publication.json"
+        ),
+        decryption: include_str!(
+            "../../../../../circuits/qualification/sync-secure-8192/micro/manifest.json"
+        ),
+    },
+    RecordedGraphs {
+        profile: SyncDecInsecure64,
+        committee: Small,
+        publication: include_str!(
+            "../../../../../circuits/qualification/sync-insecure-64/small/dkg-publication.json"
+        ),
+        decryption: include_str!(
+            "../../../../../circuits/qualification/sync-insecure-64/small/manifest.json"
+        ),
+    },
+];
+
+impl RecordedGraphs {
+    pub fn child_pins(&self) -> Result<SynchronizedChildPins, ConfigError> {
+        SynchronizedChildPins::parse(self.decryption, self.profile, self.committee)
+            .map_err(ConfigError::Other)
+    }
+}
+
 type FilesByPair = BTreeMap<(&'static str, &'static str), BTreeMap<String, String>>;
 
 /// File pins relative to each pair with both recorded graphs. This does not select release or
@@ -55,34 +120,28 @@ pub fn synchronized_artifact_checksums() -> &'static FilesByPair {
     }
     static FILES: LazyLock<FilesByPair> = LazyLock::new(|| {
         let mut pairs = BTreeMap::new();
-        for (publication, decryption) in [
-            (SECURE_MINIMUM_MANIFESTS[0].1, SECURE),
-            (
-                include_str!("../../../../../circuits/qualification/sync-secure-8192/micro/dkg-publication.json"),
-                include_str!("../../../../../circuits/qualification/sync-secure-8192/micro/manifest.json"),
-            ),
-            (
-                include_str!("../../../../../circuits/qualification/sync-insecure-64/micro/dkg-publication.json"),
-                include_str!("../../../../../circuits/qualification/sync-insecure-64/micro/manifest.json"),
-            ),
-            (
-                include_str!("../../../../../circuits/qualification/sync-insecure-64/small/dkg-publication.json"),
-                include_str!("../../../../../circuits/qualification/sync-insecure-64/small/manifest.json"),
-            ),
-        ] {
+        for records in RECORDED_GRAPHS {
+            // The original insecure Minimum harness uses a private graph, outside installer policy.
+            if (records.profile, records.committee) == (SyncDecInsecure64, Minimum) {
+                continue;
+            }
             let parse = |record: &'static str| -> Graph<'static> {
                 serde_json::from_str(record).expect("invalid built-in synchronized graph")
             };
-            let dkg = parse(publication);
-            let dec = parse(decryption);
-            let pair = (dkg.profile, dkg.committee);
+            let dkg = parse(records.publication);
+            let dec = parse(records.decryption);
+            let pair = (records.profile.name(), records.committee.as_str());
+            assert_eq!(pair, (dkg.profile, dkg.committee));
             assert_eq!(pair, (dec.profile, dec.committee));
             assert_eq!(dkg.crypto_config_id, dec.crypto_config_id);
-            assert_eq!((dkg.scope, dec.scope), ("dkg-publication", "decryption-only"));
+            assert_eq!(
+                (dkg.scope, dec.scope),
+                ("dkg-publication", "decryption-only")
+            );
             let mut files = BTreeMap::new();
             for (name, record, graph) in [
-                ("dkg-publication.json", publication, dkg),
-                ("manifest.json", decryption, dec),
+                ("dkg-publication.json", records.publication, dkg),
+                ("manifest.json", records.decryption, dec),
             ] {
                 files.insert(
                     name.into(),
@@ -101,7 +160,10 @@ pub fn synchronized_artifact_checksums() -> &'static FilesByPair {
                     }
                 }
             }
-            assert!(pairs.insert(pair, files).is_none(), "duplicate synchronized pair");
+            assert!(
+                pairs.insert(pair, files).is_none(),
+                "duplicate synchronized pair"
+            );
         }
         pairs
     });
@@ -173,7 +235,7 @@ impl SynchronizedChildPins {
             || m.committee != committee.as_str()
             || m.crypto_config_id
                 != profile
-                    .crypto_config_id(committee)
+                    .definition_crypto_config_id(committee)
                     .map_err(|e| e.to_string())?
         {
             return Err("unexpected synchronized verifier route".into());

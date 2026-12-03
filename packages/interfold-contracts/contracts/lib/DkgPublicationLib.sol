@@ -28,7 +28,7 @@ library DkgPublicationLib {
     ) external returns (bool) {
         bytes32 identity = ISynchronizedDkgRequestContext(address(controller))
             .e3CryptoConfigIds(e3Id);
-        if (!BfvProtocol.isSynchronizedMinimum(identity)) return false;
+        if (BfvProtocol.synchronizedConfig(identity).n == 0) return false;
         E3 memory e3 = controller.getE3(e3Id);
         synchronizedVerifier(
             address(controller),
@@ -114,10 +114,10 @@ library DkgPublicationLib {
     {
         E3 memory e3 = context.controller.getE3(context.e3Id);
         require(
-            !BfvProtocol.isSynchronizedMinimum(
+            BfvProtocol.synchronizedConfig(
                 ISynchronizedDkgRequestContext(address(context.controller))
                     .e3CryptoConfigIds(context.e3Id)
-            ),
+            ).n == 0,
             ISynchronizedDkgPublication.SynchronizedDkgPublicationRequired()
         );
         require(proof.length > 0, ICiphernodeRegistry.DkgProofRequired());
@@ -228,14 +228,13 @@ library DkgPublicationLib {
         view
         returns (ISynchronizedDkgPublication.Authority memory authority)
     {
-        ISynchronizedDkgPublicationVerifier verifier = synchronizedVerifier(
-            interfold,
-            verifierAddress,
-            cryptoConfigId
-        );
+        (
+            ISynchronizedDkgPublicationVerifier verifier,
+            BfvProtocol.SynchronizedConfig memory config
+        ) = synchronizedVerifier(interfold, verifierAddress, cryptoConfigId);
         if (
-            committee.length != BfvProtocol.MINIMUM_N ||
-            publication.partyIds.length != BfvProtocol.MINIMUM_H ||
+            committee.length != config.n ||
+            publication.partyIds.length != config.h ||
             publication.signatures.length != publication.partyIds.length
         )
             revert ISynchronizedDkgPublication
@@ -267,19 +266,24 @@ library DkgPublicationLib {
         address interfold,
         address verifierAddress,
         bytes32 cryptoConfigId
-    ) internal view returns (ISynchronizedDkgPublicationVerifier verifier) {
+    )
+        internal
+        view
+        returns (
+            ISynchronizedDkgPublicationVerifier verifier,
+            BfvProtocol.SynchronizedConfig memory config
+        )
+    {
         verifier = ISynchronizedDkgPublicationVerifier(verifierAddress);
-        (bytes32 tree, bytes32 c5) = BfvProtocol.synchronizedMinimumDkgKeys(
-            cryptoConfigId
-        );
+        config = BfvProtocol.synchronizedConfig(cryptoConfigId);
         if (
-            tree == bytes32(0) ||
+            config.n == 0 ||
             verifier.INTERFOLD() != interfold ||
             verifier.CRYPTO_CONFIG_ID() != cryptoConfigId ||
-            verifier.N() != BfvProtocol.MINIMUM_N ||
-            verifier.H() != BfvProtocol.MINIMUM_H ||
-            verifier.SETUP_TREE_HASH() != tree ||
-            verifier.C5_KEY_HASH() != c5
+            verifier.N() != config.n ||
+            verifier.H() != config.h ||
+            verifier.SETUP_TREE_HASH() != config.tree ||
+            verifier.C5_KEY_HASH() != config.c5
         )
             revert ISynchronizedDkgPublication
                 .InvalidSynchronizedDkgPublication();

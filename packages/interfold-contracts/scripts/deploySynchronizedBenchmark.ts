@@ -12,6 +12,10 @@ import {
   compileSynchronized,
   deployCompiled,
 } from "../test/fixtures/synchronizedSolidity";
+import {
+  readBenchmarkHonk,
+  synchronizedBenchmarkConfig,
+} from "./benchmarkSynchronizedConfig";
 
 const output = process.env.E3_BENCHMARK_DEPLOYMENTS!;
 const directory = process.env.E3_BENCHMARK_PAIR!;
@@ -31,47 +35,62 @@ const manifest = (name: string) =>
   JSON.parse(readFileSync(join(directory, name), "utf8"));
 const dkg = manifest("dkg-publication.json");
 const dec = manifest("manifest.json");
-if (dkg.cryptoConfigId !== dec.cryptoConfigId)
+const pair = synchronizedBenchmarkConfig(dec.profile, dec.committee);
+if (
+  dkg.profile !== dec.profile ||
+  dkg.committee !== dec.committee ||
+  dkg.cryptoConfigId !== pair.configId ||
+  dec.cryptoConfigId !== pair.configId ||
+  dkg.setupTreeHash !== pair.setupTreeHash ||
+  dkg.c5KeyHash !== pair.c5KeyHash
+)
   throw new Error("Mismatched candidate graphs");
+const { committeeSize, n, h } = pair.members;
 const system = await deployInterfoldSystem({
-  deploymentId: "sync-minimum",
-  committeeThresholds: [[0, [2, 3]]],
+  deploymentId: `sync-${dec.committee}`,
+  committeeThresholds: [[committeeSize, [h, n]]],
+  setupOperators: n,
 });
 const { interfold, ciphernodeRegistry, owner, mocks } = system;
 const address = await interfold.getAddress();
 const registry = await ciphernodeRegistry.getAddress();
-const deployHonk = async (path: string, name: string) => {
+const deployHonk = async (outer: typeof pair.publication, name: string) => {
   const source = "SynchronizedHonk.sol";
   const compiled = compileSynchronized({
-    [source]: { content: readFileSync(join(directory, path, source), "utf8") },
+    [source]: {
+      content: readBenchmarkHonk(
+        join(directory, outer.path, source),
+        outer.sha256,
+      ),
+    },
   });
   return (await deployCompiled(compiled, owner)(source, name)).getAddress();
 };
 const pk = await ethers.deployContract("SynchronizedDkgPublicationVerifier", [
-  await deployHonk(dkg.circuits.at(-1).path, "DkgAggregatorVerifier"),
+  await deployHonk(pair.publication, "DkgAggregatorVerifier"),
   address,
-  dec.cryptoConfigId,
-  dkg.setupTreeHash,
-  dkg.c5KeyHash,
-  3,
-  2,
+  pair.configId,
+  pair.setupTreeHash,
+  pair.c5KeyHash,
+  n,
+  h,
 ]);
 const decryptionArgs: [string, string, string] = [
-  await deployHonk(dec.circuits.at(-1).path, "DecryptionAggregatorVerifier"),
+  await deployHonk(pair.decryption, "DecryptionAggregatorVerifier"),
   registry,
-  dec.cryptoConfigId,
+  pair.configId,
 ];
 const deployDecryption = () =>
   ethers.deployContract("SynchronizedDecryptionVerifier", decryptionArgs);
 const verifier = await deployDecryption();
 const replacement = await deployDecryption();
 if (dec.profile === "sync-secure-8192")
-  await (await interfold.setParamSet(3, BFV_PARAMS_SECURE)).wait();
+  await (await interfold.setParamSet(pair.paramSet, BFV_PARAMS_SECURE)).wait();
 const pkAddress = await pk.getAddress();
 const decryptionAddress = await verifier.getAddress();
 await installBenchmarkRoutes(
   system,
-  dec.cryptoConfigId,
+  pair.configId,
   pkAddress,
   decryptionAddress,
 );

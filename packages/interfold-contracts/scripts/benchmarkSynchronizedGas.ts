@@ -2,7 +2,6 @@
 import { network } from "hardhat";
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { BFV_PROFILES, type BfvProfile } from "../bfv";
 import {
   compileSynchronized,
   deployCompiled,
@@ -11,6 +10,10 @@ import {
   decodeBenchmarkPlaintext,
   decodeBenchmarkProof,
 } from "./benchmarkProof";
+import {
+  readBenchmarkHonk,
+  synchronizedBenchmarkConfig,
+} from "./benchmarkSynchronizedConfig";
 
 const { ethers } = await network.connect();
 const read = (key: string) => readFileSync(process.env[key]!, "utf8");
@@ -19,12 +22,7 @@ const {
   authority,
   folded_artifacts,
 } = JSON.parse(read("BENCHMARK_FOLDED_JSON"));
-const profile = BFV_PROFILES[cfg.mode as BfvProfile];
-if (profile.protocol !== "synchronized" || cfg.committee !== "minimum")
-  throw new Error("Expected a synchronized Minimum measurement");
-const config = profile.configurations.find(
-  (entry) => entry.committee === "minimum",
-)!;
+const config = synchronizedBenchmarkConfig(cfg.mode, cfg.committee);
 const { proof_hex, public_inputs_hex } = folded_artifacts.decryption_aggregator;
 const { proof, fields } = decodeBenchmarkProof(proof_hex, public_inputs_hex);
 const plaintextHash = ethers.keccak256(
@@ -33,7 +31,14 @@ const plaintextHash = ethers.keccak256(
 const [signer] = await ethers.getSigners();
 const source = "SynchronizedHonk.sol";
 const honk = await deployCompiled(
-  compileSynchronized({ [source]: { content: read("BENCHMARK_SYNC_HONK") } }),
+  compileSynchronized({
+    [source]: {
+      content: readBenchmarkHonk(
+        process.env.BENCHMARK_SYNC_HONK!,
+        config.decryption.sha256,
+      ),
+    },
+  }),
   signer!,
 )(source, "DecryptionAggregatorVerifier");
 const id = 1n;
@@ -44,7 +49,7 @@ const registry = await ethers.deployContract("BenchmarkSynchronizedAuthority", [
   {
     version: 1,
     verifier: signer!.address,
-    cryptoConfigId: config.cryptoConfigId,
+    cryptoConfigId: config.configId,
     setupBinding: authority.setup,
     dealerBatch: ethers.ZeroHash,
     pkCommitment: ethers.ZeroHash,
@@ -57,7 +62,7 @@ const registry = await ethers.deployContract("BenchmarkSynchronizedAuthority", [
 const verifier = await ethers.deployContract("SynchronizedDecryptionVerifier", [
   await honk.getAddress(),
   await registry.getAddress(),
-  config.cryptoConfigId,
+  config.configId,
 ]);
 const call = [
   id,

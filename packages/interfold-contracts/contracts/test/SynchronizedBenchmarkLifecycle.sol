@@ -35,12 +35,15 @@ contract SynchronizedBenchmarkLifecycle is Proxy {
         uint256 maxFee,
         uint256 fee
     ) external view {
+        bytes32 id = expectedDecryptionVerifier.CRYPTO_CONFIG_ID();
+        BfvProtocol.SynchronizedConfig memory config = BfvProtocol
+            .synchronizedConfig(id);
         if (
-            block.chainid != 31337 || size != BfvProtocol.MINIMUM_COMMITTEE_SIZE
+            block.chainid != 31337 ||
+            config.n == 0 ||
+            config.committeeSize != size ||
+            config.paramSet != paramSet
         ) revert IInterfold.UnsupportedCryptoConfig();
-        bytes32 id = paramSet == BfvProtocol.SECURE_PARAM_SET
-            ? BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID
-            : BfvProtocol.SYNC_INSECURE_64_MINIMUM_CONFIG_ID;
         if (expectedId != id)
             revert IInterfold.CryptoConfigChanged(expectedId, id);
         Interfold controller = Interfold(address(this));
@@ -48,7 +51,6 @@ contract SynchronizedBenchmarkLifecycle is Proxy {
             address(controller.getPkVerifier(id)) != expectedPkVerifier ||
             address(controller.getDecryptionVerifier(id)) !=
             address(expectedDecryptionVerifier) ||
-            expectedDecryptionVerifier.CRYPTO_CONFIG_ID() != id ||
             address(expectedDecryptionVerifier.REGISTRY()) !=
             address(controller.ciphernodeRegistry())
         ) revert IInterfold.UnsupportedCryptoConfig();

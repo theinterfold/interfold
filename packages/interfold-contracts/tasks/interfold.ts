@@ -19,12 +19,8 @@ import { task } from "hardhat/config";
 import { ArgumentType } from "hardhat/types/arguments";
 import path from "path";
 
-import {
-  BFV_PRESETS,
-  BFV_PROFILES,
-  type BfvProfile,
-  bfvConfiguration,
-} from "../bfv.js";
+import { BFV_PRESETS, type BfvProfile, bfvConfiguration } from "../bfv.js";
+import { synchronizedBenchmarkConfig } from "../scripts/benchmarkSynchronizedConfig";
 import { ACTIVE_BFV_PRESET, readDeploymentArgs } from "../scripts/utils";
 import { assertCommitteeOwnerCapacity } from "./committeeCapacity";
 import { assembleUniqueCommitteePublicKey } from "./committeePublicKey";
@@ -272,20 +268,13 @@ export const requestCommittee = task(
         (profile === "sync-insecure-64" || profile === "sync-secure-8192");
       if (
         localCandidate &&
-        (committeeSize !== 0 ||
-          (await ethers.provider.getNetwork()).chainId !== 31337n)
+        (await ethers.provider.getNetwork()).chainId !== 31337n
       )
         throw new Error(
-          "Synchronized benchmark requests require isolated local Minimum",
+          "Synchronized benchmark requests require the isolated local chain",
         );
-      const definition = BFV_PROFILES[profile as BfvProfile];
       const { paramSet, configId: expectedCryptoConfigId } = localCandidate
-        ? {
-            paramSet: definition.paramSet,
-            configId: definition.configurations.find(
-              (c) => c.committee === "minimum",
-            )!.cryptoConfigId,
-          }
+        ? synchronizedBenchmarkConfig(profile, committeeSize)
         : bfvConfiguration(profile as BfvProfile, committeeSize);
 
       const { deployAndSaveMockStableToken } = await import(
