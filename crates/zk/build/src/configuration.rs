@@ -273,6 +273,10 @@ fn synchronized_sources(
     profile: BfvProfile,
     committee: CiphernodesCommitteeSize,
 ) -> Result<Vec<(PathBuf, String)>> {
+    anyhow::ensure!(
+        profile != BfvProfile::SyncDecX3Secure8192,
+        "x3 request sources require a private staged library"
+    );
     let config = e3_zk_config::synchronized::Configs::for_profile(profile, committee)?;
     Ok(vec![(
         root.join(config.source_path()),

@@ -1,0 +1,11 @@
+{
+  "c6": "0x0f9d1831a8999809e93780e1cbd4e06cf5bb60dc950cbea578224437b2d0d976",
+  "c7": "0x1ce8f5c3d31d52edfdc905884917a67ef2025f0654151e5cd48f8932c735a4f8",
+  "committee": "minimum",
+  "cryptoConfigId": "0x9cfffbd64cf89e384815add80f320a782a62ff0f4989ca5bd95b5ff89bdda633",
+  "dkg": {
+    "c5": "0x06b8b089ed341146e56c7a3feca5458eaf002fe9471a473edc8d6f704a0cb608",
+    "tree": "0x0abfbd059e38a62148395e80d68643f4ef28259c74460a48ad8b1b5799192883"
+  },
+  "profile": "sync-x3-secure-8192"
+}

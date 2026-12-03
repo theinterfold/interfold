@@ -336,6 +336,18 @@ fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
     secure.validate(&repo).unwrap();
     assert!(BfvProfile::SyncDecSecure8192.admission_enabled());
     assert!(!BfvProfile::SyncDecInsecure64.admission_enabled());
+    secure.preset = PresetSelection::Single(BfvProfile::SyncDecX3Secure8192);
+    for size in [
+        CiphernodesCommitteeSize::Minimum,
+        CiphernodesCommitteeSize::Micro,
+        CiphernodesCommitteeSize::Small,
+    ] {
+        secure.committee = CommitteeSelection::Single(size);
+        assert!(
+            secure.validate(&repo).is_err(),
+            "no x3 release pair for {size}"
+        );
+    }
 }
 
 #[test]

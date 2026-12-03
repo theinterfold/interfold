@@ -80,8 +80,8 @@ fn inputs(setup: &Setup) -> Result<Inputs> {
         )?,
         honest_committee: vec![committee[0], committee[2]],
         committee,
-        params_profile: PROFILE,
-        committee_size: COMMITTEE,
+        params_profile: setup.config.profile,
+        committee_size: setup.config.committee,
         interfold_address: setup.interfold,
         dkg_anchors: CanonicalDkgAnchors::Synchronized(SynchronizedDkgAuthority {
             version: 1,

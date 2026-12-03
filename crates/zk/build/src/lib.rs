@@ -15,6 +15,7 @@ pub use artifacts::{
     bin_current, checksums as write_checksums, dist_current, read_active_stamp, stage_bin, Stamp,
 };
 pub use identity::checksum;
+pub use synchronized_candidate::publication_pins;
 pub use toolchain::{pinned_noir_version, reports_version};
 
 use anyhow::{bail, Context, Result};
@@ -283,9 +284,13 @@ impl Request {
         // never selects a release pair or hydrates/installs artifacts.
         if self.operation.candidate_roles().is_some() {
             anyhow::ensure!(
-                matches!(self.preset, PresetSelection::Single(p) if p.protocol() == BfvDecryptionProtocol::Synchronized)
-                    && self.committee
-                        == CommitteeSelection::Single(CiphernodesCommitteeSize::Minimum)
+                matches!(
+                    self.preset,
+                    PresetSelection::Single(
+                        BfvProfile::SyncDecInsecure64 | BfvProfile::SyncDecSecure8192
+                    )
+                ) && self.committee
+                    == CommitteeSelection::Single(CiphernodesCommitteeSize::Minimum)
                     && self.groups.is_complete()
                     && self.circuits.is_empty()
                     && self.output.is_some()

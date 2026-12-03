@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! Offline Micro and Small decryption. `verify` recompiles from source and replays public proofs.
+//! Offline x3 proof replay and verification-key derivation for distinct request definitions.
 use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use e3_committee::CiphernodesCommitteeSize;
@@ -36,17 +36,19 @@ const LEGACY: &str = "legacy";
 enum Action {
     Prove,
     Verify,
+    /// Derive candidate VK pins for the exact request identity without making proofs or archives.
+    RequestPins,
 }
 
 #[derive(Parser)]
-#[command(about = "Prove or independently replay an offline Micro or Small x3 graph")]
+#[command(about = "Prove or replay an offline x3 graph, or derive secure x3 request pins")]
 struct Options {
     #[arg(long, default_value = "micro")]
     committee: CiphernodesCommitteeSize,
     #[arg(value_enum)]
     action: Action,
     profile: BfvProfile,
-    /// Public proof directory. Proving requires a new directory; verification only reads it.
+    /// Public proof directory, or a new JSON file for request-pins.
     directory: PathBuf,
 }
 
@@ -69,6 +71,7 @@ fn stage_library(
     work: &Path,
     namespace: &str,
     committee: CiphernodesCommitteeSize,
+    secure: BfvProfile,
 ) -> Result<PathBuf> {
     let lib = work.join(namespace);
     let mode = if namespace == X3 { "lib" } else { "legacy-lib" };
@@ -77,11 +80,15 @@ fn stage_library(
         .arg(mode)
         .arg(&lib))?;
     // Both profiles use the outer's degree-64 import for T and row width.
-    for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
-        let config = Configs::for_offline_candidate(profile, committee)?;
-        let name = config.source_path();
+    for profile in [BfvProfile::SyncDecInsecure64, secure] {
+        let config = if profile.supports_committee(committee) {
+            Configs::for_profile(profile, committee)?
+        } else {
+            Configs::for_offline_candidate(profile, committee)?
+        };
+        let source = config.source_path();
         fs::write(
-            lib.join(Path::new(&name).strip_prefix("circuits/lib")?),
+            lib.join(Path::new(&source).strip_prefix("circuits/lib")?),
             config.render()?,
         )?;
     }
@@ -245,6 +252,50 @@ fn read_proof(prover: &ZkProver, file: &Path, role: CircuitName) -> Result<Proof
     Ok(proof)
 }
 
+fn request_pins(
+    root: &Path,
+    work: &Path,
+    prover: &ZkProver,
+    cfg: &Configs,
+    output: &Path,
+) -> Result<()> {
+    ensure!(!output.exists(), "request-pins requires a new JSON file");
+    let lib = stage_library(root, work, X3, cfg.committee, cfg.profile)?;
+    let compile = |role| Circuit::compile(root, &lib, prover, X3, cfg.profile, role);
+    let hash = |value: [u8; 32]| format!("0x{}", hex::encode(value));
+    let child_pin = |role| -> Result<_> {
+        let circuit = compile(role)?;
+        circuit.child_key().validate_recursive_honk()?;
+        Ok(hash(circuit.hash))
+    };
+    let mut record = serde_json::json!({
+        "profile": cfg.profile.name(), "committee": cfg.committee.as_str(),
+        "cryptoConfigId": cfg.profile.crypto_config_id(cfg.committee)?,
+        "c6": child_pin(C6)?, "c7": child_pin(C7)?,
+    });
+    // Secure Small needs the grouped dealer join. Never pin the Minimum/Micro direct tree for it.
+    if cfg.committee != CiphernodesCommitteeSize::Small {
+        let mut keys = std::collections::HashMap::new();
+        for role in CircuitName::SYNCHRONIZED_DKG {
+            if role != CircuitName::DkgAggregator {
+                let circuit = compile(role)?;
+                keys.insert(role, (circuit.key, circuit.hash));
+            }
+        }
+        let [tree, c5] = e3_zk_build::publication_pins(&keys)?;
+        record["dkg"] = serde_json::json!({"tree": hash(tree), "c5": hash(c5)});
+    }
+    let parent = output
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    use std::io::Write;
+    writeln!(file, "{}", serde_json::to_string_pretty(&record)?)?;
+    file.persist_noclobber(output)?;
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let Options {
         action,
@@ -252,14 +303,6 @@ fn main() -> Result<()> {
         committee,
         directory,
     } = Options::parse();
-    let cfg = Configs::for_offline_candidate(profile, committee)?;
-    let roster = candidate_roster(committee)?;
-    let owners = &roster[..=committee.values().threshold];
-    if action == Action::Prove {
-        fs::create_dir(&directory).context("prove requires a new public output directory")?;
-    } else {
-        ensure!(directory.is_dir(), "missing public proof export");
-    }
     let root = e3_zk_prover::test_utils::workspace_root();
     let work = tempfile::tempdir()?;
     let bb =
@@ -270,6 +313,38 @@ fn main() -> Result<()> {
         work.path().join("work"),
     );
     let prover = ZkProver::new(&backend);
+    let noir = e3_zk_build::pinned_noir_version(&fs::read_to_string(
+        root.join("crates/zk/prover/Cargo.toml"),
+    )?)?;
+    ensure!(
+        e3_zk_build::reports_version(&run(Command::new("nargo").arg("--version"))?, &noir)
+            && e3_zk_build::reports_version(
+                &run(Command::new(prover.bb_binary()).arg("--version"))?,
+                &backend.config.required_bb_version
+            ),
+        "wrong nargo or bb version"
+    );
+    if action == Action::RequestPins {
+        ensure!(
+            profile == BfvProfile::SyncDecX3Secure8192,
+            "expected the x3 request profile"
+        );
+        return request_pins(
+            root,
+            work.path(),
+            &prover,
+            &Configs::for_profile(profile, committee)?,
+            &directory,
+        );
+    }
+    let cfg = Configs::for_offline_candidate(profile, committee)?;
+    let roster = candidate_roster(committee)?;
+    let owners = &roster[..=committee.values().threshold];
+    if action == Action::Prove {
+        fs::create_dir(&directory).context("prove requires a new public output directory")?;
+    } else {
+        ensure!(directory.is_dir(), "missing public proof export");
+    }
     // Secure Small's legacy C6 exceeds bb's 25-round shape. Its degree-64 sibling has the
     // same public width and outer, and a real historical legacy key for a substitution control.
     let legacy_profile = match (committee, profile) {
@@ -284,16 +359,8 @@ fn main() -> Result<()> {
             .join(committee.as_str())
             .join("manifest.json"),
     )?)?;
-    let noir = e3_zk_build::pinned_noir_version(&fs::read_to_string(
-        root.join("crates/zk/prover/Cargo.toml"),
-    )?)?;
     ensure!(
-        e3_zk_build::reports_version(&run(Command::new("nargo").arg("--version"))?, &noir)
-            && e3_zk_build::reports_version(
-                &run(Command::new(prover.bb_binary()).arg("--version"))?,
-                &backend.config.required_bb_version
-            )
-            && manifest["nargo"] == noir
+        manifest["nargo"] == noir
             && manifest["bb"] == backend.config.required_bb_version
             && manifest["formatVersion"] == 1
             && manifest["scope"] == "decryption-only"
@@ -306,13 +373,26 @@ fn main() -> Result<()> {
                     .to_string(),
         "mismatched legacy comparison manifest or toolchain"
     );
-    let x3_lib = stage_library(root, work.path(), X3, committee)?;
+    let x3_lib = stage_library(
+        root,
+        work.path(),
+        X3,
+        committee,
+        BfvProfile::SyncDecSecure8192,
+    )?;
     let c6 = Circuit::compile(root, &x3_lib, &prover, X3, profile, C6)?;
     c6.check_legacy_pin(&manifest, false)?;
     // C7 and the outer do not use the PRF. Rebuild them from the canonical library on replay.
-    let lib = match action {
-        Action::Prove => x3_lib,
-        Action::Verify => stage_library(root, work.path(), LEGACY, committee)?,
+    let lib = if action == Action::Verify {
+        stage_library(
+            root,
+            work.path(),
+            LEGACY,
+            committee,
+            BfvProfile::SyncDecSecure8192,
+        )?
+    } else {
+        x3_lib
     };
     let c7 = Circuit::compile(root, &lib, &prover, X3, profile, C7)?;
     c7.check_legacy_pin(&manifest, legacy_profile == profile)?;

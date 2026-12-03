@@ -73,7 +73,8 @@ impl Operation {
     }
 }
 
-fn publication_pins(keys: &BuiltKeys) -> Result<[[u8; 32]; 2]> {
+/// Commit to the complete direct signed-DKG key tree and C5, independently of any proof.
+pub fn publication_pins(keys: &BuiltKeys) -> Result<[[u8; 32]; 2]> {
     use e3_zk_witness::synchronized::{provenance, publication};
     use CircuitName::*;
     let key = |role| -> Result<provenance::VerificationKey<'_>> {

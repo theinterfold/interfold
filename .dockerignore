@@ -9,6 +9,7 @@
 !circuits/qualification/sync-insecure-64/minimum/manifest.json
 !circuits/qualification/sync-secure-8192/minimum/dkg-publication.json
 !circuits/qualification/sync-secure-8192/minimum/manifest.json
+!circuits/experiments/sync-prf-x3/request-pins/*.json
 !packages/**/*
 !package.json
 !pnpm-workspace.yaml

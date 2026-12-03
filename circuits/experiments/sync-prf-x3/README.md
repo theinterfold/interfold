@@ -3,13 +3,36 @@
 The standalone Minimum leaves and the offline Micro and Small graphs use the normal synchronized
 witness and public ABI with the
 [x3 transcript](../../../docs/architecture/proof-statements.md#synchronized-prf-and-experimental-c6).
-Existing requests and saved contributions use the legacy PRF.
+Existing `sync-secure-8192/minimum` requests and saved contributions use the legacy PRF.
 
 The frozen artifact checksum includes Noir source text and debug metadata as well as ACIR. To keep
 it reproducible, `stage.py` copies the canonical entry point and library to a new directory and
 replaces just the C6 mask call there. The replacement consumes the ciphertext commitment already
 checked by C6. Run `python3 stage.py sync-secure-8192 NEW_DIRECTORY` from this directory to inspect
 or compile the secure Minimum leaf.
+
+## Disabled secure request definitions
+
+`sync-x3-secure-8192` uses statement version `interfold-bfv-v5-sync-prf-commitment-x3-v1`. The
+[request pins](request-pins/) bind separate Minimum, Micro and Small IDs to their C6/C7 keys. C6 and
+the signed-DKG key commitments compile in the request ID. A proof made with an offline definition
+cannot be moved into the request namespace, even when it uses x3 and the same BFV tuple.
+
+To reproduce a record without generating a witness, proof or archive, use the pinned Nargo and bb:
+
+```bash
+export E3_CUSTOM_BB="$(command -v bb)" E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1
+cargo build --locked -p e3-zk-benchmarks --example micro_x3
+size=micro  # minimum or small also supported; use BB_MSM_LEGACY=1 for secure Small
+target/debug/examples/micro_x3 --committee "$size" request-pins sync-x3-secure-8192 "$size.json"
+diff "circuits/experiments/sync-prf-x3/request-pins/$size.json" "$size.json"
+```
+
+Minimum and Micro also pin the direct signed-DKG tree and C5. Small has no secure grouped dealer
+tree pin and cannot publish a key. None of the three is admitted or packaged. The sample rosters
+below are fixtures; a request derives its designated owners from its own confirmed H-roster.
+[#2597](https://github.com/theinterfold/interfold/issues/2597) tracks decryption under the same
+published key and reuse of the designated contributions across takeover and reopen.
 
 ## Minimum leaves
 

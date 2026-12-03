@@ -129,12 +129,12 @@ three digits and the high quotient and enforces `high*q³ + r2*q² + r1*q + r0 <
 accepting the field equality. Each tail digit uses canonical division. Directed outputs accumulate
 before one bounded reduction per coefficient.
 
-This changes how each owner's mask is derived and changes the C6 VK. The public ABI is the same. No
-request configuration, artifact route or frozen child pin selects x3. Enabling it would require a
-separately versioned configuration and verifier route, plus review of the mapping bias across all
-outputs and queries: for a full group, `m = q³`, `r = p mod m`, and the distance from uniform is
-`r(m-r)/(p*m)` for a uniform squeezed field. Cancellation of final shares cannot establish
-individual-mask parity.
+This changes each owner's mask and the C6 VK, while preserving the public ABI. The disabled
+`sync-x3-secure-8192` definitions select x3 by the request's full profile and committee ID. Their
+C6/C7 pins are derived with that ID in the compiled configuration. Legacy requests keep their
+original suite and pins. Activation requires review of the mapping bias across all outputs and
+queries: for a full group, `m = q³`, `r = p mod m`, and the distance from uniform is `r(m-r)/(p*m)`
+for a uniform squeezed field. Cancellation of final shares cannot establish individual-mask parity.
 
 Full-field quotient hints must reconstruct an integer in `[0, p-1]`, not just the same scalar-field
 value. At the maximal quotient, the remainder must also be at most `(p-1) % q`; ordinary quotient
@@ -190,12 +190,13 @@ local synchronized artifacts; it checks the roster, setup, domain, ciphertext, d
 anchors and plaintext against independent expectations before verifying the outer proof. A generated
 Honk verifier alone authenticates no chain state. The isolated
 [synchronized Solidity wrapper](../../packages/interfold-contracts/contracts/verifiers/bfv/SynchronizedDecryptionVerifier.sol)
-selects both child VK hashes by its immutable Minimum configuration ID. It requires that ID on the
-v1 authority and resolves the published committee hash from its fixed registry by E3 ID. It checks
-every designated row against the published setup, roster and SK/bundle columns, and checks the
-lifecycle-supplied domain, SAFE ciphertext commitment and hash of the 400-byte little-endian
-plaintext. The recursive proof authenticates the share and `c0` openings. Secure Minimum freezes
-this wrapper at request creation on a deployment with its configuration-specific routes installed.
+selects both child VK hashes and the row dimensions by its immutable configuration ID. It requires
+that ID on the v1 authority and resolves the published committee hash from its fixed registry by E3
+ID. It checks every designated row against the published setup, roster and SK/bundle columns, and
+checks the lifecycle-supplied domain, SAFE ciphertext commitment and hash of the 400-byte
+little-endian plaintext. The recursive proof authenticates the share and `c0` openings. Secure
+Minimum freezes this wrapper at request creation on a deployment with its configuration-specific
+routes installed.
 
 At `sync-insecure-64/minimum`, bb 6.0.0 measured 2,242,265 gates for the outer circuit. Its
 generated Solidity verifier (solc 0.8.28) accepted the real 76-field statement and rejected a

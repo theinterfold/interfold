@@ -19,10 +19,7 @@ use e3_zk_config::{
     CircuitName, CircuitVariant, MAX_MSG_NON_ZERO_COEFFS,
 };
 use e3_zk_witness::synchronized::plaintext_aggregation::{prepare, Contribution};
-use fhe::{
-    bfv::{Ciphertext, Encoding},
-    trbfv::{DecryptionShare, SynchronizedDecryptor},
-};
+use fhe::bfv::{Ciphertext, Encoding};
 use fhe_traits::{DeserializeParametrized, FheDecoder};
 use num_bigint::{BigInt, Sign};
 use std::{future::Future, pin::Pin, sync::Arc};
@@ -202,27 +199,27 @@ pub fn reconstruct(
         "incomplete or unordered designated set"
     );
     let cfg = Configs::for_profile(plan.profile(), plan.committee())?;
+    plan.check_ciphertext(bytes)?;
     super::decryption::child_key(prover, &cfg, CircuitName::ThresholdShareDecryption)?;
     super::decryption::child_key(prover, &cfg, CircuitName::DecryptedSharesAggregation)?;
     let ct = Ciphertext::from_bytes(bytes, &cfg.threshold)?;
-    let coords: Vec<_> = plan.designated().iter().map(|&i| i as usize + 1).collect();
-    let mut shares = Vec::new();
+    let mut polynomials = Vec::new();
     let mut proofs = Vec::new();
-    for (b, coordinate) in bundles.iter().zip(&coords) {
+    for b in bundles {
         authenticate(plan, b)?;
-        let poly =
-            e3_trbfv::helpers::try_poly_pb_from_bytes(&b.decryption_share[0], &cfg.threshold)?;
-        shares.push(DecryptionShare::from_parts(
-            poly,
-            *coordinate,
-            coords.clone(),
-            &ct,
+        polynomials.push(e3_trbfv::helpers::try_poly_pb_from_bytes(
+            &b.decryption_share[0],
+            &cfg.threshold,
         )?);
         proofs.push(b.signed_decryption_proofs[0].payload.proof.clone());
     }
-    let v = plan.committee().values();
-    let pt = SynchronizedDecryptor::new(v.n, v.threshold, cfg.threshold.clone())?
-        .decrypt_from_shares(&shares, &ct)?;
+    let (pt, parts) = e3_trbfv::synchronized::reconstruct_from_openings(
+        plan.profile(),
+        plan.committee(),
+        &ct,
+        plan.designated(),
+        polynomials,
+    )?;
     let decoded = Vec::<u64>::try_decode(&pt, Encoding::poly())?;
     let message = decoded
         .get(..MAX_MSG_NON_ZERO_COEFFS)
@@ -231,7 +228,6 @@ pub fn reconstruct(
         decoded[MAX_MSG_NON_ZERO_COEFFS..].iter().all(|&v| v == 0),
         "plaintext exceeds C7 message width"
     );
-    let parts: Vec<_> = shares.into_iter().map(|s| s.into_parts().0).collect();
     let contributions: Vec<_> = proofs
         .iter()
         .zip(&parts)

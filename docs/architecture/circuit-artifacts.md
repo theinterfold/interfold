@@ -113,6 +113,13 @@ The Rust bindings generator reads that manifest to bind the setup tree and C5 to
 identity as the wrapper. See the
 [qualification runner](../../scripts/circuits/qualify-sync-decryption.sh).
 
+The
+[secure x3 request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-secure-request-definitions)
+are key-only records. Rust and the Solidity bindings use the same C6/C7 pair for each request
+identity, and the same signed-DKG tree and C5 where available. The secure Small decryption graph
+does not supply a signing route: that requires the secure grouped dealer tree. The release and
+install matrices do not include x3.
+
 The reserved secure profile and transport append enum variants. The layout fixtures add rows only
 for those variants: prior persisted and wire encodings remain unchanged. The indexer rejects a
 disabled profile before request delivery; no old peer is expected to decode a new-profile request or

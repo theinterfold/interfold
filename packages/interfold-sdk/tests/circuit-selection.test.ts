@@ -38,7 +38,7 @@ describe('SDK circuit selection', () => {
       const profile = vector.profile as BfvProfile
       for (const configuration of vector.configurations) {
         const committee = COMMITTEES[configuration.committee as keyof typeof COMMITTEES].committeeSize
-        if (profile === 'sync-insecure-64') {
+        if (profile === 'sync-insecure-64' || profile === 'sync-x3-secure-8192') {
           expect(() => bfvConfigForRequest(profile, committee)).toThrow('disabled')
         } else {
           const selected = bfvConfigForRequest(profile, committee)
@@ -97,9 +97,16 @@ describe('SDK circuit selection', () => {
     readContract.mockClear()
     simulateContract.mockClear()
     writeContract.mockClear()
-    const disabled = { ...request, profile: 'sync-insecure-64' as const, committeeSize: CommitteeSize.Minimum }
-    await expect(client.getE3Quote(disabled)).rejects.toThrow('disabled')
-    await expect(client.requestE3(disabled)).rejects.toThrow('disabled')
+    for (const [profile, committeeSize] of [
+      ['sync-insecure-64', CommitteeSize.Minimum],
+      ['sync-x3-secure-8192', CommitteeSize.Minimum],
+      ['sync-x3-secure-8192', CommitteeSize.Micro],
+      ['sync-x3-secure-8192', CommitteeSize.Small],
+    ] as const) {
+      const disabled = { ...request, profile, committeeSize }
+      await expect(client.getE3Quote(disabled)).rejects.toThrow('disabled')
+      await expect(client.requestE3(disabled)).rejects.toThrow('disabled')
+    }
     expect(readContract).not.toHaveBeenCalled()
     expect(simulateContract).not.toHaveBeenCalled()
     expect(writeContract).not.toHaveBeenCalled()

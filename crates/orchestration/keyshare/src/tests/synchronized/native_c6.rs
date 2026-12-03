@@ -138,13 +138,92 @@ async fn synchronized_worker_rejects_other_context_and_retains_native_share_on_l
 }
 
 #[actix::test]
+async fn x3_reopens_the_designated_owners_native_share_after_local_artifact_failure() -> Result<()>
+{
+    let _exclusive = super::super::recovery::DISK_RECOVERY.lock().await;
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let setup = Setup::with_ciphers_at(
+        vec![cipher; 3],
+        Address::repeat_byte(0x11),
+        BfvProfile::SyncDecX3Secure8192,
+    )
+    .await?;
+    let inputs = inputs(&setup)?;
+    let (saved, sk) = local_setup(&setup, 2)?;
+    let ct = &inputs.ciphertext[0];
+    let dir = tempfile::tempdir()?;
+    let disk = dir.path().join("owner-2");
+    let (bus, _) = test_bus();
+    let mut previous = None;
+    for pass in 0..2 {
+        let data = DataStore::from_sled_store(&SledStore::new(&bus, &disk)?);
+        let store = store(&setup, &data, &inputs, &saved)?;
+        let worker = unavailable(dir.path());
+        if pass == 0 {
+            store.reserve().await?;
+        }
+        assert!(worker
+            .run_definition(&store, &inputs.keys, &inputs.alternate, &sk)
+            .await
+            .is_err());
+        let error = worker
+            .run_definition(&store, &inputs.keys, ct, &sk)
+            .await
+            .err()
+            .context("missing x3 artifacts accepted")?;
+        assert!(
+            matches!(
+                error.downcast_ref::<e3_zk_prover::ZkError>(),
+                Some(e3_zk_prover::ZkError::CircuitNotFound(_))
+            ),
+            "{error:#}"
+        );
+        let ContributionProgress::Generated { share, noise } = store.resume().await? else {
+            anyhow::bail!("missing designated owner's native share");
+        };
+        let contribution = (share, noise.coefficients()?);
+        if let Some(first) = previous.as_ref() {
+            assert!(
+                first == &contribution,
+                "reopen changed the share or the saved noise"
+            );
+        }
+        previous = Some(contribution);
+        drop(store);
+        data.shutdown().await?;
+        drop(data);
+        SledDb::close_all_connections();
+    }
+    Ok(())
+}
+
+#[actix::test]
 #[ignore = "requires pinned nargo and E3_CUSTOM_BB; proves both worker C6s and decrypts with the retained shares"]
 async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
+    real_c6_and_signed_reuse(PROFILE, fhe::trbfv::SynchronizedPrf::Legacy).await
+}
+
+#[actix::test]
+#[ignore = "requires pinned nargo and bb; proves reopened shares under the exact secure x3 Minimum request ID"]
+async fn secure_x3_request_worker_real_c6_and_signed_reuse() -> Result<()> {
+    real_c6_and_signed_reuse(
+        BfvProfile::SyncDecX3Secure8192,
+        fhe::trbfv::SynchronizedPrf::CommitmentX3,
+    )
+    .await
+}
+
+async fn real_c6_and_signed_reuse(
+    profile: BfvProfile,
+    prf: fhe::trbfv::SynchronizedPrf,
+) -> Result<()> {
     use fhe::trbfv::{DecryptionShare, SynchronizedDecryptor};
     use fhe_traits::FheDecoder;
     let _exclusive = super::super::recovery::DISK_RECOVERY.lock().await;
-    let (dir, prover) = real_prover(PROFILE, &[CircuitName::ThresholdShareDecryption])?;
-    let setup = Setup::new().await?;
+    let (dir, prover) = real_prover(profile, &[CircuitName::ThresholdShareDecryption])?;
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let setup =
+        Setup::with_ciphers_at(vec![cipher; 3], Address::repeat_byte(0x11), profile).await?;
     let inputs = inputs(&setup)?;
     let ct_bytes = &inputs.ciphertext[0];
     let params = &setup.config.threshold;
@@ -183,7 +262,7 @@ async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
             let pin = prover
                 .circuits_dir(
                     e3_zk_config::CircuitVariant::Recursive,
-                    &PROFILE.artifacts_dir_for_committee(COMMITTEE)?,
+                    &profile.artifacts_dir_for_committee(COMMITTEE)?,
                 )
                 .join(role.dir_path())
                 .join(format!("{}.vk_hash", role.as_str()));
@@ -223,7 +302,7 @@ async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
             .keys
             .synchronized_decryption_definition(
                 &saved.selected().e3_id,
-                PROFILE,
+                profile,
                 &inputs.ciphertext,
             )?
             .unwrap();
@@ -239,11 +318,12 @@ async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
                 )
             )?)
         );
-        parts.push(DecryptionShare::from_parts(
+        parts.push(DecryptionShare::from_parts_with_prf(
             poly,
             owner + 1,
             vec![1, 3],
             &ct,
+            prf,
         )?);
 
         if owner == 0 {
@@ -272,7 +352,7 @@ async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
         let bytecode = prover
             .circuits_dir(
                 e3_zk_config::CircuitVariant::Recursive,
-                &PROFILE.artifacts_dir_for_committee(COMMITTEE)?,
+                &profile.artifacts_dir_for_committee(COMMITTEE)?,
             )
             .join(circuit.dir_path())
             .join(format!("{}.json", circuit.as_str()));
@@ -302,8 +382,9 @@ async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
         drop(data);
         SledDb::close_all_connections();
     }
-    let plaintext =
-        SynchronizedDecryptor::new(3, 1, params.clone())?.decrypt_from_shares(&parts, &ct)?;
+    let plaintext = SynchronizedDecryptor::new(3, 1, params.clone())?
+        .with_prf(prf)
+        .decrypt_from_shares(&parts, &ct)?;
     let decoded = Vec::<u64>::try_decode(&plaintext, Encoding::poly())?;
     assert_eq!(decoded[0], 1);
     assert!(decoded[1..].iter().all(|&x| x == 0));
