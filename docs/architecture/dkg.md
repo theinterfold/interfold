@@ -216,8 +216,11 @@ expulsion retirement remains an activation prerequisite.
 Secure Minimum also has an unresolved stall **before** key publication. In
 [staging request `…6244`](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7318686595),
 H was `{1,2}`. Neither the active aggregator (party 0, outside H) nor the standby (party 1, in H)
-published the key. The missing input or transition has not been identified. Resolve this case under
-#2461 before activation; successful decryption takeover after key publication does not cover it.
+published the key. The missing input or transition has not been identified. Before activation,
+[#2588](https://github.com/theinterfold/interfold/issues/2588) requires evidence of key publication
+with the active outside H, including takeover before publication. The
+[passing Minimum run](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7344723952)
+used H = `{0,1}`.
 
 Retryable setup storage failures retain the candidate. Retries wait for current-boot effects and
 back off from one to thirty seconds plus jitter, with one journal error per failure episode. Invalid
@@ -418,8 +421,11 @@ confirmed batch. Each exclusive setup store reopens without another worker resul
 decryption rehearsal uses only `[0,2]`. Both
 [Minimum profiles](../../circuits/qualification/minimum-coexistence.md) exercised their
 request-bound registry route. Finalized selection and the lifecycle controller remain test
-harnesses; protocol-owner review is open under
-[#2461](https://github.com/theinterfold/interfold/issues/2461).
+harnesses. The
+[Minimum closeout](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7345841140)
+records maintainer supervision of the late-setup review;
+[#2588](https://github.com/theinterfold/interfold/issues/2588) requires its sign-off before
+activation.
 
 The complementary
 [replay fixture](../../crates/orchestration/keyshare/src/tests/synchronized/recovery/replay.rs)
