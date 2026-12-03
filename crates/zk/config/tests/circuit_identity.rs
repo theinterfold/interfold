@@ -45,6 +45,26 @@ fn admitted_secure_minimum_binds_its_setup_and_decryption_definitions() {
 }
 
 #[test]
+fn small_c3_groups_cannot_be_serialized_or_accepted_as_peer_proof_roles() {
+    use e3_committee::CiphernodesCommitteeSize::{Micro, Minimum, Small};
+    use e3_zk_config::synchronized::Configs;
+    let group = CircuitName::SynchronizedC3Group;
+    assert!(bincode::serialize(&group).is_err());
+    assert!(bincode::deserialize::<CircuitName>(&(group as u32).to_le_bytes()).is_err());
+    assert!(serde_json::to_value(group).is_err());
+    assert!(serde_json::from_str::<CircuitName>("\"SynchronizedC3Group\"").is_err());
+    let profile = BfvProfile::SyncDecX3Secure8192;
+    let config = Configs::for_profile(profile, Small).unwrap();
+    assert_eq!(config.public_inputs(group), Some(55));
+    assert_eq!(config.public_outputs(group), Some(0));
+    assert!(group.source_path_for_committee(profile, Minimum).is_none());
+    assert!(group.source_path_for_committee(profile, Micro).is_none());
+    assert!(group
+        .source_path_for_committee(BfvProfile::SsSecure8192, Small)
+        .is_none());
+}
+
+#[test]
 fn baseline_enum_bytes_names_paths_and_layout_selection_are_unchanged() {
     // Frozen from the e3-events definitions at 26023af50, including the shared C4/C6 basename. The
     // chunked C4 also outputs its key tree. The four share-computation chunk circuits, then the C3

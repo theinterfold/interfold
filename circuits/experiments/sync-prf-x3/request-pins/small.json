@@ -3,5 +3,9 @@
   "c7": "0x214f700ac37cd3bab791adb92c645cc1e3f812e2175531f75bdc583711733b41",
   "committee": "small",
   "cryptoConfigId": "0xc835ca94333a5a6ccee677940e640c0ae85d4250f2849e553164ee554a4faca6",
+  "dkg": {
+    "c5": "0x278a97248a55fb9e7b79c98255c6082bb3fa989c6dad65163e20cc89f12dc230",
+    "tree": "0x02d2c52853804eba37002ca32df937e2dd9fc3539571016b9d5e4710f948fd21"
+  },
   "profile": "sync-x3-secure-8192"
 }

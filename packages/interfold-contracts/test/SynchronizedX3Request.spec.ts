@@ -30,7 +30,7 @@ function pinsFor(size: Size) {
     cryptoConfigId: string;
     c6: string;
     c7: string;
-    dkg?: { tree: string; c5: string };
+    dkg: { tree: string; c5: string };
   };
 }
 const field = (value: number) => ethers.toBeHex(value, 32);
@@ -86,8 +86,8 @@ describe("Secure x3 request definitions below admission", function () {
         honk,
         await interfold.getAddress(),
         cryptoConfigId,
-        dkg!.tree,
-        dkg!.c5,
+        dkg.tree,
+        dkg.c5,
         COMMITTEES.micro.n,
         COMMITTEES.micro.h,
       ],
@@ -132,7 +132,7 @@ describe("Secure x3 request definitions below admission", function () {
     it(`binds the ${size} wrappers to the request, its designated rows and ciphertext`, async function () {
       const { h, t, n } = COMMITTEES[size];
       const pins = pinsFor(size);
-      expect(pins.dkg !== undefined).to.equal(size !== "small");
+      expect(pins.dkg, `${size} signed-DKG pins`).to.exist;
       const other = pinsFor(size === "micro" ? "minimum" : "micro");
       const { cryptoConfigId } = profile.configurations.find(
         (entry) => entry.committee === size,
@@ -146,25 +146,18 @@ describe("Secure x3 request definitions below admission", function () {
       );
       const deployDkg = (tree: string, c5: string, parties: number) =>
         wrapper.deploy(honk, honk, cryptoConfigId, tree, c5, parties, h);
-      if (pins.dkg) {
-        const dkg = await deployDkg(pins.dkg.tree, pins.dkg.c5, n);
-        expect(await dkg.N()).to.equal(n);
-        expect(await dkg.H()).to.equal(h);
-        await expect(
-          deployDkg(other.dkg!.tree, pins.dkg.c5, n),
-        ).to.be.revertedWithCustomError(wrapper, "InvalidConfiguration");
-        await expect(
-          deployDkg(pins.dkg.tree, other.dkg!.c5, n),
-        ).to.be.revertedWithCustomError(wrapper, "InvalidConfiguration");
-        await expect(
-          deployDkg(pins.dkg.tree, pins.dkg.c5, n + 1),
-        ).to.be.revertedWithCustomError(wrapper, "InvalidConfiguration");
-      } else {
-        expect(size).to.equal("small");
-        await expect(
-          deployDkg(other.dkg!.tree, other.dkg!.c5, n),
-        ).to.be.revertedWithCustomError(wrapper, "InvalidConfiguration");
-      }
+      const dkg = await deployDkg(pins.dkg.tree, pins.dkg.c5, n);
+      expect(await dkg.N()).to.equal(n);
+      expect(await dkg.H()).to.equal(h);
+      await expect(
+        deployDkg(other.dkg.tree, pins.dkg.c5, n),
+      ).to.be.revertedWithCustomError(wrapper, "InvalidConfiguration");
+      await expect(
+        deployDkg(pins.dkg.tree, other.dkg.c5, n),
+      ).to.be.revertedWithCustomError(wrapper, "InvalidConfiguration");
+      await expect(
+        deployDkg(pins.dkg.tree, pins.dkg.c5, n + 1),
+      ).to.be.revertedWithCustomError(wrapper, "InvalidConfiguration");
 
       const ids = Array.from({ length: h }, (_, i) => n - h + i);
       const sk = ids.map((id) => field(100 + id));

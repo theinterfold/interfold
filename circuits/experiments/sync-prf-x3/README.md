@@ -28,11 +28,45 @@ target/debug/examples/micro_x3 --committee "$size" request-pins sync-x3-secure-8
 diff "circuits/experiments/sync-prf-x3/request-pins/$size.json" "$size.json"
 ```
 
-Minimum and Micro also pin the direct signed-DKG tree and C5. Small has no secure grouped dealer
-tree pin and cannot publish a key. None of the three is admitted or packaged. The sample rosters
-below are fixtures; a request derives its designated owners from its own confirmed H-roster.
-[#2597](https://github.com/theinterfold/interfold/issues/2597) tracks decryption under the same
-published key and reuse of the designated contributions across takeover and reopen.
+All three records also pin the signed-DKG tree and C5. Minimum and Micro use the direct dealer tree;
+Small pins the grouped tree verified by the signed publication below. None of the three is admitted
+or packaged. The sample rosters below are fixtures; a request derives its designated owners from its
+own confirmed H-roster. [#2597](https://github.com/theinterfold/interfold/issues/2597) tracks
+decryption under the same published key and reuse of the designated contributions across takeover
+and reopen.
+
+### Small signed-DKG publication
+
+The following checks the grouped setup off-chain. `request-dkg` compiles the ten roles for the exact
+Small request ID. The signed fixture verifies all 756 non-self C3 rows, the fourteen dealer and
+fourteen recipient joins, C5 and the publication against the generated keys. Only public proofs,
+signatures, commitments and verifier material are exported.
+
+```bash
+work="$(mktemp -d "$HOME/small-x3-dkg.XXXXXXXX")"
+export E3_CUSTOM_BB="$(command -v bb)" E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1
+export HARDWARE_CONCURRENCY=4 RAYON_NUM_THREADS=4 BB_MSM_LEGACY=1
+cargo build --locked --release -p e3-zk-benchmarks --example micro_x3
+export E3_X3_DKG_ARTIFACTS="$work/keys" E3_SYNC_CANDIDATE_DKG_EXPORT="$work/proofs"
+python3 scripts/circuits/guard-proof-rss.py target/release/examples/micro_x3 \
+  --committee small request-dkg sync-x3-secure-8192 "$E3_X3_DKG_ARTIFACTS"
+python3 scripts/circuits/guard-proof-rss.py cargo test --locked --release -p e3-trbfv \
+  --test synchronized_dkg candidate::signed_publication_candidate -- --exact --ignored --nocapture
+export E3_X3_DKG_REBUILD="$work/rebuild"
+python3 scripts/circuits/guard-proof-rss.py target/release/examples/micro_x3 \
+  --committee small request-dkg sync-x3-secure-8192 "$E3_X3_DKG_REBUILD"
+cargo test --locked -p e3-zk-prover --lib small_publication_checks_installed_group_and_c5_keys -- --ignored
+pnpm evm:build
+pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts \
+  test mocha --no-compile test/SynchronizedSmallX3Dkg.spec.ts
+```
+
+The default MSM in bb 6.0.0 hit its allocation assertion while proving secure Small C2 on macOS. The
+alternative MSM selects another implementation in the same pinned binary. The replay uses the
+independently rebuilt verifier and tree, the pinned solc 0.8.28, and the saved publication and
+fourteen consents. It checks both the generated verifier and the production wrapper with its
+compiled-in request pins. It requires no node store or live request and does not qualify decryption
+under the published key.
 
 ## Minimum leaves
 

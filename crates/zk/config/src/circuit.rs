@@ -7,6 +7,7 @@ use crate::{
     PK_BFV_OUTPUTS, PK_GENERATION_OUTPUTS, SHARE_ENCRYPTION_INPUTS, SHARE_ENCRYPTION_OUTPUTS,
     THRESHOLD_SHARE_DECRYPTION_INPUTS, THRESHOLD_SHARE_DECRYPTION_OUTPUTS,
 };
+use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::{BfvDecryptionProtocol, BfvPreset, BfvProfile};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -137,6 +138,9 @@ pub enum CircuitName {
     DkgShareDecryptionLimb1,
     /// Chunked C4: CRT limb 2.
     DkgShareDecryptionLimb2,
+    /// Dealer-local proof of consecutive non-self C3 rows; never a signed or stored proof role.
+    #[serde(skip)]
+    SynchronizedC3Group,
 }
 
 impl CircuitName {
@@ -175,11 +179,24 @@ impl CircuitName {
             .chain(Self::SYNCHRONIZED_DECRYPTION)
     }
 
-    /// Target for the disabled direct Minimum proof graph (no SS fold or Chonk variants).
+    pub fn synchronized_dkg(committee: CiphernodesCommitteeSize) -> Vec<Self> {
+        let mut roles = Self::SYNCHRONIZED_DKG.to_vec();
+        if committee == CiphernodesCommitteeSize::Small {
+            roles.insert(
+                Self::SYNCHRONIZED_DKG_LEAVES.len(),
+                Self::SynchronizedC3Group,
+            );
+        }
+        roles
+    }
+
+    /// Synchronized proof targets are independent of SS folding and Chonk variants.
     pub fn synchronized_variant(self) -> Option<CircuitVariant> {
         match self {
             Self::DkgAggregator | Self::DecryptionAggregator => Some(CircuitVariant::Evm),
-            Self::NodeFold | Self::NodesFold | Self::PkAggregation => Some(CircuitVariant::Default),
+            Self::NodeFold | Self::NodesFold | Self::PkAggregation | Self::SynchronizedC3Group => {
+                Some(CircuitVariant::Default)
+            }
             role if Self::synchronized_definitions().any(|r| r == role) => {
                 Some(CircuitVariant::Recursive)
             }
@@ -189,6 +206,7 @@ impl CircuitName {
 
     pub fn source_path(&self, profile: BfvProfile) -> Option<String> {
         match profile.protocol() {
+            _ if *self == Self::SynchronizedC3Group => None,
             BfvDecryptionProtocol::SecretShared => Some(self.dir_path()),
             BfvDecryptionProtocol::Synchronized
                 if Self::synchronized_definitions().any(|c| c == *self) =>
@@ -206,6 +224,21 @@ impl CircuitName {
             }
             BfvDecryptionProtocol::Synchronized => None,
         }
+    }
+
+    /// The grouped Small dealer verifies recursive C3 groups instead of individual C3 proofs.
+    pub fn source_path_for_committee(
+        &self,
+        profile: BfvProfile,
+        committee: CiphernodesCommitteeSize,
+    ) -> Option<String> {
+        if profile.protocol() == BfvDecryptionProtocol::Synchronized
+            && committee == CiphernodesCommitteeSize::Small
+            && matches!(self, Self::SynchronizedC3Group | Self::NodeFold)
+        {
+            return Some(format!("synchronized/small/{}", self.dir_path()));
+        }
+        self.source_path(profile)
     }
 
     pub fn output_layout_for_profile(&self, profile: BfvProfile) -> Option<CircuitOutputLayout> {
@@ -297,6 +330,7 @@ impl CircuitName {
             CircuitName::DkgShareDecryptionLimb0 => "share_decryption_limb_0",
             CircuitName::DkgShareDecryptionLimb1 => "share_decryption_limb_1",
             CircuitName::DkgShareDecryptionLimb2 => "share_decryption_limb_2",
+            CircuitName::SynchronizedC3Group => "c3_group",
         }
     }
 
@@ -327,6 +361,7 @@ impl CircuitName {
             | CircuitName::C6ChonkTailKernel
             | CircuitName::C6ChonkHidingKernel => "chonk",
             CircuitName::C3Fold
+            | CircuitName::SynchronizedC3Group
             | CircuitName::C3FoldKernel
             | CircuitName::C6Fold
             | CircuitName::C6FoldKernel
@@ -374,7 +409,8 @@ impl CircuitName {
                 fields: SHARE_ENCRYPTION_OUTPUTS,
             },
             CircuitName::DecryptedSharesAggregation => CircuitOutputLayout::None,
-            CircuitName::C3Fold
+            CircuitName::SynchronizedC3Group
+            | CircuitName::C3Fold
             | CircuitName::C3FoldKernel
             | CircuitName::C6Fold
             | CircuitName::C6FoldKernel
