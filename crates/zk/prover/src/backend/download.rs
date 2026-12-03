@@ -6,11 +6,11 @@
 
 use crate::config::{verify_checksum, BbTarget, ChecksumManifest, CircuitInfo, VersionInfo};
 use crate::error::ZkError;
-use e3_zk_config::synchronized::verifier::secure_minimum_checksums;
+use e3_zk_config::synchronized::verifier::synchronized_artifact_checksums;
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use indicatif::{ProgressBar, ProgressStyle};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 use tar::Archive;
@@ -63,8 +63,11 @@ fn archive_configurations(digest: &str) -> Vec<(&'static str, &'static str)> {
 }
 
 fn valid_configurations(configurations: &[(&str, &str)]) -> bool {
-    let supported = supported_configurations();
-    !configurations.is_empty() && configurations.iter().all(|pair| supported.contains(pair))
+    let release = supported_configurations();
+    !configurations.is_empty()
+        && configurations.iter().all(|pair| {
+            release.contains(pair) || synchronized_artifact_checksums().contains_key(pair)
+        })
 }
 
 /// Collect candidate on-disk paths for a manifest entry (legacy flat + per-committee layouts).
@@ -79,7 +82,7 @@ fn circuit_manifest_candidates(circuits_dir: &Path, rel_path: &str) -> Vec<PathB
     let Some(next) = parts.next() else {
         return candidates;
     };
-    if preset == SYNC_MINIMUM.0
+    if preset.starts_with("sync-")
         || COMMITTEE_SUBDIRS.contains(&next)
         || !CIRCUIT_VARIANT_DIRS.contains(&next)
     {
@@ -143,9 +146,13 @@ fn is_plain_relative_path(path: &str) -> bool {
 
 /// Look up each compiled-in pin by its canonical path, independent of how the filesystem compares
 /// names. Installation has hashed the file at `record.file`; readiness uses that recorded digest.
-fn missing_secure_minimum_pin(inventory: &HashMap<String, CircuitInfo>) -> Option<String> {
-    secure_minimum_checksums().iter().find_map(|(file, pin)| {
-        let path = format!("{}/{}/{file}", SYNC_MINIMUM.0, SYNC_MINIMUM.1);
+fn missing_synchronized_pin(
+    (preset, committee): (&str, &str),
+    pins: &BTreeMap<String, String>,
+    inventory: &HashMap<String, CircuitInfo>,
+) -> Option<String> {
+    pins.iter().find_map(|(file, pin)| {
+        let path = format!("{preset}/{committee}/{file}");
         let pinned = inventory
             .get(&path)
             .is_some_and(|record| record.file == path && &record.checksum == pin);
@@ -155,26 +162,36 @@ fn missing_secure_minimum_pin(inventory: &HashMap<String, CircuitInfo>) -> Optio
 
 /// Check required pairs and any extra supported pair on disk. Both callers have checked the
 /// presence of *every* file recorded in `inventory`, including files from legacy SS layouts.
-fn missing_required_artifact(
+fn check_required_artifacts(
     circuits_dir: &Path,
     required: &[(&str, &str)],
     inventory: &HashMap<String, CircuitInfo>,
-) -> Option<String> {
+) -> Result<(), ZkError> {
     let artifacts: Vec<&str> = serde_json::from_str(REQUIRED_ARTIFACTS)
         .expect("invalid required circuit artifact inventory");
-    let sync = circuits_dir.join(SYNC_MINIMUM.0).join(SYNC_MINIMUM.1);
-    if required.contains(&SYNC_MINIMUM) || sync.is_dir() {
-        if let Some(missing) = missing_secure_minimum_pin(inventory) {
-            return Some(missing);
+    for (&pair, pins) in synchronized_artifact_checksums() {
+        let (preset, committee) = pair;
+        if !required.contains(&pair) {
+            if !circuits_dir.join(preset).join(committee).is_dir() {
+                continue;
+            }
+            if pair != SYNC_MINIMUM {
+                return Err(ZkError::InvalidInput(format!(
+                    "local synchronized candidate was not selected: {preset}/{committee}"
+                )));
+            }
+        }
+        if let Some(missing) = missing_synchronized_pin(pair, pins, inventory) {
+            return Err(ZkError::CircuitNotFound(missing));
         }
     }
     let mut configurations: HashSet<PathBuf> = required
         .iter()
-        .filter(|pair| **pair != SYNC_MINIMUM)
+        .filter(|(preset, _)| !preset.starts_with("sync-"))
         .map(|(preset, committee)| circuits_dir.join(preset).join(committee))
         .collect();
     for (preset, committee) in supported_configurations() {
-        if preset == SYNC_MINIMUM.0 {
+        if preset.starts_with("sync-") {
             continue;
         }
         let preset_dir = circuits_dir.join(preset);
@@ -189,7 +206,7 @@ fn missing_required_artifact(
             configurations.insert(preset_dir);
         }
     }
-    configurations.iter().find_map(|configuration| {
+    let missing = configurations.iter().find_map(|configuration| {
         artifacts.iter().find_map(|artifact| {
             let path = configuration.join(artifact);
             (!path.is_file()).then(|| {
@@ -199,7 +216,11 @@ fn missing_required_artifact(
                     .to_string()
             })
         })
-    })
+    });
+    match missing {
+        Some(path) => Err(ZkError::CircuitNotFound(path)),
+        None => Ok(()),
+    }
 }
 
 impl ZkBackend {
@@ -246,13 +267,13 @@ impl ZkBackend {
             }
             pairs
         };
-        match missing_required_artifact(&self.circuits_dir, &required, &version_info.circuits) {
-            Some(artifact) => {
-                warn!(%artifact, "installed circuits lack a required artifact");
-                false
-            }
-            None => true,
+        if let Err(error) =
+            check_required_artifacts(&self.circuits_dir, &required, &version_info.circuits)
+        {
+            warn!(%error, "installed circuit inventory is not ready");
+            return false;
         }
+        true
     }
 
     /// Resolve a `checksums.json` entry to an on-disk path (legacy flat or per-committee layout).
@@ -363,6 +384,12 @@ impl ZkBackend {
         &self,
         configurations: &[(&str, &str)],
     ) -> Result<(), ZkError> {
+        let release = supported_configurations();
+        if configurations.is_empty() || configurations.iter().any(|pair| !release.contains(pair)) {
+            return Err(ZkError::InvalidInput(
+                "downloads require a release circuit configuration".into(),
+            ));
+        }
         let version = &self.config.required_circuits_version;
         let archive_name = format!("circuits-{version}.tar.gz");
         let expected_checksum = self
@@ -703,6 +730,36 @@ fn copy_circuits_dir(source: &Path, target: &Path) -> Result<(), ZkError> {
     Ok(())
 }
 
+/// Only the release pair can accompany an unrelated selection. Local qualification pairs
+/// require an explicit selection and are pinned to public graphs from the same configuration.
+fn synchronized_file_pin<'a>(
+    path: &'a str,
+    selected: &[(&str, &str)],
+) -> Result<Option<&'a str>, ZkError> {
+    let mut parts = path.splitn(3, '/');
+    let preset = parts.next().unwrap_or_default();
+    if !preset
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case("sync-"))
+    {
+        return Ok(None);
+    }
+    let pair = (preset, parts.next().unwrap_or_default());
+    let file = parts.next().unwrap_or_default();
+    let pins = synchronized_artifact_checksums()
+        .get(&pair)
+        .filter(|_| pair == SYNC_MINIMUM || selected.contains(&pair))
+        .ok_or_else(|| {
+            ZkError::InvalidInput(format!("unsupported synchronized configuration: {path}"))
+        })?;
+    if pair == SYNC_MINIMUM && file == ".build-stamp.json" {
+        return Ok(None);
+    }
+    pins.get(file)
+        .map(|pin| Some(pin.as_str()))
+        .ok_or_else(|| ZkError::InvalidInput(format!("unexpected synchronized artifact: {path}")))
+}
+
 async fn verify_circuits_dir(
     circuits_dir: &Path,
     required_configurations: &[(&str, &str)],
@@ -730,29 +787,18 @@ async fn verify_circuits_dir(
 
     let mut circuit_infos = HashMap::new();
     let mut verified_paths = HashSet::new();
-    let sync_prefix = format!("{}/{}/", SYNC_MINIMUM.0, SYNC_MINIMUM.1);
 
     for (rel_path, expected_hash) in &manifest.files {
         if !is_plain_relative_path(rel_path) {
             return Err(invalid_circuit_archive_path(Path::new(rel_path)));
         }
-        if rel_path.starts_with("sync-") {
-            let file = rel_path.strip_prefix(&sync_prefix).ok_or_else(|| {
-                ZkError::InvalidInput(format!(
-                    "unsupported synchronized configuration: {rel_path}"
-                ))
-            })?;
-            if file != ".build-stamp.json" {
-                let pinned = secure_minimum_checksums().get(file).ok_or_else(|| {
-                    ZkError::InvalidInput(format!("unexpected synchronized artifact: {rel_path}"))
-                })?;
-                if pinned != expected_hash {
-                    return Err(ZkError::ChecksumMismatch {
-                        file: rel_path.clone(),
-                        expected: pinned.clone(),
-                        actual: expected_hash.clone(),
-                    });
-                }
+        if let Some(pinned) = synchronized_file_pin(rel_path, required_configurations)? {
+            if pinned != expected_hash {
+                return Err(ZkError::ChecksumMismatch {
+                    file: rel_path.clone(),
+                    expected: pinned.to_owned(),
+                    actual: expected_hash.clone(),
+                });
             }
         }
         let path = locate_manifest_artifact(circuits_dir, rel_path, expected_hash).await?;
@@ -772,11 +818,7 @@ async fn verify_circuits_dir(
         );
     }
 
-    if let Some(missing) =
-        missing_required_artifact(circuits_dir, required_configurations, &circuit_infos)
-    {
-        return Err(ZkError::CircuitNotFound(missing));
-    }
+    check_required_artifacts(circuits_dir, required_configurations, &circuit_infos)?;
 
     for entry in WalkDir::new(circuits_dir) {
         let entry = entry.map_err(|error| ZkError::IoError(error.into()))?;
@@ -784,12 +826,17 @@ async fn verify_circuits_dir(
             continue;
         }
         let rel_path = entry.path().strip_prefix(circuits_dir).unwrap();
-        // Build stamps and root manifests are metadata, not prover artifacts.
+        // A release stamp may be unlisted; qualification graphs do not have a release stamp.
+        if entry.file_name() == ".build-stamp.json" {
+            if let Some(path) = rel_path.to_str() {
+                synchronized_file_pin(path, required_configurations)?;
+            }
+            continue;
+        }
         if matches!(
             rel_path.to_str(),
             Some("checksums.json" | "SHA256SUMS" | "SOURCE_HASH")
-        ) || entry.file_name() == ".build-stamp.json"
-        {
+        ) {
             continue;
         }
         if !verified_paths.contains(entry.path()) {
@@ -944,9 +991,49 @@ pub(super) mod tests {
         archive_configurations(SS_ONLY_ARCHIVES[2])
     }
 
+    #[tokio::test]
+    async fn local_candidate_rejects_incomplete_unselected_and_wrong_profile_artifacts() {
+        let temp = TempDir::new().unwrap();
+        let path = "sync-secure-8192/micro/manifest.json";
+        let selected = [("sync-secure-8192", "micro")];
+        let write_manifest = |contents: &[u8]| {
+            write_file(temp.path(), path, contents);
+            let manifest = ChecksumManifest {
+                algorithm: "sha256".into(),
+                generated: "test".into(),
+                files: HashMap::from([(path.into(), sha256_hex(contents))]),
+            };
+            write_file(
+                temp.path(),
+                "checksums.json",
+                &serde_json::to_vec(&manifest).unwrap(),
+            );
+        };
+        write_manifest(include_bytes!(
+            "../../../../../circuits/qualification/sync-secure-8192/micro/manifest.json"
+        ));
+        let incomplete = verify_circuits_dir(temp.path(), &selected).await;
+        assert!(
+            matches!(&incomplete, Err(ZkError::CircuitNotFound(missing)) if
+            missing.starts_with("sync-secure-8192/micro/") && !temp.path().join(missing).exists()),
+            "{incomplete:?}"
+        );
+        let unselected = verify_circuits_dir(temp.path(), &[("secure-8192", "micro")]).await;
+        assert!(matches!(unselected, Err(ZkError::InvalidInput(_))));
+
+        write_manifest(include_bytes!(
+            "../../../../../circuits/qualification/sync-insecure-64/micro/manifest.json"
+        ));
+        let other_profile = verify_circuits_dir(temp.path(), &selected).await;
+        assert!(
+            matches!(other_profile, Err(ZkError::ChecksumMismatch { file, .. }) if file == path)
+        );
+    }
+
     #[test]
     fn secure_minimum_inventory_binds_each_canonical_file_and_digest() {
-        let mut inventory: HashMap<_, _> = secure_minimum_checksums()
+        let pins = &synchronized_artifact_checksums()[&SYNC_MINIMUM];
+        let mut inventory: HashMap<_, _> = pins
             .iter()
             .map(|(name, pin)| {
                 let file = format!("sync-secure-8192/minimum/{name}");
@@ -957,20 +1044,23 @@ pub(super) mod tests {
                 (file, record)
             })
             .collect();
-        assert_eq!(missing_secure_minimum_pin(&inventory), None);
+        assert_eq!(
+            missing_synchronized_pin(SYNC_MINIMUM, pins, &inventory),
+            None
+        );
 
         let path = "sync-secure-8192/minimum/manifest.json";
         let mut record = inventory.remove(path).unwrap();
         inventory.insert("manifest.json".into(), record.clone());
         assert_eq!(
-            missing_secure_minimum_pin(&inventory).as_deref(),
+            missing_synchronized_pin(SYNC_MINIMUM, pins, &inventory).as_deref(),
             Some(path)
         );
 
         record.file = "manifest.json".into();
         inventory.insert(path.into(), record.clone());
         assert_eq!(
-            missing_secure_minimum_pin(&inventory).as_deref(),
+            missing_synchronized_pin(SYNC_MINIMUM, pins, &inventory).as_deref(),
             Some(path)
         );
 
@@ -978,7 +1068,7 @@ pub(super) mod tests {
         record.checksum = sha256_hex(b"previous release");
         inventory.insert(path.into(), record);
         assert_eq!(
-            missing_secure_minimum_pin(&inventory).as_deref(),
+            missing_synchronized_pin(SYNC_MINIMUM, pins, &inventory).as_deref(),
             Some(path)
         );
     }

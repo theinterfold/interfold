@@ -99,8 +99,10 @@ original qualification records. It writes a separate source-bound build stamp. P
 cannot retain a complete-pair stamp. Insecure Minimum remains outside release policy. The recipient
 setup verifier derives its full descendant pin from the selected local keys.
 
-Micro and Small have candidate definitions for both synchronized profiles. Their definition IDs are
-available to the isolated builder; the request lookup and installer still reject those pairs. The
+Micro and Small have candidate definitions for both synchronized profiles. A local archive can
+install either Micro profile or rehearsal Small when selected explicitly with
+`--circuits-configuration`. The installer checks both graphs against the compiled-in records;
+secure Small has no such pair of records. Request lookup still rejects all four pairs. The
 [source-built graph](../../crates/zk/benchmarks/README.md#first-decryption-proof-for-a-new-committee)
 uses the chosen committee for the leaves and the shared outers, independently of the active
 checkout.

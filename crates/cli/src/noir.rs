@@ -26,7 +26,8 @@ pub enum NoirCommands {
         circuits_archive: Option<PathBuf>,
 
         /// Require a preset/committee pair from the local archive. Repeat to select more pairs.
-        /// Without this option, require the full supported matrix.
+        /// Local proof candidates must be selected explicitly. Without this option, use the
+        /// release matrix for the archive digest.
         #[arg(long, value_name = "PRESET/COMMITTEE", requires = "circuits_archive")]
         circuits_configuration: Vec<String>,
 

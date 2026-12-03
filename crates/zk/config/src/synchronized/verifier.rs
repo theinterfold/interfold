@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! Independent child-key pins and the exact artifacts of the installable Minimum graph.
+//! Independent child-key pins and artifact inventories from recorded synchronized proof graphs.
 use crate::{field::get_zkp_modulus, CircuitName, CircuitVariant, ConfigError};
 use alloy_primitives::B256;
 use e3_committee::CiphernodesCommitteeSize;
@@ -29,11 +29,18 @@ pub const SECURE_MINIMUM_MANIFESTS: [(&str, &str); 2] = [
     ("manifest.json", SECURE),
 ];
 
-/// Expected SHA-256 for each file relative to `sync-secure-8192/minimum`. Paths and digests
-/// come from the compiled-in records, never from the archive being checked.
-pub fn secure_minimum_checksums() -> &'static BTreeMap<String, String> {
+type FilesByPair = BTreeMap<(&'static str, &'static str), BTreeMap<String, String>>;
+
+/// File pins relative to each pair with both recorded graphs. This does not select release or
+/// request policy. Neither the file names nor their expected hashes come from the installed archive.
+pub fn synchronized_artifact_checksums() -> &'static FilesByPair {
     #[derive(Deserialize)]
-    struct Graph {
+    #[serde(rename_all = "camelCase")]
+    struct Graph<'a> {
+        profile: &'a str,
+        committee: &'a str,
+        crypto_config_id: B256,
+        scope: &'a str,
         circuits: Vec<Artifact>,
     }
     #[derive(Deserialize)]
@@ -46,31 +53,63 @@ pub fn secure_minimum_checksums() -> &'static BTreeMap<String, String> {
         vk_hash: B256,
         solidity_sha256: Option<String>,
     }
-    static FILES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
-        let mut files = BTreeMap::new();
-        for (name, record) in SECURE_MINIMUM_MANIFESTS {
-            files.insert(
-                name.into(),
-                format!("{:x}", Sha256::digest(record.as_bytes())),
-            );
-            let graph: Graph =
-                serde_json::from_str(record).expect("invalid built-in Minimum graph");
-            for artifact in graph.circuits {
-                let stem = format!("{}/{}", artifact.path, artifact.role);
-                files.insert(format!("{stem}.json"), artifact.circuit_sha256);
-                files.insert(format!("{stem}.vk"), artifact.vk_sha256);
+    static FILES: LazyLock<FilesByPair> = LazyLock::new(|| {
+        let mut pairs = BTreeMap::new();
+        for (publication, decryption) in [
+            (SECURE_MINIMUM_MANIFESTS[0].1, SECURE),
+            (
+                include_str!("../../../../../circuits/qualification/sync-secure-8192/micro/dkg-publication.json"),
+                include_str!("../../../../../circuits/qualification/sync-secure-8192/micro/manifest.json"),
+            ),
+            (
+                include_str!("../../../../../circuits/qualification/sync-insecure-64/micro/dkg-publication.json"),
+                include_str!("../../../../../circuits/qualification/sync-insecure-64/micro/manifest.json"),
+            ),
+            (
+                include_str!("../../../../../circuits/qualification/sync-insecure-64/small/dkg-publication.json"),
+                include_str!("../../../../../circuits/qualification/sync-insecure-64/small/manifest.json"),
+            ),
+        ] {
+            let parse = |record: &'static str| -> Graph<'static> {
+                serde_json::from_str(record).expect("invalid built-in synchronized graph")
+            };
+            let dkg = parse(publication);
+            let dec = parse(decryption);
+            let pair = (dkg.profile, dkg.committee);
+            assert_eq!(pair, (dec.profile, dec.committee));
+            assert_eq!(dkg.crypto_config_id, dec.crypto_config_id);
+            assert_eq!((dkg.scope, dec.scope), ("dkg-publication", "decryption-only"));
+            let mut files = BTreeMap::new();
+            for (name, record, graph) in [
+                ("dkg-publication.json", publication, dkg),
+                ("manifest.json", decryption, dec),
+            ] {
                 files.insert(
-                    format!("{stem}.vk_hash"),
-                    format!("{:x}", Sha256::digest(artifact.vk_hash)),
+                    name.into(),
+                    format!("{:x}", Sha256::digest(record.as_bytes())),
                 );
-                if let Some(digest) = artifact.solidity_sha256 {
-                    files.insert(format!("{}/SynchronizedHonk.sol", artifact.path), digest);
+                for artifact in graph.circuits {
+                    let stem = format!("{}/{}", artifact.path, artifact.role);
+                    files.insert(format!("{stem}.json"), artifact.circuit_sha256);
+                    files.insert(format!("{stem}.vk"), artifact.vk_sha256);
+                    files.insert(
+                        format!("{stem}.vk_hash"),
+                        format!("{:x}", Sha256::digest(artifact.vk_hash)),
+                    );
+                    if let Some(digest) = artifact.solidity_sha256 {
+                        files.insert(format!("{}/SynchronizedHonk.sol", artifact.path), digest);
+                    }
                 }
             }
+            assert!(pairs.insert(pair, files).is_none(), "duplicate synchronized pair");
         }
-        files
+        pairs
     });
     &FILES
+}
+
+pub fn secure_minimum_checksums() -> &'static BTreeMap<String, String> {
+    &synchronized_artifact_checksums()[&("sync-secure-8192", "minimum")]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
