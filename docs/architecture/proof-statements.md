@@ -62,12 +62,12 @@ DKG `error1_variance <= 16` keeps `e0_bound = 2 * variance` (20 for both presets
 `q_i/2`; witness generation asserts this. Raising it enters a different uniform-sampler bound and
 requires reconsidering the assumption. C3 and user-data-encryption `k1` are non-centered `[0,t-1]`
 residues; Rust witnesses, Noir equations, and asymmetric quotient bounds must agree. The workspace
-pins fhe.rs **v0.6.0**, with separate native decryption paths for SS and synchronized requests. Do
-not substitute synchronized partials or local noise for the SS statement. The additive smudging
-contract is `2^(lambda+1) * degree * B_C`, with preset/committee-specific bounds generated from the
-matching Rust sampler. The preset search (`crates/bfv/params/src/search`) sizes `q` with the same
-smudging bound and, for `b == 20`, `b_chi == 1`, and tabulated `d`, a lattice-estimator 128-bit
-ceiling (`search::security`). Other inputs use the formula fallback and print a warning; see
+pins a v0.6.0-based fhe.rs revision, with separate native decryption paths for SS and synchronized
+requests. Do not substitute synchronized partials or local noise for the SS statement. The additive
+smudging contract is `2^(lambda+1) * degree * B_C`, with preset/committee-specific bounds generated
+from the matching Rust sampler. The preset search (`crates/bfv/params/src/search`) sizes `q` with
+the same smudging bound and, for `b == 20`, `b_chi == 1`, and tabulated `d`, a lattice-estimator
+128-bit ceiling (`search::security`). Other inputs use the formula fallback and print a warning; see
 [`crates/bfv/params/README.md`](../../crates/bfv/params/README.md) for the limitation;
 `search_reproduces_secure_presets` and `search_reproduces_insecure_presets` keep its moduli,
 plaintext moduli, and `ERROR1_VARIANCE` equal to the preset constants.
@@ -118,6 +118,22 @@ Synchronized ciphertexts have two components at level zero. Keys map from all 32
 modulo the BN254 scalar field. Evaluation squeezes one full field element per output coefficient,
 reduced as a canonical integer under that CRT modulus; it does not extract three residues from each
 field.
+
+The [experimental Minimum C6 leaves](../../circuits/experiments/sync-prf-x3/README.md) opt into
+[`CommitmentX3`](https://github.com/gnosisguild/fhe.rs/pull/298). `ctx-cmt` absorbs
+`[|S|, S..., 0, 2, L, N, ciphertext_commitment]` after C6 opens the commitment to both components.
+`eval-x3` squeezes `ceil(N/3)` fields per CRT limb and writes their low base-q digits in ascending
+coefficient order. A group never crosses a limb boundary. For a full group, the circuit bounds the
+three digits and the high quotient and enforces `high*q³ + r2*q² + r1*q + r0 <= p-1` before
+accepting the field equality. Each tail digit uses canonical division. Directed outputs accumulate
+before one bounded reduction per coefficient.
+
+This changes how each owner's mask is derived and changes the C6 VK. The public ABI is the same. No
+request configuration, artifact route or frozen child pin selects x3. Enabling it would require a
+separately versioned configuration and verifier route, plus review of the mapping bias across all
+outputs and queries: for a full group, `m = q³`, `r = p mod m`, and the distance from uniform is
+`r(m-r)/(p*m)` for a uniform squeezed field. Cancellation of final shares cannot establish
+individual-mask parity.
 
 Full-field quotient hints must reconstruct an integer in `[0, p-1]`, not just the same scalar-field
 value. At the maximal quotient, the remainder must also be at most `(p-1) % q`; ordinary quotient
