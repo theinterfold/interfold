@@ -1352,19 +1352,22 @@ jobs:
           E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(command -v bb) cargo test --locked -p e3-trbfv --test synchronized_dkg
           x3_native_partials_match_c6_proofs -- --exact --ignored
 
-      - name: Prove and independently replay the offline degree-64 Micro x3 graph
+      - name: Prove and independently replay the offline degree-64 Micro and Small x3 graphs
         if: matrix.leg == 'sync-dkg-proofs'
         env:
           E3_ZK_PROVER_SKIP_FIXTURE_BUILD: '1'
           E3_SYNC_CANDIDATE_PROFILE: sync-insecure-64
         run: |
-          export E3_CUSTOM_BB="$(command -v bb)" E3_MICRO_X3_EXPORT="$RUNNER_TEMP/micro-x3-64"
+          export E3_CUSTOM_BB="$(command -v bb)"
           cargo build --locked -p e3-zk-benchmarks --example micro_x3
-          for action in prove verify; do
-            target/debug/examples/micro_x3 "$action" "$E3_SYNC_CANDIDATE_PROFILE" "$E3_MICRO_X3_EXPORT"
+          for committee in micro small; do
+            export E3_SYNC_CANDIDATE_COMMITTEE="$committee" E3_X3_EXPORT="$RUNNER_TEMP/$committee-x3-64"
+            for action in prove verify; do
+              target/debug/examples/micro_x3 --committee "$committee" "$action" "$E3_SYNC_CANDIDATE_PROFILE" "$E3_X3_EXPORT"
+            done
+            pnpm exec tsx scripts/circuits/render-sync-honk.ts "$E3_X3_EXPORT"
+            pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts test mocha --no-compile test/SynchronizedMicroX3.spec.ts
           done
-          pnpm exec tsx scripts/circuits/render-sync-honk.ts "$E3_MICRO_X3_EXPORT"
-          pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts test mocha --no-compile test/SynchronizedMicroX3.spec.ts
 
       - name: Prove synchronized Minimum DKG and verify decryption against its signed publication
         if: matrix.leg == 'sync-dkg-proofs'

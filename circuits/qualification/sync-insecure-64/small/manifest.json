@@ -1,0 +1,41 @@
+{
+  "admissionEnabled": false,
+  "bb": "6.0.0",
+  "circuits": [
+    {
+      "circuitSha256": "efaa07d176fdfb4c9c7fb4603bb067091683a30e68f4982ad46d7999df9eadd7",
+      "gates": 370036,
+      "path": "recursive/threshold/share_decryption",
+      "role": "share_decryption",
+      "target": "noir-recursive",
+      "vkHash": "0x2fe459598c555979479493afa7093e61263f2945aa5f1ef2ed919c9834c26f88",
+      "vkSha256": "cc335f30127d62364dee01be00ad4d5905db7f943266ba2033bf9b55bf8b2a9f"
+    },
+    {
+      "circuitSha256": "5aee6a98c148721a4121fffe33af67d1ac9a91f0fe760a9d4fa279949304f4fc",
+      "gates": 37648,
+      "path": "recursive/threshold/decrypted_shares_aggregation",
+      "role": "decrypted_shares_aggregation",
+      "target": "noir-recursive",
+      "vkHash": "0x1bca46337efdbf8f91d746008bbea987d15c77f763f239cec57c37a9a6029583",
+      "vkSha256": "17ae0d52eaf4c7cc44c97420c7533c4b65c291d36d4adfcbf7d758b2600b64ab"
+    },
+    {
+      "circuitSha256": "c265351e8b16be394e3e43c087ffac2682e9d75ef71398fabf19695689fa800b",
+      "gates": 8377699,
+      "path": "evm/recursive_aggregation/decryption_aggregator",
+      "role": "decryption_aggregator",
+      "soliditySha256": "4f9fda69a839d4f1f191fd819ed78c4d7afe1d7d516ab65ae73ba90ec538fb93",
+      "target": "evm",
+      "vkHash": "0x2e7e437164a8a34ed2599af53f86770f2277bd681d34b8ba4007b1de16422804",
+      "vkSha256": "a1de31bef2dd9a48edb825cdeb8c22ea0760d7169af25796418e2286466912ba"
+    }
+  ],
+  "committee": "small",
+  "cryptoConfigId": "0x8d4fcea9a00719db96f590b3b3212c570ae8d7343ad7ffba92f34a69bf6a4445",
+  "formatVersion": 1,
+  "nargo": "1.0.0-rc.3",
+  "profile": "sync-insecure-64",
+  "scope": "decryption-only",
+  "sourceHash": "2d6f868b1251dba1"
+}

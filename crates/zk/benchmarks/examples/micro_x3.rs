@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! Offline Micro decryption. `verify` recompiles from source and needs only the public proof export.
+//! Offline Micro and Small decryption. `verify` recompiles from source and replays public proofs.
 use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
+use e3_committee::CiphernodesCommitteeSize;
 use e3_events::Proof;
 use e3_fhe_params::BfvProfile;
 use e3_zk_config::{
@@ -15,7 +16,7 @@ use e3_zk_config::{
 use e3_zk_prover::{
     inputs_json_to_input_map, BBPath, CompiledCircuit, WitnessGenerator, ZkBackend, ZkProver,
 };
-use e3_zk_samples::threshold::synchronized::{Sample, MICRO_OWNERS};
+use e3_zk_samples::threshold::synchronized::{candidate_roster, Sample};
 use e3_zk_witness::synchronized::{
     decryption_aggregation,
     provenance::{Child, VerificationKey},
@@ -28,8 +29,8 @@ use std::{
     time::Instant,
 };
 
-const X3: &str = "micro-x3";
-const LEGACY: &str = "micro-legacy";
+const X3: &str = "x3";
+const LEGACY: &str = "legacy";
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Action {
@@ -38,8 +39,10 @@ enum Action {
 }
 
 #[derive(Parser)]
-#[command(about = "Prove or independently replay the offline Micro x3 graph")]
+#[command(about = "Prove or independently replay an offline Micro or Small x3 graph")]
 struct Options {
+    #[arg(long, default_value = "micro")]
+    committee: CiphernodesCommitteeSize,
     #[arg(value_enum)]
     action: Action,
     profile: BfvProfile,
@@ -61,7 +64,12 @@ fn run(command: &mut Command) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-fn stage_library(root: &Path, work: &Path, namespace: &str) -> Result<PathBuf> {
+fn stage_library(
+    root: &Path,
+    work: &Path,
+    namespace: &str,
+    committee: CiphernodesCommitteeSize,
+) -> Result<PathBuf> {
     let lib = work.join(namespace);
     let mode = if namespace == X3 { "lib" } else { "legacy-lib" };
     run(Command::new("python3")
@@ -70,7 +78,7 @@ fn stage_library(root: &Path, work: &Path, namespace: &str) -> Result<PathBuf> {
         .arg(&lib))?;
     // Both profiles use the outer's degree-64 import for T and row width.
     for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
-        let config = Configs::for_micro_candidate(profile)?;
+        let config = Configs::for_offline_candidate(profile, committee)?;
         let name = config.source_path();
         fs::write(
             lib.join(Path::new(&name).strip_prefix("circuits/lib")?),
@@ -95,7 +103,6 @@ impl Circuit {
         namespace: &str,
         profile: BfvProfile,
         role: CircuitName,
-        legacy_manifest: &Value,
     ) -> Result<Self> {
         let source = root.join("circuits/bin").join(
             role.source_path(profile)
@@ -138,6 +145,22 @@ impl Circuit {
         let hash: [u8; 32] = fs::read(package.path().join("vk_hash"))?
             .try_into()
             .map_err(|_| anyhow::anyhow!("invalid VK hash length"))?;
+        eprintln!(
+            "{profile} {namespace} {role}: compiled and keyed in {:.2}s; VK 0x{}",
+            start.elapsed().as_secs_f64(),
+            hex::encode(hash)
+        );
+        Ok(Self {
+            role,
+            compiled,
+            key,
+            hash,
+        })
+    }
+
+    fn check_legacy_pin(&self, legacy_manifest: &Value, same_key: bool) -> Result<()> {
+        let role = self.role;
+        let variant = role.synchronized_variant().unwrap();
         let pin = legacy_manifest["circuits"]
             .as_array()
             .context("missing legacy manifest")?
@@ -147,29 +170,19 @@ impl Circuit {
                     && r["path"] == format!("{}/{}", variant.as_str(), role.dir_path())
             })
             .context("missing legacy role")?;
-        let hash_hex = format!("0x{}", hex::encode(hash));
+        let hash_hex = format!("0x{}", hex::encode(self.hash));
         let legacy_hash = pin["vkHash"].as_str().context("missing legacy VK hash")?;
         let legacy_digest = pin["vkSha256"]
             .as_str()
             .context("missing legacy VK checksum")?;
-        let digest = e3_zk_build::checksum(&compiled.with_extension("vk"))?;
-        let unchanged = namespace == LEGACY || role != C6;
+        let digest = e3_zk_build::checksum(&self.compiled.with_extension("vk"))?;
         ensure!(
             pin["target"] == variant.verifier_target()
-                && (hash_hex == legacy_hash) == unchanged
-                && (digest == legacy_digest) == unchanged,
-            "unexpected {namespace} {role} key relative to the legacy Micro manifest"
+                && (hash_hex == legacy_hash) == same_key
+                && (digest == legacy_digest) == same_key,
+            "unexpected {role} key relative to the legacy manifest"
         );
-        eprintln!(
-            "{namespace} {role}: compiled and keyed in {:.2}s; VK {hash_hex}",
-            start.elapsed().as_secs_f64()
-        );
-        Ok(Self {
-            role,
-            compiled,
-            key,
-            hash,
-        })
+        Ok(())
     }
 
     fn child_key(&self) -> VerificationKey<'_> {
@@ -236,9 +249,12 @@ fn main() -> Result<()> {
     let Options {
         action,
         profile,
+        committee,
         directory,
     } = Options::parse();
-    let cfg = Configs::for_micro_candidate(profile)?;
+    let cfg = Configs::for_offline_candidate(profile, committee)?;
+    let roster = candidate_roster(committee)?;
+    let owners = &roster[..=committee.values().threshold];
     if action == Action::Prove {
         fs::create_dir(&directory).context("prove requires a new public output directory")?;
     } else {
@@ -254,10 +270,19 @@ fn main() -> Result<()> {
         work.path().join("work"),
     );
     let prover = ZkProver::new(&backend);
+    // Secure Small's legacy C6 exceeds bb's 25-round shape. Its degree-64 sibling has the
+    // same public width and outer, and a real historical legacy key for a substitution control.
+    let legacy_profile = match (committee, profile) {
+        (CiphernodesCommitteeSize::Small, BfvProfile::SyncDecSecure8192) => {
+            BfvProfile::SyncDecInsecure64
+        }
+        _ => profile,
+    };
     let manifest: Value = serde_json::from_slice(&fs::read(
         root.join("circuits/qualification")
-            .join(profile.name())
-            .join("micro/manifest.json"),
+            .join(legacy_profile.name())
+            .join(committee.as_str())
+            .join("manifest.json"),
     )?)?;
     let noir = e3_zk_build::pinned_noir_version(&fs::read_to_string(
         root.join("crates/zk/prover/Cargo.toml"),
@@ -273,19 +298,26 @@ fn main() -> Result<()> {
             && manifest["formatVersion"] == 1
             && manifest["scope"] == "decryption-only"
             && manifest["admissionEnabled"] == false
-            && manifest["profile"] == profile.name()
-            && manifest["committee"] == "micro"
+            && manifest["profile"] == legacy_profile.name()
+            && manifest["committee"] == committee.as_str()
             && manifest["cryptoConfigId"]
-                == profile
-                    .definition_crypto_config_id(cfg.committee)?
+                == legacy_profile
+                    .definition_crypto_config_id(committee)?
                     .to_string(),
-        "mismatched Micro definition or toolchain"
+        "mismatched legacy comparison manifest or toolchain"
     );
-    let lib = stage_library(root, work.path(), X3)?;
-    let build = |role| Circuit::compile(root, &lib, &prover, X3, profile, role, &manifest);
-    let c6 = build(C6)?;
-    let c7 = build(C7)?;
-    let outer = build(Outer)?;
+    let x3_lib = stage_library(root, work.path(), X3, committee)?;
+    let c6 = Circuit::compile(root, &x3_lib, &prover, X3, profile, C6)?;
+    c6.check_legacy_pin(&manifest, false)?;
+    // C7 and the outer do not use the PRF. Rebuild them from the canonical library on replay.
+    let lib = match action {
+        Action::Prove => x3_lib,
+        Action::Verify => stage_library(root, work.path(), LEGACY, committee)?,
+    };
+    let c7 = Circuit::compile(root, &lib, &prover, X3, profile, C7)?;
+    c7.check_legacy_pin(&manifest, legacy_profile == profile)?;
+    let outer = Circuit::compile(root, &lib, &prover, X3, profile, Outer)?;
+    outer.check_legacy_pin(&manifest, true)?;
     let owner_path = |id| directory.join(format!("c6-owner-{id}.json"));
     let c7_path = directory.join("c7.json");
     let outer_path = directory.join("outer.json");
@@ -296,12 +328,12 @@ fn main() -> Result<()> {
             .arg(&c6.compiled))?;
         fs::write(directory.join("c6-gates.json"), gates)?;
         fs::write(directory.join("decryption_aggregator.vk"), &outer.key)?;
-        let sample = Sample::micro_x3(&cfg)?;
+        let sample = Sample::candidate_x3(&cfg)?;
         fs::write(
             directory.join("authority.json"),
             serde_json::to_vec_pretty(&sample.public_authority())?,
         )?;
-        for (slot, &owner) in MICRO_OWNERS.iter().enumerate() {
+        for (slot, &owner) in owners.iter().enumerate() {
             partials.push(c6.prove(&prover, sample.c6_inputs(&cfg, slot)?, &owner_path(owner))?);
         }
         let rows = partials
@@ -319,15 +351,15 @@ fn main() -> Result<()> {
         let root_proof = outer.prove(&prover, input, &outer_path)?;
         (aggregate, root_proof)
     } else {
-        let lib = stage_library(root, work.path(), LEGACY)?;
-        Circuit::compile(root, &lib, &prover, LEGACY, profile, C6, &manifest)?;
-        for owner in MICRO_OWNERS {
+        let legacy = Circuit::compile(root, &lib, &prover, LEGACY, legacy_profile, C6)?;
+        legacy.check_legacy_pin(&manifest, true)?;
+        for &owner in owners {
             let proof = read_proof(&prover, &owner_path(owner), C6)?;
             ensure!(
                 !prover.verify_proof(&proof, "legacy-rejection", owner.into(), LEGACY)?,
                 "legacy C6 accepted owner {owner}"
             );
-            eprintln!("owner {owner}: verified with rebuilt x3 C6; rejected by rebuilt legacy C6");
+            eprintln!("owner {owner}: verified with rebuilt x3 C6; rejected by rebuilt {legacy_profile}/{committee} legacy C6");
             partials.push(proof);
         }
         (
@@ -337,7 +369,7 @@ fn main() -> Result<()> {
     };
     let (rows, message) = PublicSignals::decode_c7(&cfg, &aggregate.public_signals)?;
     ensure!(
-        rows[0].dealers().as_deref() == Some(MICRO_OWNERS.as_slice())
+        rows[0].dealers().as_deref() == Some(roster)
             && message[0] == 37
             && message[1..].iter().all(|&x| x == 0),
         "wrong roster or plaintext"
@@ -347,7 +379,7 @@ fn main() -> Result<()> {
         .flat_map(|p| p.public_signals.iter().copied())
         .collect();
     ensure!(
-        batch.len() == MICRO_OWNERS.len() * cfg.c6_public_fields() * 32
+        batch.len() == owners.len() * cfg.c6_public_fields() * 32
             && aggregate.public_signals.starts_with(&batch),
         "C7 changed an owner row"
     );
@@ -356,6 +388,6 @@ fn main() -> Result<()> {
             == [&c6.hash[..], &c7.hash, &aggregate.public_signals].concat(),
         "outer changed child pins or C7 statement"
     );
-    println!("{profile}/micro, owners {MICRO_OWNERS:?}, C7 and EVM outer verified; plaintext 37");
+    println!("{profile}/{committee}, owners {owners:?}, C7 and EVM outer verified; plaintext 37");
     Ok(())
 }

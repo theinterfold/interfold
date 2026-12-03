@@ -48,15 +48,25 @@ impl Configs {
 
     /// For privately staged proof experiments. It never selects an installed pair.
     pub fn for_micro_candidate(profile: BfvProfile) -> Result<Self, ConfigError> {
+        Self::for_offline_candidate(profile, CiphernodesCommitteeSize::Micro)
+    }
+
+    pub fn for_offline_candidate(
+        profile: BfvProfile,
+        committee: CiphernodesCommitteeSize,
+    ) -> Result<Self, ConfigError> {
+        if !matches!(
+            committee,
+            CiphernodesCommitteeSize::Micro | CiphernodesCommitteeSize::Small
+        ) {
+            return Err(ConfigError::Other(
+                "expected a Micro or Small candidate".into(),
+            ));
+        }
         let (threshold, transport) = profile
             .build_pair()
             .map_err(|error| ConfigError::Other(error.to_string()))?;
-        Self::from_definition(
-            profile,
-            CiphernodesCommitteeSize::Micro,
-            &threshold,
-            &transport,
-        )
+        Self::from_definition(profile, committee, &threshold, &transport)
     }
 
     fn from_definition(
@@ -266,27 +276,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn micro_definition_does_not_create_a_request_or_archive_route() {
-        use CiphernodesCommitteeSize::Micro;
+    fn offline_definitions_do_not_create_request_or_archive_routes() {
+        use CiphernodesCommitteeSize::{Large, Micro, Small};
         for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
-            let cfg = Configs::for_micro_candidate(profile).unwrap();
-            assert_eq!(cfg.c6_public_fields(), 15);
-            assert_eq!(
-                cfg.public_inputs(CircuitName::DecryptionAggregator),
-                Some(127)
-            );
-            let id = profile.definition_crypto_config_id(Micro).unwrap();
-            assert!(profile.crypto_config_id(Micro).is_err());
-            assert!(BfvProfile::from_crypto_config_id(profile.param_set(), Micro, id).is_err());
-            assert!(profile.artifacts_dir_for_committee(Micro).is_err());
-            #[cfg(feature = "verifier-manifests")]
-            assert!(verifier::SynchronizedChildPins::for_profile(profile, Micro).is_err());
-            assert!(Configs::for_profile(profile, Micro).is_err());
-            assert!(profile
-                .definition_crypto_config_id(CiphernodesCommitteeSize::Small)
-                .is_err());
+            for (size, width, outer) in [(Micro, 15, 127), (Small, 24, 292)] {
+                let cfg = Configs::for_offline_candidate(profile, size).unwrap();
+                assert_eq!(cfg.c6_public_fields(), width);
+                assert_eq!(
+                    cfg.public_inputs(CircuitName::DecryptionAggregator),
+                    Some(outer)
+                );
+                let id = profile.definition_crypto_config_id(size).unwrap();
+                assert!(profile.crypto_config_id(size).is_err());
+                assert!(BfvProfile::from_crypto_config_id(profile.param_set(), size, id).is_err());
+                assert!(profile.artifacts_dir_for_committee(size).is_err());
+                #[cfg(feature = "verifier-manifests")]
+                assert!(verifier::SynchronizedChildPins::for_profile(profile, size).is_err());
+                assert!(Configs::for_profile(profile, size).is_err());
+                assert!(Configs::for_offline_candidate(BfvProfile::SsSecure8192, size).is_err());
+            }
+            assert!(profile.definition_crypto_config_id(Large).is_err());
+            assert!(Configs::for_offline_candidate(profile, Large).is_err());
         }
-        assert!(Configs::for_micro_candidate(BfvProfile::SsSecure8192).is_err());
     }
 
     #[test]
