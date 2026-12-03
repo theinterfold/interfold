@@ -307,7 +307,7 @@ test('before a deployment the panel makes a proof to download', () => {
   )
   assert.match(preview, /No identity registry on/)
   assert.match(preview, /planned settings/)
-  // The preview asks for FaceMatch as the planned verifier does.
+  // With FaceMatch in the settings, the preview asks for a face scan.
   assert.match(preview, /asks for a face scan/)
 
   const ready = renderToStaticMarkup(

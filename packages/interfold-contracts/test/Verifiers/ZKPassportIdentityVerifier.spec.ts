@@ -195,6 +195,29 @@ describe("ZKPassportIdentityVerifier", function () {
     expect(expiresAt).to.equal(BigInt(proofDate + MAX_VALIDITY));
   });
 
+  it("accepts a proof without FaceMatch when the deployment does not require it", async function () {
+    const ctx = await loadFixture(setup);
+    const args = [...ctx.verifierArgs];
+    args[6] = false;
+    const verifier = await ethers.deployContract(
+      "ZKPassportIdentityVerifier",
+      args,
+    );
+    const proofDate = await time.latest();
+    const validUntil = proofDate + 30 * DAY;
+    await proveFor(ctx, ctx.owner.address, validUntil);
+    await ctx.helper.setFaceMatchMode(FaceMatchMode.NONE);
+
+    const [identityId, expiresAt] = await verifier.verify.staticCall(
+      ctx.owner.address,
+      evidence(validUntil, proofDate),
+    );
+
+    // The same document keeps its identifier under either setting.
+    expect(identityId).to.equal(IDENTITY_ID);
+    expect(expiresAt).to.equal(BigInt(validUntil));
+  });
+
   it("rejects the same document for a second owner", async function () {
     const ctx = await loadFixture(setup);
     const proofDate = await time.latest();
