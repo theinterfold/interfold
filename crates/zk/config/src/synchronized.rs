@@ -40,13 +40,35 @@ impl Configs {
         threshold: &Arc<BfvParameters>,
         transport: &Arc<BfvParameters>,
     ) -> Result<Self, ConfigError> {
+        profile
+            .validate_committee(committee)
+            .map_err(|error| ConfigError::Other(error.to_string()))?;
+        Self::from_definition(profile, committee, threshold, transport)
+    }
+
+    /// For privately staged proof experiments. It never selects an installed pair.
+    pub fn for_micro_candidate(profile: BfvProfile) -> Result<Self, ConfigError> {
+        let (threshold, transport) = profile
+            .build_pair()
+            .map_err(|error| ConfigError::Other(error.to_string()))?;
+        Self::from_definition(
+            profile,
+            CiphernodesCommitteeSize::Micro,
+            &threshold,
+            &transport,
+        )
+    }
+
+    fn from_definition(
+        profile: BfvProfile,
+        committee: CiphernodesCommitteeSize,
+        threshold: &Arc<BfvParameters>,
+        transport: &Arc<BfvParameters>,
+    ) -> Result<Self, ConfigError> {
         let invalid = |message: &str| ConfigError::Other(message.into());
         if profile.protocol() != BfvDecryptionProtocol::Synchronized {
             return Err(invalid("synchronized DKG requires a synchronized profile"));
         }
-        profile
-            .validate_committee(committee)
-            .map_err(|error| invalid(&error.to_string()))?;
         crate::parameters::require_threshold_preset(profile.threshold_preset(), threshold)?;
         let transport_preset = crate::parameters::matching_preset(transport, ParameterType::DKG)?;
         if Some(transport_preset) != profile.dkg_preset().ok() {
@@ -68,7 +90,7 @@ impl Configs {
             ));
         }
         let id = profile
-            .crypto_config_id(committee)
+            .definition_crypto_config_id(committee)
             .map_err(|error| invalid(&error.to_string()))?;
         let profile_id = [
             u128::from_be_bytes(id.as_slice()[..16].try_into().unwrap()),
@@ -181,7 +203,7 @@ impl Configs {
             )
         } else {
             let bound = u64::try_from(bound).map_err(|_| {
-                ConfigError::Other("local noise exceeds Minimum C6 integer width".into())
+                ConfigError::Other("local noise exceeds degree-64 C6 integer width".into())
             })?;
             format!("pub global C6_NOISE_BOUND: u64 = {bound};")
         };
@@ -242,6 +264,30 @@ impl Configs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn micro_definition_does_not_create_a_request_or_archive_route() {
+        use CiphernodesCommitteeSize::Micro;
+        for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
+            let cfg = Configs::for_micro_candidate(profile).unwrap();
+            assert_eq!(cfg.c6_public_fields(), 15);
+            assert_eq!(
+                cfg.public_inputs(CircuitName::DecryptionAggregator),
+                Some(127)
+            );
+            let id = profile.definition_crypto_config_id(Micro).unwrap();
+            assert!(profile.crypto_config_id(Micro).is_err());
+            assert!(BfvProfile::from_crypto_config_id(profile.param_set(), Micro, id).is_err());
+            assert!(profile.artifacts_dir_for_committee(Micro).is_err());
+            #[cfg(feature = "verifier-manifests")]
+            assert!(verifier::SynchronizedChildPins::for_profile(profile, Micro).is_err());
+            assert!(Configs::for_profile(profile, Micro).is_err());
+            assert!(profile
+                .definition_crypto_config_id(CiphernodesCommitteeSize::Small)
+                .is_err());
+        }
+        assert!(Configs::for_micro_candidate(BfvProfile::SsSecure8192).is_err());
+    }
 
     #[test]
     fn profile_owns_the_exact_transport_and_disabled_leaf_definition() {

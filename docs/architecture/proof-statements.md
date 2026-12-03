@@ -105,7 +105,7 @@ coefficient. Their generated bound arrays then only document the honest range, a
 checks that each `BIT` covers its array. Bound-1 witnesses (C1 `sk`, C3 and user-encryption `u`) use
 `c^3 = c`.
 
-## Synchronized PRF and draft Minimum C6
+## Synchronized PRF and experimental C6
 
 The [isolated Noir gadget](../../circuits/lib/src/core/synchronized/prf.nr) consumes native
 power-basis rows. `pnpm test:sync-prf` checks individual owners' masks against the locked `fhe.rs`
@@ -119,8 +119,9 @@ modulo the BN254 scalar field. Evaluation squeezes one full field element per ou
 reduced as a canonical integer under that CRT modulus; it does not extract three residues from each
 field.
 
-The [experimental Minimum C6 leaves](../../circuits/experiments/sync-prf-x3/README.md) opt into
-[`CommitmentX3`](https://github.com/gnosisguild/fhe.rs/pull/298). `ctx-cmt` absorbs
+The
+[experimental Minimum C6 leaves and offline Micro graph](../../circuits/experiments/sync-prf-x3/README.md)
+opt into [`CommitmentX3`](https://github.com/gnosisguild/fhe.rs/pull/298). `ctx-cmt` absorbs
 `[|S|, S..., 0, 2, L, N, ciphertext_commitment]` after C6 opens the commitment to both components.
 `eval-x3` squeezes `ceil(N/3)` fields per CRT limb and writes their low base-q digits in ascending
 coefficient order. A group never crosses a limb boundary. For a full group, the circuit bounds the
@@ -142,8 +143,9 @@ retain accumulator and final-quotient bounds. Neither optimization changes the P
 
 This PRF context does not authenticate the Interfold E3 or DKG key provenance. For secure Minimum
 the request and signed registry authority bind the configuration, committee and both proof graphs.
-Native transport tests and isolated leaves cannot establish that binding or qualify repeated
-decryption.
+The Micro experiment verifies five C6 proofs, their C7 rows and the EVM-target outer against a
+locally generated key. It checks both child pins against separately built keys. This does not bind
+the graph to a signed key publication or a mined request, or qualify repeated decryption.
 
 The disabled
 [`sync-insecure-64/minimum` C6](../../circuits/bin/synchronized/threshold/share_decryption/src/main.nr)

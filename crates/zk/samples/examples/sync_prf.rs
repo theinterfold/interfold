@@ -68,6 +68,10 @@ fn main() -> Result<()> {
                 .build_arc()?,
             dimensions(Minimum),
         ),
+        "vector-insecure-micro" => (
+            BfvPreset::InsecureThreshold64.build_pair()?.0,
+            dimensions(Micro),
+        ),
         "insecure-minimum" => (
             BfvPreset::InsecureThreshold64.build_pair()?.0,
             dimensions(Minimum),
@@ -76,7 +80,7 @@ fn main() -> Result<()> {
             BfvPreset::SecureThreshold8192.build_pair()?.0,
             dimensions(Minimum),
         ),
-        "secure-micro" => (
+        "secure-micro" | "vector-secure-micro" => (
             BfvPreset::SecureThreshold8192.build_pair()?.0,
             dimensions(Micro),
         ),
@@ -148,9 +152,15 @@ fn main() -> Result<()> {
     // Vary ciphertext and keys independently; repeated-byte keys alone cannot test endian order.
     let variations = if case == "vector" { 4 } else { 1 };
     for variation in 0..variations {
-        let ids: Vec<_> = (0..=peers)
-            .map(|i| if variation == 3 { i + 1 } else { 2 * i + 1 })
-            .collect();
+        let ids: Vec<_> = if matches!(case, "vector-insecure-micro" | "vector-secure-micro") {
+            e3_zk_samples::threshold::synchronized::MICRO_OWNERS
+                .map(|owner| owner as usize + 1)
+                .to_vec()
+        } else {
+            (0..=peers)
+                .map(|i| if variation == 3 { i + 1 } else { 2 * i + 1 })
+                .collect()
+        };
         let ctx = params.context_at_level(0)?;
         let ct = Ciphertext::new(
             (0..2)
@@ -186,7 +196,7 @@ fn main() -> Result<()> {
                     }
                 } else if case == "vector" && variation < 2 {
                     seed
-                } else if case == "insecure-minimum" && b >= 8 {
+                } else if matches!(case, "insecure-minimum" | "vector-insecure-micro") && b >= 8 {
                     0 // only the insecure DKG transport is width-limited
                 } else {
                     seed.wrapping_add((b as u8).wrapping_mul(29))
