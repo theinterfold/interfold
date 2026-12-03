@@ -266,7 +266,7 @@
             "committee": "minimum",
             "cryptoConfigId": "0xe3996b372327803ad96baca6ffd6f0b506ee6015d2d7241818bfb20117cc09f7",
             "artifactsDir": "sync-secure-8192/minimum",
-            "admissionEnabled": false
+            "admissionEnabled": true
           }
         ]
       }
@@ -381,6 +381,10 @@
     [
       "secure-8192",
       "large"
+    ],
+    [
+      "sync-secure-8192",
+      "minimum"
     ]
   ]
 }

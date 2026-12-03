@@ -82,42 +82,22 @@ tree** under the old hash scheme. Another tree needs a rebuild, not a new label.
 | OpenVM application commitments and receipt identity | Guest executable, VM configuration, proving/deployed verifier boundary | Artifact SHA-256 or source reproducibility by itself.            |
 
 `required_circuits_version` equals Interfold release version without v; binary resolves GitHub tag
-`v{version}` / `circuits-{version}.tar.gz`. Release workflow rejects mismatch. All eight pairs in
-[supported-configurations](../../crates/zk/prover/supported-configurations.json) must ship:
-insecure-64 and secure-8192 × minimum/micro/small/large. That matrix is canonical for
-release/installation and must be a subset of `scripts/circuits/build-pairs.json` (tooling test).
-Both Rust and TypeScript read that build policy. Wildcards preserve its order, not a Cartesian
-product; an unsupported explicit pair fails before tools or writes.
+`v{version}` / `circuits-{version}.tar.gz`. Release workflow rejects mismatch. All nine pairs in
+[supported-configurations](../../crates/zk/prover/supported-configurations.json) must ship: the
+eight SS pairs and `sync-secure-8192/minimum`. That matrix is canonical for release/installation and
+must be a subset of `scripts/circuits/build-pairs.json` (tooling test). Both Rust and TypeScript
+read that build policy. Wildcards preserve its order, not a Cartesian product; an unsupported
+explicit pair fails before tools or writes.
 
 The builder's legacy `--preset` option now selects a protocol profile; SS retains its existing
-`insecure-64`/`secure-8192` artifact namespaces. The disabled synchronized Minimum profiles use
-separate `circuits/bin/synchronized` and `circuits/bin/synchronized_secure` sources/targets and
-generated static configuration, never SS JSON/VK fallback. Only the two parameter-independent outer
-statements share sources; their staged keys still belong to the chosen profile. The live
-build/release policy excludes both. Explicitly seeded test policies may build their DKG leaves,
-draft provenance and publication definitions, Minimum C6/C7 and the direct decryption aggregator.
-For the decryption chain select
-`--group threshold,recursive_aggregation --circuit share_decryption --circuit decrypted_shares_aggregation --circuit decryption_aggregator`
-explicitly. This partial build does not stamp a complete pair, change the active SS stamp, produce
-recursive anchors, hydrate artifacts or reuse the source cache. Partial/failed sync work invalidates
-only its own anchors/metadata. `sync-sources`/source checks include this definition without changing
-SS selectors or enabling admission.
-
-These disabled definitions introduce no durable/wire enum or deployed verifier migration. Existing
-SS artifacts retain their original provenance; added source owners intentionally change source
-hashes, not the published stamps. Sync rollout, version counters and rollback for any future
-persisted state/verifiers need separate human decisions. While admission remains disabled, removing
-these definitions requires no production replay/reset migration; retain qualification stores with
-their matching binaries.
-
-The draft recipient setup verifier derives its full descendant pin from the selected local keys; it
-does not accept a received NodeFold VK hash as that pin. This does not make a partial sync tree
-installable or release-qualified. An isolated C5/publication wrapper and contextual Solidity
-verifier now exist, with a separate unactivated
-[registry/attestation boundary](proof-statements.md#synchronized-registry-authority-unactivated). No
-release manifest, deployed synchronized route or hydration path exists; the existing eight SS pairs
-and their anchors are unchanged. Emitting a disabled profile's canonical Solidity identity is not
-artifact or request admission.
+`insecure-64`/`secure-8192` artifact namespaces. The synchronized Minimum profiles use separate
+`circuits/bin/synchronized` and `circuits/bin/synchronized_secure` sources/targets and generated
+static configuration, never SS JSON/VK fallback. Only the two parameter-independent outer statements
+share sources; their staged keys still belong to the chosen profile. A complete secure Minimum build
+checks both manifests, ACIR, each target's VK and hash, and both rendered Honk sources against the
+original qualification records. It writes a separate source-bound build stamp. Partial/failed builds
+cannot retain a complete-pair stamp. Insecure Minimum remains outside release policy. The recipient
+setup verifier derives its full descendant pin from the selected local keys.
 
 For synchronized **decryption only**, `decryption-candidate` rebuilds both ZK leaf VKs and the EVM
 outer VK in isolation. It publishes a local manifest only after the two ordered public pins match
@@ -127,15 +107,18 @@ Solidity. The role includes the circuit group: `dkg/share_decryption` is not C6.
 have no complete-pair stamp, archive hydration, active route, or SS fallback. For signed DKG,
 `dkg-candidate` independently rederives the recursive setup tree and C5 from that profile's nine DKG
 roles, verifies the exported EVM proof under the rebuilt outer key, and compares the generated
-Solidity verifier with the one used in the rehearsal. See the
+Solidity verifier with the one used in the rehearsal. The signed runner's `qualify-dkg-candidate`
+also checks the rebuilt artifacts against the committed nine-role manifest before exporting them.
+The Rust bindings generator reads that manifest to bind the setup tree and C5 to the same request
+identity as the wrapper. See the
 [qualification runner](../../scripts/circuits/qualify-sync-decryption.sh).
 
 The reserved secure profile and transport append enum variants. The layout fixtures add rows only
 for those variants: prior persisted and wire encodings remain unchanged. The indexer rejects a
 disabled profile before request delivery; no old peer is expected to decode a new-profile request or
 recover new-profile work. No `protocol_version`, `node_generation` or schema bump, deployment or
-archive replacement is part of qualification. Removing these disabled definitions requires no
-production resync. Enabling them later needs its own compatibility and rollback decision.
+archive replacement is part of the historical proof rehearsal. Deployment requires an explicit
+[compatibility and rollback decision](upgrades.md#synchronized-minimum-rollout-proposal-v1-pending-review).
 
 The keyshare [recovery qualification](../../crates/orchestration/keyshare/README.md#tests) stages
 explicit leaf/Default/EVM variants and VK hashes in private temporary directories, retaining the
@@ -166,7 +149,9 @@ access.
 
 Both download and local install require nonempty SHA-256 checksums.json, verify every entry, reject
 uncovered artifacts, and require every path in
-[required-artifacts](../../crates/zk/prover/required-artifacts.json) for required/included pairs.
+[required-artifacts](../../crates/zk/prover/required-artifacts.json) for required/included SS pairs.
+The secure pair must match both compiled-in manifests and every listed role's bytes. Published
+SS-only archives are recognized by exact archive SHA-256, independently of their version label.
 SOURCE_HASH/root manifests/stamps are metadata, not prover artifacts. Required pairs cannot be
 chosen by archive contents. Explicit nonempty subsets are available through installer APIs and
 repeated `--circuits-configuration` only with `--circuits-archive`. Local archives need the same
@@ -176,13 +161,15 @@ too. CI candidate fixtures deliberately use that flag/subsets, not production po
 or staged `circuits/bin`) in local builds and tests: it applies the same manifest and
 required-artifact rules, without a release pin.
 
-Readiness requires the default bb executable to report the required version, every recorded artifact
-file to exist, and every installed pair to hold the current required-artifacts inventory. A release
-can require new artifacts under the same circuits version; an installation that predates them needs
-circuits again and repairs to that version. A downloaded bb that cannot run on the host or reports
-another version fails setup, and therefore node startup, without being recorded. The installer
-retains each resolved artifact path in version.json, including the committee selected for a legacy
-manifest key. Readiness checks file presence, not file hashes.
+Readiness checks the required bb version, every recorded artifact path, and the current inventory of
+each required or present pair. The installer records the selected pairs and the binary's release pin
+together in `version.json`; a changed pin requires setup even under the same circuits version. An
+explicit local subset stays ready under the pin for which it was installed. Older records have no
+selection: readiness requires the current pin's release matrix (SS only for the known historical
+digests). Reinstall an intentional older subset explicitly. The installer retains each resolved
+artifact path, including the committee selected for a legacy manifest key. Readiness checks file
+presence, not file hashes. A downloaded bb that cannot run on the host or reports another version
+fails setup, and therefore node startup, without being recorded.
 
 Validate before replacement so failure preserves installed circuits/version. Install errors trigger
 best-effort rollback but remain the returned error. Log every failed rollback rename source/target;

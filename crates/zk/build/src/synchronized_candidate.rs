@@ -2,11 +2,14 @@
 
 //! Source-built synchronized Minimum candidates, never release/archive stamps.
 use crate::{artifacts, identity, run, write_json, CommitteeSelection, Operation, Request};
-use alloy_primitives::{Bytes, B256};
+use alloy_primitives::{Bytes, B256, U256};
 use anyhow::{ensure, Context, Result};
+use ark_ff::PrimeField;
+use e3_committee::CiphernodesCommitteeSize::Minimum;
+use e3_fhe_params::BfvProfile;
 use e3_zk_config::CircuitName;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{json, Value};
 use std::{collections::HashMap, fs, path::Path, process::Command};
 
 #[derive(Deserialize)]
@@ -18,10 +21,52 @@ struct Publication {
 
 type BuiltKeys = HashMap<CircuitName, (Vec<u8>, [u8; 32])>;
 
+fn recorded_dkg_manifest(profile: BfvProfile) -> Result<Value> {
+    let json = match profile {
+        BfvProfile::SyncDecInsecure64 => include_str!(
+            "../../../../circuits/qualification/sync-insecure-64/minimum/dkg-publication.json"
+        ),
+        BfvProfile::SyncDecSecure8192 => include_str!(
+            "../../../../circuits/qualification/sync-secure-8192/minimum/dkg-publication.json"
+        ),
+        _ => anyhow::bail!("no recorded Minimum DKG candidate for {profile:?}"),
+    };
+    let record: Value = serde_json::from_str(json)?;
+    ensure!(
+        record["scope"] == "dkg-publication"
+            && record["formatVersion"] == 1
+            && record["admissionEnabled"] == false
+            && record["profile"] == profile.name()
+            && record["committee"] == Minimum.as_str()
+            && record["cryptoConfigId"] == profile.crypto_config_id(Minimum)?.to_string(),
+        "wrong recorded Minimum DKG candidate for {}",
+        profile.name()
+    );
+    Ok(record)
+}
+
+pub(super) fn recorded_dkg_pins(profile: BfvProfile) -> Result<(B256, B256)> {
+    let manifest = recorded_dkg_manifest(profile)?;
+    let pin = |name: &str| -> Result<B256> {
+        let hash: B256 = manifest[name]
+            .as_str()
+            .with_context(|| format!("missing {name}"))?
+            .parse()?;
+        ensure!(
+            !hash.is_zero()
+                && U256::from_be_bytes(hash.0) < U256::from_limbs(ark_bn254::Fr::MODULUS.0),
+            "invalid {name} for {}",
+            profile.name()
+        );
+        Ok(hash)
+    };
+    Ok((pin("setupTreeHash")?, pin("c5KeyHash")?))
+}
+
 impl Operation {
     pub(super) fn candidate_roles(self) -> Option<&'static [CircuitName]> {
         match self {
-            Self::DkgCandidate => Some(&CircuitName::SYNCHRONIZED_DKG),
+            Self::DkgCandidate | Self::QualifyDkgCandidate => Some(&CircuitName::SYNCHRONIZED_DKG),
             Self::DecryptionCandidate => Some(&CircuitName::SYNCHRONIZED_DECRYPTION),
             _ => None,
         }
@@ -65,7 +110,7 @@ pub(super) fn build(root: &Path, request: &Request) -> Result<()> {
         anyhow::bail!("single committee required");
     };
     let export = fs::canonicalize(request.output.as_ref().context("missing proof directory")?)?;
-    let dkg = request.operation == Operation::DkgCandidate;
+    let dkg = request.operation != Operation::DecryptionCandidate;
     let destination = export.join(if dkg { "dkg-candidate" } else { "candidate" });
     ensure!(!destination.exists(), "candidate directory already exists");
     let evidence = tempfile::tempdir_in(&export)?;
@@ -194,8 +239,69 @@ pub(super) fn build(root: &Path, request: &Request) -> Result<()> {
         manifest["setupTreeHash"] = json!(format!("0x{}", hex::encode(&fields[..32])));
         manifest["c5KeyHash"] = json!(format!("0x{}", hex::encode(&fields[32..64])));
     }
+    if request.operation == Operation::QualifyDkgCandidate {
+        let record = root
+            .join("circuits/qualification")
+            .join(profile.name())
+            .join("minimum/dkg-publication.json");
+        let recorded = fs::read(&record).with_context(|| format!("read {}", record.display()))?;
+        check_dkg_manifest(serde_json::from_slice(&recorded)?, manifest.clone())
+            .with_context(|| format!("qualify against {}", record.display()))?;
+    }
     write_json(&tmp.path().join("manifest.json"), &manifest)?;
     fs::rename(tmp.path(), &destination)?;
     println!("Verified candidate: {}", destination.display());
     Ok(())
+}
+
+fn check_dkg_manifest(mut recorded: Value, mut rebuilt: Value) -> Result<()> {
+    // A tooling-only change also changes sourceHash. Keep both stamps in their original records.
+    for manifest in [&mut recorded, &mut rebuilt] {
+        let stamp = manifest
+            .as_object_mut()
+            .and_then(|m| m.remove("sourceHash"));
+        ensure!(
+            stamp
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+            "invalid DKG sourceHash"
+        );
+    }
+    for (key, expected) in recorded.as_object().context("invalid DKG manifest")? {
+        ensure!(
+            rebuilt.get(key) == Some(expected),
+            "rebuilt DKG candidate differs at {key}"
+        );
+    }
+    ensure!(
+        recorded == rebuilt,
+        "rebuilt DKG candidate has unrecorded fields"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qualification_preserves_source_provenance_but_rejects_artifact_drift() {
+        let recorded = recorded_dkg_manifest(BfvProfile::SyncDecSecure8192).unwrap();
+        let mut rebuilt = recorded.clone();
+        rebuilt["sourceHash"] = json!("0123456789abcdef");
+        check_dkg_manifest(recorded.clone(), rebuilt.clone()).unwrap();
+
+        let other = recorded_dkg_manifest(BfvProfile::SyncDecInsecure64).unwrap();
+        for key in ["setupTreeHash", "c5KeyHash", "circuits"] {
+            let mut changed = rebuilt.clone();
+            changed[key] = other[key].clone();
+            assert!(
+                check_dkg_manifest(recorded.clone(), changed).is_err(),
+                "{key}"
+            );
+        }
+        rebuilt["circuits"][0]["vkSha256"] = Value::Null;
+        assert!(check_dkg_manifest(recorded, rebuilt).is_err());
+    }
 }

@@ -43,8 +43,8 @@ The crate exports actor construction parameters, recovery payload/state types, a
 dealer-key collection boundary. Canonical-key types are shared from `e3-request`; a local aggregate
 intent is not permission to decrypt under an unconfirmed key.
 
-The disabled `synchronized` capability retains the node collector's locally admitted recipient
-result in an exclusive flushed setup intent before producing consent. Native PK shares come from the
+The `synchronized` capability retains the node collector's locally admitted recipient result in an
+exclusive flushed setup intent before producing consent. Native PK shares come from the
 authenticated fixed C4 batch and survive retirement of encrypted transport. Consent waits for
 current-boot effects and the shared chain-frozen domain. Only H recipients sign. If event admission
 refuses consent, retry the signed payload from the flushed intent with its original causation.
@@ -68,7 +68,7 @@ The threshold-share soft checkpoint can advance when every missing dealer lacked
 key-collection closure. Verification still needs H−1 external shares, and collection remains open
 until completion or the canonical DKG deadline.
 
-Successful randomized contributions are reused after restart. On the disabled fixed-set route, a
+Successful randomized contributions are reused after restart. On the synchronized fixed-set route, a
 designated keyshare that misses the live opening or restarts before saving its allocation cannot
 contribute from replay. Secret material is wrapped in local encrypted storage; do not treat the
 exported state types as safe plaintext diagnostics. Detailed dimensions, roster transitions, proof
@@ -84,7 +84,7 @@ acceptance.
 
 The [`synchronized` child module](src/tests/synchronized.rs) reuses the actor/recovery fixtures in
 [`tests.rs`](src/tests.rs). It exercises production generation, encrypted work plans and prover
-preparation, while runtime admission stays disabled:
+preparation independently of request admission:
 
 ```sh
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo test --locked -p e3-keyshare --lib synchronized
@@ -127,14 +127,14 @@ To select secure Minimum for the signed rehearsal and rebuild both candidate man
 It first needs a signed insecure control export. The request's selected profile follows the sealed
 inputs on reopen; the resulting public proofs can be checked without retaining private inputs.
 
-These private fixtures load checkpoints through production repositories/payloads below the disabled
+These private fixtures load checkpoints through production repositories/payloads below the
 extension-hydration and generation/calculation dispatch guards. Replay supplies empty historical
 EVM/network adapters; the DKG proof campaign drives prepared requests explicitly, and the decryption
 actors use the bounded worker and the writer effect below admission. Neither fixture establishes
 whole-node startup, admitted production publication orchestration, network delivery, process-crash
 durability or repeated-decryption assurance. The local registry campaign seeds its finalized
-committee/controller lifecycle below disabled admission; it does not test the production
-request/sortition path.
+committee/controller lifecycle below admission; it does not test the production request/sortition
+path.
 
 [`tests.rs`](src/tests.rs) exercises actor histories and restart/cutoff behavior;
 [`tests/admission.rs`](src/tests/admission.rs) covers forged dealer inputs. Collection, roster,

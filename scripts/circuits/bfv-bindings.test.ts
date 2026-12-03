@@ -184,7 +184,10 @@ test('profile metadata retains independently calculated protocol/DKG/committee-b
         ),
       )
       assert.equal(calculated, configuration.cryptoConfigId)
-      assert.equal(configuration.admissionEnabled, profile.protocol === 'secret-shared')
+      assert.equal(
+        configuration.admissionEnabled,
+        profile.protocol === 'secret-shared' || (profile.profile === 'sync-secure-8192' && committee.name === 'minimum'),
+      )
     }
   }
 })

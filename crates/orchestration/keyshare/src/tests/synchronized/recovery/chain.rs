@@ -759,10 +759,7 @@ impl Chain {
                     .is_err());
             }
         }
-        ensure!(
-            recovered_keys.decryption_domains(id).is_none()
-                && !selected.params_profile.admission_enabled()
-        );
+        ensure!(recovered_keys.decryption_domains(id).is_none());
         Box::pin(decryption::qualify(
             self,
             registry,

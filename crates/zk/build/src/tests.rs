@@ -79,9 +79,9 @@ fn source_refresh_normalizes_matrix_selections_without_touching_artifacts() {
     );
     let archived = snapshot(&root.join("dist"));
     for [preset, committee] in build_pairs(root).unwrap() {
-        let mut selection = configuration::prepare_selection(
+        let mut selection = configuration::prepare_profile(
             root,
-            super::preset(&preset).unwrap(),
+            super::profile(&preset).unwrap(),
             committee.parse().unwrap(),
             false,
         )
@@ -133,6 +133,18 @@ pub(crate) fn write(root: &Path, path: &str, bytes: impl AsRef<[u8]>) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn relative_output_is_resolved_from_the_caller_before_changing_tool_directories() {
+    let checkout = tempfile::tempdir().unwrap();
+    let mut request = request();
+    let relative = Path::new("not-yet-built").join("out");
+    request.output = Some(relative.clone());
+    assert_eq!(
+        request.absolute_output_dir(checkout.path()).unwrap(),
+        std::env::current_dir().unwrap().join(relative)
+    );
 }
 
 /// Seed the pinned-tool manifests that formatter probes read.
@@ -278,7 +290,7 @@ fn sync_request() -> Request {
 }
 
 #[test]
-fn synchronized_definition_does_not_enable_any_live_build_pair_or_admission() {
+fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     write(
@@ -303,12 +315,26 @@ fn synchronized_definition_does_not_enable_any_live_build_pair_or_admission() {
     }
     let pairs = build_pairs(&repo).unwrap();
     assert_eq!(
-        pairs.len(),
+        pairs
+            .iter()
+            .filter(
+                |pair| profile(&pair[0]).unwrap().protocol() == BfvDecryptionProtocol::SecretShared
+            )
+            .count(),
         BfvPreset::PAIR_PRESETS.len() * CiphernodesCommitteeSize::ALL.len()
     );
-    assert!(pairs
+    let sync: Vec<_> = pairs
         .iter()
-        .all(|pair| profile(&pair[0]).unwrap().protocol() == BfvDecryptionProtocol::SecretShared));
+        .filter(|pair| profile(&pair[0]).unwrap().protocol() == BfvDecryptionProtocol::Synchronized)
+        .collect();
+    assert_eq!(
+        sync,
+        [&["sync-secure-8192".to_owned(), "minimum".to_owned()]]
+    );
+    let mut secure = request();
+    secure.preset = PresetSelection::Single(BfvProfile::SyncDecSecure8192);
+    secure.validate(&repo).unwrap();
+    assert!(BfvProfile::SyncDecSecure8192.admission_enabled());
     assert!(!BfvProfile::SyncDecInsecure64.admission_enabled());
 }
 
@@ -405,6 +431,7 @@ fn synchronized_sources_and_targets_are_isolated_and_missing_descendants_never_f
     candidate.preset = PresetSelection::Single(BfvProfile::SyncDecSecure8192);
     for (op, group, count) in [
         (Operation::DkgCandidate, "dkg", 9),
+        (Operation::QualifyDkgCandidate, "dkg", 9),
         (Operation::DecryptionCandidate, "threshold", 3),
     ] {
         candidate.operation = op;
@@ -1371,6 +1398,15 @@ fn hydration_accepts_other_source_but_records_actual_artifact_identity() {
         serde_json::to_string_pretty(&stamp).unwrap() + "\n"
     );
     assert!(artifacts::hydration_stamp(&pair, "secure-8192", "minimum", "current-source").is_err());
+    let stamp_path = pair.join(".build-stamp.json");
+    let unidentified = artifacts::Stamp {
+        source_hash: String::new(),
+        ..accepted
+    };
+    write_json(&stamp_path, &unidentified).unwrap();
+    assert!(!artifacts::dist_current(&pair, "insecure-64", "minimum", None).unwrap());
+    assert!(artifacts::hydration_stamp(&pair, "insecure-64", "minimum", "current-source").is_err());
+    write_json(&stamp_path, &stamp).unwrap();
     // A published tree that predates an artifact the prover now requires is neither current nor
     // hydratable, whatever its stamp says.
     assert!(artifacts::dist_current(&pair, "insecure-64", "minimum", None).unwrap());

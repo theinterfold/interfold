@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! Static definitions for the disabled synchronized setup and threshold circuits.
+//! Static definitions for the synchronized setup and threshold circuits.
 
 use crate::{dkg, field::join_display, threshold, CircuitName, ConfigError};
 use e3_committee::CiphernodesCommitteeSize;
@@ -12,6 +12,7 @@ use fhe::bfv::BfvParameters;
 use std::sync::Arc;
 
 pub mod public_signals;
+#[cfg(feature = "verifier-manifests")]
 pub mod verifier;
 
 #[derive(Clone, Debug)]

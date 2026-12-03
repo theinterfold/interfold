@@ -6,5 +6,6 @@
   ["secure-8192", "minimum"],
   ["secure-8192", "micro"],
   ["secure-8192", "small"],
-  ["secure-8192", "large"]
+  ["secure-8192", "large"],
+  ["sync-secure-8192", "minimum"]
 ]

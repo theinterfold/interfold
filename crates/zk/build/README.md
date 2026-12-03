@@ -50,10 +50,10 @@ build, `sync-sources` normalizes unselected preset declarations while retaining 
 it does not change compiled artifacts or their stamps.
 
 `PresetSelection::Single` carries a `BfvProfile`; the CLI retains `--preset` and the existing SS
-artifact names. Sync DKG definitions live in separate sources/targets. They remain outside the live
-build policy and cannot hydrate, stamp a complete set, or select deployed bindings. Test policies
-can explicitly select individual sync leaves; no recursive fallback or SS target cleanup is allowed.
-`sync-sources` also regenerates their static configuration without selecting the protocol.
+artifact names. Secure synchronized Minimum builds and hydrates its own signed DKG and decryption
+graphs. A complete pair must match both recorded manifests. Partial builds cannot produce a
+complete-pair stamp. The insecure synchronized profile remains outside release policy.
+`sync-sources` regenerates their static configuration without switching the active SS pair.
 
 Run `pnpm test:circuit-build`. Native tests cover typed admission, source framing/inputs, generated
 bytes, hydration, anchors, checksums, and tool failures. Explicit ignored cases need pinned tools

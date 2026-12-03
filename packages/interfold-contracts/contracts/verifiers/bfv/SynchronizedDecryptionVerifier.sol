@@ -10,7 +10,7 @@ import {
 import { BfvProtocol } from "../../lib/BfvProtocol.sol";
 import { CommitteeHashLib } from "../../lib/CommitteeHashLib.sol";
 
-/// @notice Direct C6/C7 verifier for the disabled synchronized Minimum definition.
+/// @notice Direct C6/C7 verifier for a synchronized Minimum configuration.
 /// @dev The lifecycle supplies request-bound call arguments. The fixed registry supplies
 /// the independently published v1 setup. Synchronized owner IDs are zero-based in both.
 contract SynchronizedDecryptionVerifier is IDecryptionVerifier {

@@ -62,15 +62,15 @@ DKG `error1_variance <= 16` keeps `e0_bound = 2 * variance` (20 for both presets
 `q_i/2`; witness generation asserts this. Raising it enters a different uniform-sampler bound and
 requires reconsidering the assumption. C3 and user-data-encryption `k1` are non-centered `[0,t-1]`
 residues; Rust witnesses, Noir equations, and asymmetric quotient bounds must agree. The workspace
-pins fhe.rs **v0.6.0**, with both native decryption features compiled but synchronized profile
-admission disabled; do not substitute synchronized partials or local noise for the SS statement. The
-additive smudging contract is `2^(lambda+1) * degree * B_C`, with preset/committee-specific bounds
-generated from the matching Rust sampler. The preset search (`crates/bfv/params/src/search`) sizes
-`q` with the same smudging bound and, for `b == 20`, `b_chi == 1`, and tabulated `d`, a
-lattice-estimator 128-bit ceiling (`search::security`). Other inputs use the formula fallback and
-print a warning; see [`crates/bfv/params/README.md`](../../crates/bfv/params/README.md) for the
-limitation; `search_reproduces_secure_presets` and `search_reproduces_insecure_presets` keep its
-moduli, plaintext moduli, and `ERROR1_VARIANCE` equal to the preset constants.
+pins fhe.rs **v0.6.0**, with separate native decryption paths for SS and synchronized requests. Do
+not substitute synchronized partials or local noise for the SS statement. The additive smudging
+contract is `2^(lambda+1) * degree * B_C`, with preset/committee-specific bounds generated from the
+matching Rust sampler. The preset search (`crates/bfv/params/src/search`) sizes `q` with the same
+smudging bound and, for `b == 20`, `b_chi == 1`, and tabulated `d`, a lattice-estimator 128-bit
+ceiling (`search::security`). Other inputs use the formula fallback and print a warning; see
+[`crates/bfv/params/README.md`](../../crates/bfv/params/README.md) for the limitation;
+`search_reproduces_secure_presets` and `search_reproduces_insecure_presets` keep its moduli,
+plaintext moduli, and `ERROR1_VARIANCE` equal to the preset constants.
 
 Every prover-chosen modular quotient needs a bound. Division/rounding are verified with a quotient
 bound plus the unique remainder interval, not trusted because a hint computed them. In particular:
@@ -124,10 +124,10 @@ value. At the maximal quotient, the remainder must also be at most `(p-1) % q`; 
 and remainder ranges alone would admit an alias offset by p. Deferring per-peer mask reductions must
 retain accumulator and final-quotient bounds. Neither optimization changes the PRF transcript.
 
-This PRF context does not authenticate the Interfold E3 or DKG key provenance. The admitted C1–C7
-chain and deployed verifier interfaces remain SS-only; neither native transport tests nor isolated
-DKG leaves establish a synchronized proof chain or qualify secure-profile or repeated-decryption
-behavior.
+This PRF context does not authenticate the Interfold E3 or DKG key provenance. For secure Minimum
+the request and signed registry authority bind the configuration, committee and both proof graphs.
+Native transport tests and isolated leaves cannot establish that binding or qualify repeated
+decryption.
 
 The disabled
 [`sync-insecure-64/minimum` C6](../../circuits/bin/synchronized/threshold/share_decryption/src/main.nr)
@@ -145,7 +145,7 @@ followed by `(d commitment, c0 component commitment)`. The new `d` anchor covers
 ascending coefficients, not the SS prefix. The c0 anchor is the component hash already inside the
 ciphertext commitment, in centered descending order.
 
-The disabled
+The synchronized
 [Minimum C7](../../circuits/bin/synchronized/threshold/decrypted_shares_aggregation/src/main.nr)
 exposes exactly T+1 **complete C6 public rows**, in order, followed by the published native
 plaintext coefficients. Row `i` must belong to `roster[i]`; setup, full H roster, E3 domain,
@@ -175,8 +175,8 @@ selects both child VK hashes by its immutable Minimum configuration ID. It requi
 v1 authority and resolves the published committee hash from its fixed registry by E3 ID. It checks
 every designated row against the published setup, roster and SK/bundle columns, and checks the
 lifecycle-supplied domain, SAFE ciphertext commitment and hash of the 400-byte little-endian
-plaintext. The recursive proof authenticates the share and `c0` openings. This wrapper has no
-deployed route.
+plaintext. The recursive proof authenticates the share and `c0` openings. Secure Minimum freezes
+this wrapper at request creation on a deployment with its configuration-specific routes installed.
 
 At `sync-insecure-64/minimum`, bb 6.0.0 measured 2,242,265 gates for the outer circuit. Its
 generated Solidity verifier (solc 0.8.28) accepted the real 76-field statement and rejected a
@@ -184,7 +184,7 @@ changed plaintext coefficient. To export the public inputs, proof and VK for ver
 the ignored `threshold_decryption::` test in `synchronized_dkg` with `E3_SYNC_DECRYPTION_EXPORT` set
 to a new directory path. This evidence covers the disabled Minimum definition only.
 
-The disabled
+The
 [secure Minimum C6](../../circuits/bin/synchronized_secure/threshold/share_decryption/src/main.nr)
 uses the same public contract, with 256-bit directed keys and degree-8192 threshold parameters. Its
 private product is the centered negacyclic `c1 * sk` in descending coefficient order. C6 absorbs the
@@ -202,7 +202,7 @@ their respective product and noise constraints. `CircuitName::DecryptionAggregat
 distinguish this layout from SS: dispatch on the authenticated profile and committee before decoding
 the public statement or choosing keys.
 
-### Isolated synchronized DKG leaves (draft, not admitted)
+### Synchronized DKG leaves
 
 The two synchronized Minimum profiles use the same C0–C5 and draft setup/publication statements.
 `sync-sources` generates the secure DKG entrypoints from the degree-64 statements with the secure
@@ -264,7 +264,7 @@ recovered/native C1/C4/key/batch expectations. Its complementary durable-log rep
 synthetic statements. Neither qualifies hard-crash recovery, whole-node startup or live registry
 execution of the synchronized protocol.
 
-### Draft synchronized provenance joins (not admitted)
+### Synchronized provenance joins
 
 The synchronized `NodeFold` is a **dealer join**, not the SS C0–C4 node fold. It verifies C1, C2 and
 exactly `(N−1)×L_THRESHOLD` ZK C3 proofs in recipient/CRT order, omitting self without a dummy
@@ -306,9 +306,8 @@ admitted C4 aggregate-SK/bundle, dealer-batch and selected C1/C5 threshold-key c
 candidate outputs cannot supply their own authority. It does **not** authenticate those expected
 values or caller-supplied chain context/roster, or replace signature admission. A different
 consistently selected setup is not rejected without canonical external authority. These joins prove
-neither C4's BFV decryption equation nor publication authority. Synchronized request admission
-remains disabled. See [threshold decryption](threshold-decryption.md) for the actor/writer
-qualification and its limits.
+neither C4's BFV decryption equation nor publication authority. See
+[threshold decryption](threshold-decryption.md) for the actor/writer qualification and its limits.
 
 The typed local definition executor reuses these proof/verification owners. Recipient results must
 match independently supplied setup/owner and C1/C4/batch anchors; publication results must also
@@ -318,11 +317,11 @@ the loaded ABI. Incompatible locally generated proof shapes or a loaded ABI with
 fan-out are local failures. Independent statement mismatches take precedence over local genealogy
 failures. Unusable local VK fields or inconsistent verifier-key genealogy, missing artifacts/process
 failures, malformed generated public signals and cryptographic rejection of a locally generated
-proof remain local generation failures, not peer-invalid verdicts. Runtime requests still fail
-disabled-profile admission before artifact access; real qualification invokes the definition API
-explicitly, without a production bypass flag.
+proof remain local generation failures, not peer-invalid verdicts. Insecure synchronized requests
+fail admission before artifact access; isolated qualification invokes the definition API explicitly,
+without a production bypass flag.
 
-### Draft synchronized C5/publication boundary (not admitted)
+### Synchronized C5/publication boundary
 
 C5 reuses the bounded public-key aggregation statement with the synchronized profile's threshold
 parameters and CRS. The final `DkgAggregator` verifies exactly H recipient setup proofs in the
@@ -339,13 +338,14 @@ Rust verification compares the native expected PK commitment, admitted C1/C4/bat
 canonical context/roster before returning a read-only handoff. The isolated
 `SynchronizedDkgPublicationVerifier` recomputes the setup binding from chain ID, configured
 Interfold/configuration ID, full E3 ID and raw-address committee hash, checks the expected roster,
-batch/PK and complete VK pins, then verifies the EVM proof. Its constructor accepts only the
-disabled synchronized insecure-64/minimum identity and canonical N/H. The caller still authenticates
-the request-frozen facts. This contract is deliberately not an `IPkVerifier` route and is absent
-from deployments. The separate registry entry below supplies authority; the SS registry's ESM field
-cannot stand in for a bundle.
+batch/PK and complete VK pins, then verifies the EVM proof. Its constructor selects the setup-tree
+and C5 pins by the full synchronized Minimum configuration ID (insecure or secure) and rejects
+mismatched deployment arguments or noncanonical N/H. The registry checks both immutable pins when
+establishing the signing context and when publishing. The controller freezes its address as the
+synchronized request's PK route; the registry calls the signed entry rather than
+`IPkVerifier.verify`. The SS registry's ESM field cannot stand in for a bundle.
 
-### Synchronized registry authority (unactivated)
+### Synchronized registry authority
 
 `publishSynchronizedCommittee` uses the request's frozen controller, configuration ID, full
 canonical committee and proof wrapper, never publication-supplied deployment facts or the registry's
@@ -389,12 +389,12 @@ authority. This does not synchronously cancel fanout of the already-admitted eve
 Mock-proof registry tests establish consent/rollback/storage behavior, not proof soundness. The
 prepared recovery suite also uses an actual generated verifier and a locally deployed registry, with
 native H signatures, authority readback, chain PK chunks and a reopened confirmed journal. The
-finalized selection/controller lifecycle are test harnesses below disabled request admission. From
-that registry checkpoint the decryption actors produce signed C6s, C7 and a request-bound final
-proof, and the writer effect submits the resulting plaintext. This does not establish admitted
-whole-node startup, reorg/hard-crash assurance or a source-bound release. The domain, authority
-schema and deployment/rollback decisions remain unratified protocol interfaces requiring human
-cryptographic and compatibility review.
+finalized selection/controller lifecycle in that suite are test harnesses below admission. From that
+registry checkpoint the decryption actors produce signed C6s, C7 and a request-bound final proof,
+and the writer effect submits the resulting plaintext. This does not establish admitted whole-node
+startup, reorg/hard-crash assurance or a source-bound release. The domain, authority schema and
+deployment/rollback decisions remain unratified protocol interfaces requiring human cryptographic
+and compatibility review.
 
 ## Commitments, packing, and Fiat-Shamir
 

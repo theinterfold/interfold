@@ -39,8 +39,8 @@ distinction for both presets.
 Both insecure-64 and secure-8192 use three threshold Shamir rows. Each recipient bundle therefore
 contains one C2a, one C2b, three C3a, and three C3b proofs.
 
-Both disabled synchronized Minimum profiles pack the directed PRF key into the native SK share.
-Secure Minimum uses all 256 bits of the little-endian key; insecure Minimum uses the low 64 bits and
+Both synchronized Minimum profiles pack the directed PRF key into the native SK share. Secure
+Minimum uses all 256 bits of the little-endian key; insecure Minimum uses the low 64 bits and
 requires every higher bit to be zero. For native ascending coefficient j in threshold limb zero, the
 transport plaintext is `share[0][j] + key_bit[j] * q_0`. Other limbs are unchanged. All original
 residues must be canonical under their own threshold modulus. The synchronized DKG plaintext modulus
@@ -48,11 +48,11 @@ is twice `q_0`, the packing limb's modulus; these parameters are not interchange
 pair. Unpacking rejects out-of-range packed coefficients and restores SK residues before
 aggregation. Native round trips exercise the existing encrypted SK-share transport, not a new
 key-bearing wire field or signature. The isolated
-[draft C0–C4 leaves](proof-statements.md#isolated-synchronized-dkg-leaves-draft-not-admitted) bind
-packed-message openings and directed-key roots/bundles. Native generation, encrypted proof-request
-preparation and keyshare planning now carry those keys without an SS smudging lane: synchronized
-recipient bundles have one C2a and three C3a proofs; C4 has one SK proof. Keys stay in the existing
-encrypted share plaintext, not a new public wire field. Admission remains disabled.
+[C0–C4 leaves](proof-statements.md#synchronized-dkg-leaves) bind packed-message openings and
+directed-key roots/bundles. Native generation, encrypted proof-request preparation and keyshare
+planning now carry those keys without an SS smudging lane: synchronized recipient bundles have one
+C2a and three C3a proofs; C4 has one SK proof. Keys stay in the existing encrypted share plaintext,
+not a new public wire field. Only secure Minimum is admitted by the candidate.
 
 The draft setup context is
 `keccak256(abi.encode(keccak256("interfold:sync-dkg-setup:v1"), uint256(chainId), interfold, fullE3Id, committeeHash, cryptoConfigId))`,
@@ -74,24 +74,24 @@ the dealer join. Pre-slot rejection is not a verified dishonest-peer verdict. A 
 input releases its slot and restarts collection with the valid retained inputs; a partial batch
 cannot authorize an H verdict.
 
-The disabled definitions now include separate dealer and per-recipient
-[provenance joins](proof-statements.md#draft-synchronized-provenance-joins-not-admitted). They bind
-all H contributions to each recipient's C0/C4 and expose the aggregate-SK/key-bundle commitments
-without SS smudging proofs. Recipients outside H prove their own C2 root without requiring N C4
-proofs or changing the accepted dealer roster.
+The synchronized definitions include separate dealer and per-recipient
+[provenance joins](proof-statements.md#synchronized-provenance-joins). They bind all H contributions
+to each recipient's C0/C4 and expose the aggregate-SK/key-bundle commitments without SS smudging
+proofs. Recipients outside H prove their own C2 root without requiring N C4 proofs or changing the
+accepted dealer roster.
 
-This is not a complete admitted setup protocol. The explicit proof API verifies a supplied canonical
-context/roster; it does not establish their chain/signature authority. The isolated
-[C5/publication boundary](proof-statements.md#draft-synchronized-c5publication-boundary-not-admitted)
-joins H recipient setups to the aggregate key and a common dealer-batch anchor, with native and
-Solidity verification against independent expectations, including reopened runtime artifacts. The
-separate [registry authority](proof-statements.md#synchronized-registry-authority-unactivated) now
-requires every selected recipient's consent and stores distinct SK/key-bundle anchors. Its
-request-time context event freezes the synchronized wrapper, not the SS attestation verifier. Native
-ingestion joins confirmed request/context, full-authority and publication-proof observations in the
-existing shared canonical-key projection, including retained history before snapshot cursors. The
-authority is typed separately from SS anchors; it permits dormant DKG byte validation, not
-decryption-domain repair or profile admission.
+The explicit proof API verifies a supplied canonical context/roster; it does not establish their
+chain/signature authority. The isolated
+[C5/publication boundary](proof-statements.md#synchronized-c5publication-boundary) joins H recipient
+setups to the aggregate key and a common dealer-batch anchor, with native and Solidity verification
+against independent expectations, including reopened runtime artifacts. The separate
+[registry authority](proof-statements.md#synchronized-registry-authority) requires every selected
+recipient's consent and stores distinct SK/key-bundle anchors. Its request-time context event
+freezes the synchronized wrapper, not the SS attestation verifier. Native ingestion joins confirmed
+request/context, full-authority and publication-proof observations in the existing shared
+canonical-key projection, including retained history before snapshot cursors. The authority is typed
+separately from SS anchors; it permits DKG byte validation, not decryption-domain repair or profile
+admission.
 
 Keyshare retains the exact native PK shares from the authenticated fixed C4 dealer batch before
 retiring encrypted transport. The consent boundary independently aggregates those bytes and checks
@@ -102,7 +102,7 @@ setup for the same batch; it does not acquire an H publication-consent slot. A s
 not a proof verdict: callers must admit the local worker source/correlation and cryptographic result
 before either helper.
 
-In the disabled synchronized path, `KeyPublished` ends dealer, publication and consent work. A local
+In the synchronized path, `KeyPublished` ends dealer, publication and consent work. A local
 committee member outside confirmed H may still finish its recipient join through `CiphertextReady`.
 This requires its fixed native C4 intent, its already-produced C0, own C2 and C4 proofs, and
 authenticated dealer joins for H. Missing leaves do not authorize new leaf proving. The controller
@@ -111,15 +111,13 @@ dispatched join can finish, but the stage alone cannot release a new join or a l
 Dispatch, retry and local handoff check the owner, request binding, ordered H, dealer batch and
 threshold-key commitments against confirmed history. Failure or completion retires pending work.
 
-This remains unactivated: admitted full-node synchronized startup and C6 dispatch are absent. The
-capability replay fixture below does not enable production admission. Synchronized runtime
-folding/publication and decryption paths still refuse the SS implementations. The joins,
-root/bundle/batch schemas, attestation domain and setup derivation require human protocol review
-before consumers freeze them.
+The candidate routes secure Minimum through dedicated signed-publication and decryption wrappers.
+The joins, root/bundle/batch schemas, attestation domain and setup derivation require human protocol
+review before production activation.
 
 Typed local dealer/recipient/publication work uses a separate synchronized executor, not SS fold
-requests. Runtime admission rejects the disabled profile before touching proof artifacts; isolated
-qualification calls the explicit definition API. The existing shared compute gate waits for
+requests. Runtime admission rejects insecure Minimum before touching proof artifacts; isolated
+qualification also exercises it using the explicit definition API. The shared compute gate waits for
 current-boot effects and applies the publication boundary above. Neither the gate nor a setup
 response authenticates peer inputs or replaces actor-owned correlation and durable phases.
 
@@ -190,8 +188,7 @@ intents from retained history before snapshot cursors, with terminal history tak
 Invalid recovered candidates are logged and skipped before deduplication; journal
 read/decode/sequence errors still fail recovery. Its preflight compares the complete synchronized
 authority, not only the PK commitment, before publishing or resuming key chunks through the existing
-nonce/receipt machinery. Transaction success never installs canonical authority. Admission stays
-disabled; below-admission actor tests and real-proof qualification do not admit production effects.
+nonce/receipt machinery. Transaction success never installs canonical authority.
 
 Publication workers ignore unrelated correlations. Local generation failures and changed recipient
 candidates share one coalesced, capped-backoff retry per actor; repaired children retire stale work
@@ -211,10 +208,19 @@ worker redrive, including on standbys. Storage retry revalidates that snapshot w
 unrelated in-flight correlations. Readiness and effects stay fenced until flush acknowledgment;
 canonical publication/termination cancels both retry owners.
 
-This disabled publication route does not yet retire directly on `CommitteeMemberExpelled`. The
-registry still requires every fixed-H signer to be active, so expulsion cannot authorize a partial-H
-publication or a replacement roster; local proof work may continue until terminal lifecycle
-delivery. Direct expulsion retirement remains an activation prerequisite.
+This publication route does not yet retire directly on `CommitteeMemberExpelled`. The registry still
+requires every fixed-H signer to be active, so expulsion cannot authorize a partial-H publication or
+a replacement roster; local proof work may continue until terminal lifecycle delivery. Direct
+expulsion retirement remains an activation prerequisite.
+
+Secure Minimum also has an unresolved stall **before** key publication. In
+[staging request `…6244`](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7318686595),
+H was `{1,2}`. Neither the active aggregator (party 0, outside H) nor the standby (party 1, in H)
+published the key. The missing input or transition has not been identified. Before activation,
+[#2588](https://github.com/theinterfold/interfold/issues/2588) requires evidence of key publication
+with the active outside H, including takeover before publication. The
+[passing Minimum run](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7344723952)
+used H = `{0,1}`.
 
 Retryable setup storage failures retain the candidate. Retries wait for current-boot effects and
 back off from one to thirty seconds plus jitter, with one journal error per failure episode. Invalid
@@ -415,8 +421,11 @@ confirmed batch. Each exclusive setup store reopens without another worker resul
 decryption rehearsal uses only `[0,2]`. Both
 [Minimum profiles](../../circuits/qualification/minimum-coexistence.md) exercised their
 request-bound registry route. Finalized selection and the lifecycle controller remain test
-harnesses; protocol-owner review is open under
-[#2461](https://github.com/theinterfold/interfold/issues/2461).
+harnesses. The
+[Minimum closeout](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7345841140)
+records maintainer supervision of the late-setup review;
+[#2588](https://github.com/theinterfold/interfold/issues/2588) requires its sign-off before
+activation.
 
 The complementary
 [replay fixture](../../crates/orchestration/keyshare/src/tests/synchronized/recovery/replay.rs)

@@ -38,12 +38,12 @@ describe('SDK circuit selection', () => {
       const profile = vector.profile as BfvProfile
       for (const configuration of vector.configurations) {
         const committee = COMMITTEES[configuration.committee as keyof typeof COMMITTEES].committeeSize
-        if (vector.protocol === 'synchronized') {
+        if (profile === 'sync-insecure-64') {
           expect(() => bfvConfigForRequest(profile, committee)).toThrow('disabled')
         } else {
           const selected = bfvConfigForRequest(profile, committee)
           expect(selected.configId).toBe(configuration.cryptoConfigId)
-          expect(selected.paramSet).toBe(profile === 'ss-secure-8192' ? ParamSet.Secure8192 : ParamSet.Insecure64)
+          expect(selected.paramSet).toBe(profile === 'ss-insecure-64' ? ParamSet.Insecure64 : ParamSet.Secure8192)
         }
       }
     }
@@ -51,6 +51,7 @@ describe('SDK circuit selection', () => {
       expect.objectContaining({ code: 'UNSUPPORTED_CRYPTO_CONFIG' }),
     )
     expect(() => bfvConfigForRequest('ss-insecure-64', 255 as CommitteeSize)).toThrow('Unsupported BFV profile/committee')
+    expect(() => bfvConfigForRequest('sync-secure-8192', CommitteeSize.Micro)).toThrow('Unsupported BFV profile/committee')
   })
 
   beforeEach(() => {

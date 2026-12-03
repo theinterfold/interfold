@@ -7,11 +7,26 @@
 
 import { execFileSync, execSync } from 'child_process'
 import { createHash } from 'crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
+import {
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs'
 import { dirname, join, relative, resolve } from 'path'
+import { isDeepStrictEqual } from 'node:util'
 import type { CircuitCommittee, CircuitPreset } from './constants'
 import requiredArtifacts from '../../crates/zk/prover/required-artifacts.json'
 import supportedConfigurations from '../../crates/zk/prover/supported-configurations.json'
+import secureDkg from '../../circuits/qualification/sync-secure-8192/minimum/dkg-publication.json'
+import secureDecryption from '../../circuits/qualification/sync-secure-8192/minimum/manifest.json'
 
 const BRANCH = 'circuit-artifacts'
 const ROOT = resolve(__dirname, '../..')
@@ -21,6 +36,10 @@ const METADATA_FILES = new Set(['.git', 'SOURCE_HASH', 'SHA256SUMS', 'checksums.
 export const RELEASE_REQUIRED_PAIRS = supportedConfigurations.map(
   ([preset, committee]) => [preset as CircuitPreset, committee as CircuitCommittee] as const,
 )
+const SYNC_MINIMUM_FILES = new Set([
+  ...requiredArtifactMarkers('sync-secure-8192', 'minimum'),
+  join('sync-secure-8192', 'minimum', '.build-stamp.json'),
+])
 
 const run = (cmd: string, cwd = ROOT) => execSync(cmd, { encoding: 'utf-8', cwd, stdio: 'pipe' }).trim()
 const runV = (cmd: string, cwd = ROOT) => execSync(cmd, { cwd, stdio: 'inherit' })
@@ -46,11 +65,17 @@ function copyArtifactsInto(target: string): void {
 function artifactFiles(dir: string, base = dir): string[] {
   const files: string[] = []
   for (const entry of readdirSync(dir)) {
-    if (METADATA_FILES.has(entry)) continue
     const full = join(dir, entry)
-    const stat = statSync(full)
-    if (stat.isDirectory()) files.push(...artifactFiles(full, base))
-    else if (stat.isFile()) files.push(relative(base, full))
+    const file = relative(base, full)
+    const synchronized = file.startsWith('sync-')
+    if (!synchronized && METADATA_FILES.has(entry)) continue
+    const stat = synchronized ? lstatSync(full) : statSync(full)
+    if (stat.isDirectory()) {
+      files.push(...artifactFiles(full, base))
+      continue
+    }
+    if (synchronized && (!stat.isFile() || !SYNC_MINIMUM_FILES.has(file))) throw new Error(`Unexpected synchronized artifact: ${file}`)
+    if (stat.isFile()) files.push(file)
   }
   return files.sort()
 }
@@ -86,6 +111,7 @@ export function validateChecksums(dir: string): void {
   if (manifest.algorithm !== 'sha256') throw new Error('checksums.json must use sha256')
   const files = Object.entries(manifest.files ?? {})
   if (files.length === 0) throw new Error('checksums.json lists no files')
+  const artifacts = artifactFiles(dir)
   const listed = new Set<string>()
   for (const [file, digest] of files) {
     if (file.startsWith('/') || file.split('/').some((part) => part === '' || part === '.' || part === '..')) {
@@ -97,7 +123,7 @@ export function validateChecksums(dir: string): void {
     if (actual !== digest) throw new Error(`checksums.json has the wrong digest for ${file}`)
     listed.add(file)
   }
-  for (const file of artifactFiles(dir)) {
+  for (const file of artifacts) {
     if (!file.endsWith('.build-stamp.json') && !listed.has(file)) {
       throw new Error(`checksums.json does not list ${file}`)
     }
@@ -113,6 +139,15 @@ function stampFiles(dir: string): string[] {
 }
 
 export function requiredArtifactMarkers(preset: string, committee: string): string[] {
+  if (preset === 'sync-secure-8192') {
+    if (committee !== 'minimum') throw new Error(`Unsupported synchronized committee ${committee}`)
+    const files = ['dkg-publication.json', 'manifest.json']
+    for (const { path, role, soliditySha256 } of [...secureDkg.circuits, ...secureDecryption.circuits]) {
+      files.push(...['json', 'vk', 'vk_hash'].map((ext) => `${path}/${role}.${ext}`))
+      if (soliditySha256) files.push(`${path}/SynchronizedHonk.sol`)
+    }
+    return files.map((file) => join(preset, committee, file))
+  }
   return requiredArtifacts.map((artifact) => join(preset, committee, artifact))
 }
 
@@ -225,7 +260,7 @@ async function push() {
   }
 
   const replace = process.argv.includes('--replace')
-  const hash = run('pnpm --silent build:circuits hash')
+  const hash = sourceHashForPair('all', 'all')
   const remote = run('git remote get-url origin')
   const tmp = join(ROOT, '.tmp-circuits')
 
@@ -246,15 +281,7 @@ async function push() {
   }
 
   copyArtifactsInto(tmp)
-  validateArtifactSet(tmp)
-  // The merged tree can contain pairs from both DIST and the previous publication.
-  // Its lookup key must be derived from those pairs, never inherited from either root.
-  execFileSync('pnpm', ['build:circuits', 'prepare-vk-commitments', '--output', tmp], { cwd: ROOT, stdio: 'inherit' })
-  if (!readFileSync(join(tmp, 'vk-commitments.json')).equals(readFileSync(join(ROOT, 'circuits/vk-commitments.json')))) {
-    throw new Error('Prepared archive catalogue does not match the exact checkout catalogue')
-  }
-  writeFileSync(join(tmp, 'SOURCE_HASH'), hash)
-  refreshChecksums(tmp)
+  prepareRelease(tmp, hash)
 
   run('git add -A', tmp)
   try {
@@ -268,6 +295,18 @@ async function push() {
   console.log(`✅ Pushed (${hash})`)
 
   rmSync(tmp, { recursive: true })
+}
+
+function prepareRelease(directory: string, hash: string): void {
+  validateArtifactSet(directory)
+  // A partial push can combine pairs from two builds. Derive the catalogue from the
+  // complete tree before writing its lookup key; never replace a pair's build stamp.
+  execFileSync('pnpm', ['build:circuits', 'prepare-vk-commitments', '--output', directory], { cwd: ROOT, stdio: 'inherit' })
+  if (!readFileSync(join(directory, 'vk-commitments.json')).equals(readFileSync(join(ROOT, 'circuits/vk-commitments.json')))) {
+    throw new Error('Prepared archive catalogue does not match the exact checkout catalogue')
+  }
+  writeFileSync(join(directory, 'SOURCE_HASH'), hash)
+  refreshChecksums(directory)
 }
 
 /**
@@ -284,7 +323,7 @@ async function restamp() {
     process.exit(1)
   }
 
-  const hash = run('pnpm --silent build:circuits hash')
+  const hash = sourceHashForPair('all', 'all')
   const remote = run('git remote get-url origin')
   const tmp = join(ROOT, '.tmp-circuits')
   if (existsSync(tmp)) rmSync(tmp, { recursive: true })
@@ -370,10 +409,7 @@ async function pull() {
       mkdirSync(staged)
       execFileSync('bash', ['-o', 'pipefail', '-c', 'git archive "$1" | tar -x -C "$2"', 'extract', revision, staged], { cwd: ROOT })
       validateChecksums(staged)
-      execFileSync('pnpm', ['build:circuits', 'check-vk-commitments', '--preset', 'all', '--committee', 'all', '--output', staged], {
-        cwd: ROOT,
-        stdio: 'inherit',
-      })
+      checkCompatibleCommitments(staged)
       installVerifiedArtifacts(staged, DIST, backup)
     } finally {
       if (!existsSync(backup)) rmSync(job, { recursive: true, force: true })
@@ -381,7 +417,7 @@ async function pull() {
     console.log(`Verified published ${revision} against ${join(ROOT, 'circuits/vk-commitments.json')}`)
     return
   }
-  const hash = latest ? undefined : run('pnpm --silent build:circuits hash')
+  const hash = latest ? undefined : sourceHashForPair('all', 'all')
   const revision = findArtifactRevision(ROOT, `origin/${BRANCH}`, hash)
 
   if (existsSync(DIST)) rmSync(DIST, { recursive: true })
@@ -389,6 +425,29 @@ async function pull() {
 
   runV(`git archive ${revision} | tar -x -C "${DIST}"`)
   console.log(`✅ Pulled ${revision} (SOURCE_HASH=${readFileSync(join(DIST, 'SOURCE_HASH'), 'utf8').trim()}) to ${DIST}`)
+}
+
+/** Development CI also consumes publications from before the synchronized pair shipped. */
+function checkCompatibleCommitments(dir: string): void {
+  const check = (preset: string) =>
+    execFileSync('pnpm', ['build:circuits', 'check-vk-commitments', '--preset', preset, '--committee', 'all', '--output', dir], {
+      cwd: ROOT,
+      stdio: 'inherit',
+    })
+  if (existsSync(join(dir, 'sync-secure-8192'))) {
+    check('all')
+    return
+  }
+  // Partial Rust checks verify each pair against its own stored metadata. Bind those
+  // records to the checkout's SS catalogue as the full-matrix check would.
+  const { pairs } = JSON.parse(readFileSync(join(ROOT, 'circuits/vk-commitments.json'), 'utf8'))
+  const presets = new Set<string>()
+  for (const pair of pairs) {
+    const path = join(dir, pair.preset, pair.committee, 'vk-commitments.json')
+    if (!isDeepStrictEqual(pair, JSON.parse(readFileSync(path, 'utf8')))) throw new Error(`Stale VK commitments: ${path}`)
+    presets.add(pair.preset)
+  }
+  for (const preset of presets) check(preset)
 }
 
 /** Keep the old installation recoverable until promotion succeeds. All paths are on one filesystem. */
@@ -421,12 +480,16 @@ export function findCompatibleRevision(root: string, reference: string): string 
 }
 
 async function verifyRelease() {
-  const expectedHash = argValue('--source-hash') ?? run('pnpm --silent build:circuits hash')
+  const expectedHash = argValue('--source-hash') ?? sourceHashForPair('all', 'all')
 
   try {
     validateSourceHash(DIST, expectedHash)
     validateArtifactSet(DIST)
     validateChecksums(DIST)
+    execFileSync('pnpm', ['build:circuits', 'check-vk-commitments', '--preset', 'all', '--committee', 'all'], {
+      cwd: ROOT,
+      stdio: 'inherit',
+    })
   } catch (error: any) {
     console.error(`❌ ${error.message}`)
     process.exit(1)
@@ -440,10 +503,11 @@ if (require.main === module) {
   if (cmd === 'push') push()
   else if (cmd === 'pull') pull()
   else if (cmd === 'verify-release') verifyRelease()
+  else if (cmd === 'prepare-release') prepareRelease(DIST, sourceHashForPair('all', 'all'))
   else if (cmd === 'restamp') restamp()
   else if (cmd === 'checksums') refreshChecksums(resolve(argValue('--dir') ?? DIST))
   else
     console.log(
-      'Usage: pnpm store:circuits [push [--replace]|pull [--latest | --compatible]|verify-release [--source-hash <hash>]|checksums [--dir <path>]|restamp --expect-source-hash <hash>]',
+      'Usage: pnpm store:circuits [push [--replace]|pull [--latest | --compatible]|prepare-release|verify-release [--source-hash <hash>]|checksums [--dir <path>]|restamp --expect-source-hash <hash>]',
     )
 }

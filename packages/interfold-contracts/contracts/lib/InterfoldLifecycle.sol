@@ -27,6 +27,14 @@ import {
     CiphertextVerifierStorage
 } from "../storage/CiphertextVerifierStorage.sol";
 import { ActiveCryptoConfig } from "./ActiveCryptoConfig.sol";
+import { BfvProtocol } from "./BfvProtocol.sol";
+import { DkgPublicationLib } from "./DkgPublicationLib.sol";
+import {
+    ISynchronizedDkgPublicationVerifier
+} from "../interfaces/ISynchronizedDkgPublication.sol";
+import {
+    SynchronizedDecryptionVerifier
+} from "../verifiers/bfv/SynchronizedDecryptionVerifier.sol";
 import { FailurePayerLib } from "./FailurePayerLib.sol";
 import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {
@@ -102,7 +110,8 @@ library InterfoldLifecycle {
             );
         bytes32 configId = ActiveCryptoConfig.configIdForRequest(
             paramSet,
-            committeeSize
+            committeeSize,
+            expectedCryptoConfigId
         );
         if (expectedCryptoConfigId != configId)
             revert IInterfold.CryptoConfigChanged(
@@ -116,8 +125,12 @@ library InterfoldLifecycle {
     function bindCryptoConfig(
         uint256 e3Id,
         bytes32 encryptionSchemeId,
-        bytes calldata encodedParams
-    ) external {
+        bytes calldata encodedParams,
+        bytes32 configId,
+        address registry,
+        mapping(bytes32 => IPkVerifier) storage pkRoutes,
+        mapping(bytes32 => IDecryptionVerifier) storage decryptionRoutes
+    ) external returns (IPkVerifier pk, IDecryptionVerifier decryption) {
         ActiveCryptoConfig.validateEncryptionScheme(encryptionSchemeId);
         bytes32 paramsHash = keccak256(encodedParams);
         CiphertextVerifierStorage.Layout
@@ -129,6 +142,24 @@ library InterfoldLifecycle {
             verifier,
             paramsHash
         );
+        bool synchronized = _isSynchronizedVerifierRoute(configId);
+        bytes32 route = synchronized ? configId : encryptionSchemeId;
+        pk = pkRoutes[route];
+        decryption = decryptionRoutes[route];
+        if (address(pk) == address(0) || address(decryption) == address(0))
+            revert IInterfold.InvalidEncryptionScheme(route);
+        if (synchronized) {
+            DkgPublicationLib.synchronizedVerifier(
+                address(this),
+                address(pk),
+                configId
+            );
+            _validateSynchronizedDecryption(
+                address(decryption),
+                configId,
+                registry
+            );
+        }
     }
 
     /// @notice Rejects requests unless every dependency points to one graph.
@@ -786,24 +817,96 @@ library InterfoldLifecycle {
         ActiveCryptoConfig.validateParamSet(paramSet, paramSetHash);
     }
 
-    /// @notice Checks that a PK verifier matches the active DKG circuit.
-    function validatePkVerifier(address verifier) external view {
-        if (verifier.code.length == 0)
+    /// @notice Install the PK verifier for subsequent requests using this route.
+    function setPkVerifier(
+        mapping(bytes32 => IPkVerifier) storage routes,
+        bytes32 route,
+        IPkVerifier verifier
+    ) external {
+        if (address(verifier).code.length == 0)
             revert IInterfold.InvalidEncryptionScheme(bytes32(0));
-        uint256 actual = IPkVerifier(verifier).h();
-        uint256 expected = ActiveCryptoConfig.h();
-        if (actual != expected)
-            revert IInterfold.VerifierThresholdMismatch(actual, expected);
+        if (_isSynchronizedVerifierRoute(route)) {
+            DkgPublicationLib.synchronizedVerifier(
+                address(this),
+                address(verifier),
+                route
+            );
+        } else {
+            _rejectSynchronizedDefault(address(verifier));
+            uint256 actual = verifier.h();
+            uint256 expected = ActiveCryptoConfig.h();
+            if (actual != expected)
+                revert IInterfold.VerifierThresholdMismatch(actual, expected);
+        }
+        if (routes[route] == verifier)
+            revert IInterfold.InvalidEncryptionScheme(route);
+        routes[route] = verifier;
     }
 
-    /// @notice Checks that a decryption verifier matches the active circuit.
-    function validateDecryptionVerifier(address verifier) external view {
-        if (verifier.code.length == 0)
+    /// @notice Install the decryption verifier for subsequent requests using this route.
+    function setDecryptionVerifier(
+        mapping(bytes32 => IDecryptionVerifier) storage routes,
+        bytes32 route,
+        IDecryptionVerifier verifier,
+        address registry
+    ) external {
+        if (address(verifier).code.length == 0)
             revert IInterfold.InvalidEncryptionScheme(bytes32(0));
-        uint256 actual = IDecryptionVerifier(verifier).threshold();
-        uint256 expected = ActiveCryptoConfig.t();
-        if (actual != expected)
-            revert IInterfold.VerifierThresholdMismatch(actual, expected);
+        if (_isSynchronizedVerifierRoute(route)) {
+            _validateSynchronizedDecryption(address(verifier), route, registry);
+        } else {
+            _rejectSynchronizedDefault(address(verifier));
+            uint256 actual = verifier.threshold();
+            uint256 expected = ActiveCryptoConfig.t();
+            if (actual != expected)
+                revert IInterfold.VerifierThresholdMismatch(actual, expected);
+        }
+        if (routes[route] == verifier)
+            revert IInterfold.InvalidEncryptionScheme(route);
+        routes[route] = verifier;
+    }
+
+    // The local rehearsal registers a separate pinned pair. Its ID is still rejected by normal quotes.
+    function _isSynchronizedVerifierRoute(
+        bytes32 id
+    ) private view returns (bool) {
+        return
+            id == BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID ||
+            (block.chainid == 31337 &&
+                id == BfvProtocol.SYNC_INSECURE_64_MINIMUM_CONFIG_ID);
+    }
+
+    // The direct synchronized wrappers have the same H/T as SS Minimum.
+    function _rejectSynchronizedDefault(address verifier) private view {
+        (bool ok, bytes memory result) = verifier.staticcall(
+            abi.encodeCall(
+                ISynchronizedDkgPublicationVerifier.CRYPTO_CONFIG_ID,
+                ()
+            )
+        );
+        if (
+            ok &&
+            result.length == 32 &&
+            BfvProtocol.isSynchronizedMinimum(abi.decode(result, (bytes32)))
+        ) revert IInterfold.UnsupportedCryptoConfig();
+    }
+
+    function _validateSynchronizedDecryption(
+        address verifier,
+        bytes32 id,
+        address registry
+    ) private view {
+        SynchronizedDecryptionVerifier wrapper = SynchronizedDecryptionVerifier(
+            verifier
+        );
+        (bytes32 c6, bytes32 c7) = BfvProtocol.synchronizedMinimumChildKeys(id);
+        if (
+            wrapper.CRYPTO_CONFIG_ID() != id ||
+            address(wrapper.REGISTRY()) != registry ||
+            wrapper.threshold() != BfvProtocol.MINIMUM_T ||
+            wrapper.C6_KEY_HASH() != c6 ||
+            wrapper.C7_KEY_HASH() != c7
+        ) revert IInterfold.UnsupportedCryptoConfig();
     }
 
     /// @notice Checks the request input window and total duration.

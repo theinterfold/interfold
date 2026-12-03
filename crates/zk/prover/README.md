@@ -60,15 +60,15 @@ diagnostic labels. This API creates no actor, pool, retry loop or publication si
 from the node's existing bounded executor. Signature admission remains upstream, and deterministic
 witness computation/encoding remains in `zk/witness`.
 
-`synchronized::provenance` is an explicit **disabled-definition** API for dealer and per-recipient
-DKG joins, separate from SS folding. Callers supply authenticated children, canonical request
-context and the accepted H-roster. Preparation uses the witness owner; proving uses the profile's
-isolated artifacts. Verification checks the full descendant VK pin and exact
-context/recipient/roster before returning aggregate-SK/key-bundle commitments. It requires matching
-previously admitted C4, dealer-batch and selected threshold-key anchors, not expected values taken
-from the candidate proof. `synchronized::publication` adds bounded C5 and a separate EVM wrapper
-over H recipient proofs, preserving that batch and the SK/key-bundle handoff. Both APIs require
-canonical caller-supplied authority; neither enables worker dispatch, registry publication or C6.
+`synchronized::provenance` is the proof API for synchronized dealer and per-recipient DKG joins,
+separate from SS folding. Callers supply authenticated children, canonical request context and the
+accepted H-roster. Preparation uses the witness owner; proving uses the profile's isolated
+artifacts. Verification checks the full descendant VK pin and exact context/recipient/roster before
+returning aggregate-SK/key-bundle commitments. It requires matching previously admitted C4,
+dealer-batch and selected threshold-key anchors, not expected values taken from the candidate proof.
+`synchronized::publication` adds bounded C5 and a separate EVM wrapper over H recipient proofs,
+preserving that batch and the SK/key-bundle handoff. Both APIs require canonical caller-supplied
+authority; neither enables worker dispatch, registry publication or C6.
 
 `synchronized::execution::execute_definition` executes typed local dealer, recipient and publication
 jobs through those same owners, returning only verified proofs/setup anchors. It is shared by the
@@ -107,8 +107,7 @@ back off separately. New progress updates the pending write without bypassing it
 outcomes trigger fresh-correlated redelivery of the same work; the compute gate owns running-job
 deduplication. The native intent fixes C4/C2 provenance and setup context; PK/batch expectations are
 derived from those authenticated dealer rows, not an independent native PK check at this collector.
-Consent, publication aggregation and registry writing have separate owners; synchronized admission
-stays disabled.
+Consent, publication aggregation and registry writing have separate owners.
 
 Node runtimes use `setup_zk_actors` with `ZkActorRecovery`, canonical committees/keys, signer, and
 repositories, plus the compute dispatcher's shared `e3_task_pool::TaskPool` and node scope. C0

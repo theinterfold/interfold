@@ -36,10 +36,9 @@ are logged and skipped before deduplication, as in live intake; journal read/dec
 failures still fail startup. Decoded permanent wrapper/threshold reverts stop retries. Complete
 on-chain setup anchors must match before a proof publication can be considered settled and key
 chunks resumed. The ordinary transaction owner supplies nonce serialization and receipt/retry
-checks. This path remains behind disabled profile admission; its explicit definition API is for
-isolated qualification, not admitted node startup. In-flight transaction cancellation and
-distributed nonce journaling remain outside that gate's guarantees. Key chunks can be resent after
-restart; this is not a per-chunk exactly-once journal.
+checks. A secure Minimum request must freeze the matching signed-publication and plaintext routes.
+In-flight transaction cancellation and distributed nonce journaling remain outside that gate's
+guarantees. Key chunks can be resent after restart; this is not a per-chunk exactly-once journal.
 
 ## Runtime integration
 

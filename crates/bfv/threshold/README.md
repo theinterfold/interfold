@@ -30,8 +30,7 @@ vector-shaped payloads for encoding compatibility, not as authorization to reuse
 The `synchronized` module carries directed PRF keys through DKG's encrypted SK-share packing. Its
 native partial calculation consumes the designated set and the signed noise coefficients from the
 local allocation. Incoming keys are in published H order; the native transport needs full committee
-slots. The [keyshare worker](../../orchestration/keyshare/README.md) owns recovery. Synchronized
-admission remains disabled.
+slots. The [keyshare worker](../../orchestration/keyshare/README.md) owns recovery.
 
 PRF keys and packed SK shares are secret material. Key objects zeroize on drop and redact Debug, but
 copying their bytes or packing them into an existing share does not make the copies safe to log or
@@ -103,7 +102,7 @@ context-bound wrapper, using native expected anchors. It needs pnpm/workspace de
 alone; it creates only temporary proof and verifier artifacts. Ordinary contract tests skip its
 missing fixture rather than substituting mocks. Canonical context/roster authority, registry
 publication/attestations and persistent actor restart remain outside this suite; see
-[proof contracts](../../../docs/architecture/proof-statements.md#draft-synchronized-provenance-joins-not-admitted).
+[proof contracts](../../../docs/architecture/proof-statements.md#synchronized-provenance-joins).
 
 `pnpm test:sync-decryption:contract` runs that suite for one Hardhat request, then publishes the
 real DKG proof with both selected recipients' signatures and checks the real C6/C7 aggregate against

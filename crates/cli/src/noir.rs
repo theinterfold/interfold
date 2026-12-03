@@ -356,6 +356,8 @@ mod tests {
         .unwrap();
         let archive = temp.path().join("circuits.tar.gz");
         assert!(Command::new("tar")
+            // macOS tar can add a top-level ._circuits entry outside the release payload.
+            .env("COPYFILE_DISABLE", "1")
             .arg("-czf")
             .arg(&archive)
             .arg("-C")

@@ -109,6 +109,13 @@ pub struct VersionInfo {
     pub bb_checksum: Option<String>,
     #[serde(default)]
     pub circuits_version: Option<String>,
+    /// The binary's release pin at installation, including when a local archive override was used.
+    /// This describes the install policy, not the digest of unpinned bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuits_install_pin: Option<String>,
+    /// Pairs required by that install. Older inventories did not record explicit selections.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub circuits_configurations: Vec<(String, String)>,
     #[serde(default)]
     pub circuits: HashMap<String, CircuitInfo>,
     #[serde(default)]

@@ -45,6 +45,23 @@ contract SynchronizedDkgRegistryHarness is CiphernodeRegistryOwnable {
     }
 }
 
+/// @dev Metadata-only stand-in for a wrapper configured before the DKG pins were bound.
+contract SynchronizedDkgMetadataHarness {
+    address public immutable INTERFOLD;
+    bytes32 public immutable CRYPTO_CONFIG_ID;
+    bytes32 public immutable SETUP_TREE_HASH;
+    bytes32 public immutable C5_KEY_HASH;
+    uint256 public constant N = BfvProtocol.MINIMUM_N;
+    uint256 public constant H = BfvProtocol.MINIMUM_H;
+
+    constructor(address controller, bytes32 id, bytes32 tree, bytes32 c5) {
+        INTERFOLD = controller;
+        CRYPTO_CONFIG_ID = id;
+        SETUP_TREE_HASH = tree;
+        C5_KEY_HASH = c5;
+    }
+}
+
 /// @dev Mock only the lifecycle callback; publication/consent/storage use the real registry.
 contract SynchronizedDkgControllerHarness {
     error CallbackRejected();

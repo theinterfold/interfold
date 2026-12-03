@@ -9,7 +9,7 @@ use clap::Parser;
 use e3_bfv_client::compute_ct_commitment;
 use e3_fhe_params::DEFAULT_BFV_PRESET;
 use e3_fhe_params::{build_bfv_params_from_set_arc, decode_bfv_params_arc};
-use fhe::bfv::{Encoding, Plaintext, PublicKey};
+use fhe::bfv::{Ciphertext, Encoding, Plaintext, PublicKey};
 use fhe_traits::{DeserializeParametrized, FheEncoder, FheEncrypter, Serialize};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
@@ -45,6 +45,10 @@ struct Args {
     #[arg(short, long, value_delimiter = ',')]
     plaintext: Vec<u64>,
 
+    /// Encrypt a second coefficient vector under the same key and output the ciphertext sum.
+    #[arg(long, value_delimiter = ',', requires = "plaintext")]
+    add_plaintext: Option<Vec<u64>>,
+
     #[arg(long, value_parser = parse_hex)]
     params: Option<HexBytes>,
 }
@@ -52,7 +56,6 @@ struct Args {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
-    // Read the base64 encoded string from the input file
     println!("Loading public key from {}", args.input);
     let bytes = fs::read(&args.input)?;
     let params = if let Some(params_bytes) = args.params {
@@ -61,18 +64,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         build_bfv_params_from_set_arc(DEFAULT_BFV_PRESET.into())
     };
     let pubkey = PublicKey::from_bytes(&bytes, &params)?;
-    let raw_plaintext = args.plaintext;
-
-    println!("Encrypting plaintext: {:?}", raw_plaintext);
-
-    let pt = Plaintext::try_encode(&raw_plaintext, Encoding::poly(), &params)?;
-    let ciphertext = pubkey.try_encrypt(&pt, &mut ChaCha20Rng::seed_from_u64(42))?;
-    let ciphertext_bytes = ciphertext.clone().to_bytes();
+    // Keep ordinary single-input fixtures reproducible; use fresh coins for a staged sum.
+    let mut rng = if args.add_plaintext.is_some() {
+        ChaCha20Rng::try_from_os_rng()?
+    } else {
+        ChaCha20Rng::seed_from_u64(42)
+    };
+    let mut encrypt = |coefficients: &[u64]| -> fhe::Result<Ciphertext> {
+        println!("Encrypting plaintext: {:?}", coefficients);
+        let pt = Plaintext::try_encode(coefficients, Encoding::poly(), &params)?;
+        pubkey.try_encrypt(&pt, &mut rng)
+    };
+    let mut ciphertext = encrypt(&args.plaintext)?;
+    if let Some(addend) = args.add_plaintext {
+        ciphertext += &encrypt(&addend)?;
+    }
+    let ciphertext_bytes = ciphertext.to_bytes();
 
     fs::write(&args.output, &ciphertext_bytes)?;
     if let Some(commitment_output) = args.commitment_output {
         let commitment = compute_ct_commitment(
-            ciphertext_bytes.clone(),
+            ciphertext_bytes,
             params.degree(),
             params.plaintext(),
             params.moduli().to_vec(),

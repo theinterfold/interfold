@@ -6,7 +6,10 @@ use super::{
 };
 use anyhow::{bail, Context, Result};
 use e3_fhe_params::{BfvDecryptionProtocol, BfvProfile};
-use e3_zk_config::CircuitName;
+use e3_zk_config::{
+    synchronized::verifier::{secure_minimum_checksums, SECURE_MINIMUM_MANIFESTS},
+    CircuitName, CircuitVariant,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,6 +24,7 @@ pub struct Circuit {
     pub group: String,
     pub package: String,
     pub path: PathBuf,
+    pub synchronized_variant: Option<CircuitVariant>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -30,6 +34,12 @@ pub struct Stamp {
     pub committee: String,
     pub source_hash: String,
     pub built_at: String,
+}
+
+impl Stamp {
+    fn identifies(&self, preset: &str, committee: &str) -> bool {
+        self.preset == preset && self.committee == committee && !self.source_hash.is_empty()
+    }
 }
 
 pub fn discover(root: &Path, request: &Request) -> Result<Vec<Circuit>> {
@@ -75,6 +85,7 @@ pub fn discover(root: &Path, request: &Request) -> Result<Vec<Circuit>> {
                 group: role.group().into(),
                 package: package.into(),
                 path,
+                synchronized_variant: role.synchronized_variant(),
             });
         }
         if !request.circuits.is_empty()
@@ -127,6 +138,7 @@ pub fn discover(root: &Path, request: &Request) -> Result<Vec<Circuit>> {
                             name,
                             group: group.to_string(),
                             path,
+                            synchronized_variant: None,
                         });
                     }
                     continue;
@@ -331,17 +343,21 @@ pub fn hydration_stamp(
     committee: &str,
     current_hash: &str,
 ) -> Result<Stamp> {
-    if profile(preset)?.protocol() == BfvDecryptionProtocol::Synchronized {
+    if profile(preset)? == BfvProfile::SyncDecInsecure64 {
         bail!("Synchronized artifacts are incomplete and cannot be hydrated");
     }
     let stamp =
         read_stamp(&pair.join(".build-stamp.json"))?.context("Artifact pair has no build stamp")?;
-    if stamp.preset != preset || stamp.committee != committee || stamp.source_hash.is_empty() {
+    if !stamp.identifies(preset, committee) {
         bail!("Artifact stamp does not identify {preset}/{committee}");
     }
-    for marker in dist_markers(pair) {
-        if !marker.is_file() {
-            bail!("Cannot hydrate; missing {}", marker.display());
+    if profile(preset)? == BfvProfile::SyncDecSecure8192 {
+        validate_secure_minimum(pair)?;
+    } else {
+        for marker in dist_markers(pair) {
+            if !marker.is_file() {
+                bail!("Cannot hydrate; missing {}", marker.display());
+            }
         }
     }
     if stamp.source_hash != current_hash {
@@ -358,15 +374,17 @@ pub fn dist_current(
     committee: &str,
     hash: Option<&str>,
 ) -> Result<bool> {
-    if profile(preset)?.protocol() == BfvDecryptionProtocol::Synchronized {
+    if profile(preset)? == BfvProfile::SyncDecInsecure64 {
         return Ok(false);
     }
     Ok(
         read_stamp(&pair.join(".build-stamp.json"))?.is_some_and(|stamp| {
-            stamp.preset == preset
-                && stamp.committee == committee
-                && hash.is_none_or(|hash| stamp.source_hash == hash)
-        }) && dist_markers(pair).iter().all(|path| path.is_file()),
+            stamp.identifies(preset, committee) && hash.is_none_or(|hash| stamp.source_hash == hash)
+        }) && if profile(preset)? == BfvProfile::SyncDecSecure8192 {
+            committee == "minimum" && validate_secure_minimum(pair).is_ok()
+        } else {
+            dist_markers(pair).iter().all(|path| path.is_file())
+        },
     )
 }
 
@@ -377,9 +395,7 @@ pub fn bin_current(root: &Path, preset: &str, committee: &str, hash: Option<&str
         return Ok(false);
     }
     let stamped = read_active_stamp(root)?.is_some_and(|stamp| {
-        stamp.preset == preset
-            && stamp.committee == committee
-            && hash.is_none_or(|hash| stamp.source_hash == hash)
+        stamp.identifies(preset, committee) && hash.is_none_or(|hash| stamp.source_hash == hash)
     });
     Ok(stamped && bin_markers(root)?.iter().all(|path| path.is_file()))
 }
@@ -402,16 +418,40 @@ fn active_stamp(root: &Path, preset: &str, committee: &str, hash: &str) -> Resul
 }
 
 pub fn hydrate(root: &Path, pair: &Path, request: &Request, stamp: &Stamp) -> Result<()> {
-    if request.single_profile()?.protocol() == BfvDecryptionProtocol::Synchronized
-        || profile(&stamp.preset)?.protocol() == BfvDecryptionProtocol::Synchronized
-    {
+    let selected = request.single_profile()?;
+    anyhow::ensure!(
+        profile(&stamp.preset)? == selected
+            && request.single_committee()?.as_str() == stamp.committee,
+        "Wrong artifact stamp"
+    );
+    if selected == BfvProfile::SyncDecInsecure64 {
         bail!("Synchronized artifacts are incomplete and cannot be hydrated");
+    }
+    if selected == BfvProfile::SyncDecSecure8192 {
+        validate_secure_minimum(pair)?;
     }
     let circuits = discover(root, request)?;
     clean_targets(root, &circuits)?;
     for circuit in circuits {
         let target = target_dir(root, &circuit)?;
         fs::create_dir_all(&target)?;
+        if let Some(variant) = circuit.synchronized_variant {
+            let source = pair
+                .join(variant.as_str())
+                .join(&circuit.group)
+                .join(&circuit.name);
+            for (from, to) in [
+                ("json", "json".into()),
+                ("vk", sync_vk_extension(variant).into()),
+                ("vk_hash", format!("{}_hash", sync_vk_extension(variant))),
+            ] {
+                fs::copy(
+                    source.join(format!("{}.{from}", circuit.package)),
+                    target.join(format!("{}.{to}", circuit.package)),
+                )?;
+            }
+            continue;
+        }
         for (variant, extensions) in BIN_EXTENSIONS {
             let source = pair.join(variant).join(&circuit.group).join(&circuit.name);
             for (from, to) in extensions {
@@ -421,6 +461,10 @@ pub fn hydrate(root: &Path, pair: &Path, request: &Request, stamp: &Stamp) -> Re
                 }
             }
         }
+    }
+    if selected == BfvProfile::SyncDecSecure8192 {
+        // The synchronized workspaces have no SS selector or active preset.
+        return Ok(());
     }
     // `clean_targets` reaches only the targets of circuits, so an anchor at a path that holds no
     // circuit is replaced here.
@@ -532,7 +576,22 @@ pub(super) fn sanitize_paths(path: &Path) -> Result<()> {
 /// The `write_vk` target of a Chonk stack circuit, which takes `--scheme chonk` in place of `-t`.
 const CHONK_TARGET: &str = "chonk";
 
+fn sync_vk_extension(variant: CircuitVariant) -> &'static str {
+    match variant {
+        CircuitVariant::Recursive => "vk_noir",
+        CircuitVariant::Default => "vk_recursive",
+        CircuitVariant::Evm => "vk",
+    }
+}
+
 pub fn variants(circuit: &Circuit) -> Vec<(&'static str, &'static str, &'static str)> {
+    if let Some(variant) = circuit.synchronized_variant {
+        return vec![(
+            variant.as_str(),
+            variant.verifier_target(),
+            sync_vk_extension(variant),
+        )];
+    }
     if circuit.group == "chonk" {
         return vec![("default", CHONK_TARGET, "vk_recursive")];
     }
@@ -622,9 +681,12 @@ pub fn stage_bin(root: &Path, pair: &Path) -> Result<()> {
 }
 
 fn build_circuit(root: &Path, pair: &Path, circuit: &Circuit, skip_vk: bool) -> Result<()> {
-    run(Command::new("nargo")
-        .arg("compile")
-        .current_dir(&circuit.path))?;
+    let mut compile = Command::new("nargo");
+    compile.arg("compile").current_dir(&circuit.path);
+    if circuit.synchronized_variant.is_some() {
+        compile.args(["--package", &circuit.package]);
+    }
+    run(&mut compile)?;
     let compiled = compiled_path(root, circuit)?;
     sanitize_paths(&compiled)?;
     let target = compiled.parent().context("Compiled artifact parent")?;
@@ -655,6 +717,14 @@ fn build_circuit(root: &Path, pair: &Path, circuit: &Circuit, skip_vk: bool) -> 
                 target.join(format!("{}.{suffix}", circuit.package)),
             )?;
             fs::copy(source, dist.join(format!("{}.{file}", circuit.package)))?;
+        }
+        if circuit.synchronized_variant == Some(CircuitVariant::Evm) {
+            run(Command::new("pnpm")
+                .args(["exec", "tsx", "scripts/circuits/render-sync-honk.ts"])
+                .arg(&dist)
+                .arg(&circuit.name)
+                .env("E3_CUSTOM_BB", "bb")
+                .current_dir(root))?;
         }
     }
     println!("Built {}/{}", circuit.group, circuit.name);
@@ -719,6 +789,22 @@ pub fn refresh_anchors(
     complete: bool,
     profile: BfvProfile,
 ) -> Result<()> {
+    if profile == BfvProfile::SyncDecSecure8192 {
+        // Invalidate before checking. A partial or failed rebuild must not retain evidence
+        // of completeness from an earlier build, including with --no-clean.
+        for name in [".build-stamp.json", "dkg-publication.json", "manifest.json"] {
+            if pair.join(name).is_file() {
+                fs::remove_file(pair.join(name))?;
+            }
+        }
+        if complete {
+            for (name, record) in SECURE_MINIMUM_MANIFESTS {
+                fs::write(pair.join(name), record)?;
+            }
+            validate_secure_minimum(pair)?;
+        }
+        return Ok(());
+    }
     let bin = if profile.protocol() == BfvDecryptionProtocol::Synchronized {
         if complete {
             bail!("Synchronized publication/decryption artifacts are incomplete");
@@ -748,6 +834,19 @@ pub fn refresh_anchors(
                 fs::write(path, bytes)?;
             }
         }
+    }
+    Ok(())
+}
+
+pub fn validate_secure_minimum(pair: &Path) -> Result<()> {
+    for (file, expected) in secure_minimum_checksums() {
+        let path = pair.join(file);
+        anyhow::ensure!(
+            identity::checksum(&path).with_context(|| format!("Read {}", path.display()))?
+                == *expected,
+            "Secure Minimum artifact differs from the recorded graph: {}",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -797,42 +896,44 @@ pub fn checksums(dir: &Path) -> Result<()> {
     )
 }
 
-pub fn build(root: &Path, request: &Request) -> Result<()> {
-    // The shared build policy rejects disabled pairs before any tool run or write.
-    request.validate(root)?;
-    let pairs = request.selected_pairs(root)?;
+pub(super) fn selected_circuits(
+    root: &Path,
+    request: &Request,
+) -> Result<Vec<(Request, Vec<Circuit>)>> {
     let mut selections = Vec::new();
-    for selected in pairs {
+    for [preset, committee] in request.selected_pairs(root)? {
         let mut selected_request = request.clone();
-        selected_request.preset = PresetSelection::Single(profile(&selected[0])?);
-        selected_request.committee = CommitteeSelection::Single(selected[1].parse()?);
+        selected_request.preset = PresetSelection::Single(profile(&preset)?);
+        selected_request.committee = CommitteeSelection::Single(committee.parse()?);
         let circuits = discover(root, &selected_request)?;
         if circuits.is_empty() {
-            bail!(
-                "No circuits match the build selection for {}/{}",
-                selected[0],
-                selected[1]
-            );
+            bail!("No circuits match the build selection for {preset}/{committee}");
         }
-        selections.push((selected, selected_request, circuits));
+        selections.push((selected_request, circuits));
     }
+    Ok(selections)
+}
+
+pub fn build(root: &Path, request: &Request) -> Result<()> {
+    request.validate(root)?;
+    let selections = selected_circuits(root, request)?;
     // A dry run only reads the selection; it needs no tools and writes nothing.
     if request.dry_run {
-        for (_, _, circuits) in selections {
+        for (_, circuits) in selections {
             for circuit in circuits {
                 println!("{}/{}", circuit.group, circuit.name);
             }
         }
         return Ok(());
     }
-    let output = request.output_dir(root);
+    let output = request.absolute_output_dir(root)?;
     let mut built = 0;
     let mut errors = Vec::new();
     let mut first_hash = None;
-    for (selected, selected_request, circuits) in selections {
-        let preset_name = selected[0].as_str();
-        let committee = selected[1].as_str();
+    for (selected_request, circuits) in selections {
         let selected_profile = selected_request.single_profile()?;
+        let preset_name = selected_profile.artifacts_namespace();
+        let committee = selected_request.single_committee()?.as_str();
         let pair = output.join(preset_name).join(committee);
         let mut started = false;
         let result = (|| -> Result<()> {
@@ -898,7 +999,7 @@ pub fn build(root: &Path, request: &Request) -> Result<()> {
             if !failures.is_empty() {
                 bail!("{}", failures.join("\n"));
             }
-            if selected_profile.protocol() == BfvDecryptionProtocol::Synchronized {
+            if selected_profile.protocol() == BfvDecryptionProtocol::Synchronized && !complete {
                 return Ok(());
             }
             let stamp = Stamp {
@@ -908,6 +1009,9 @@ pub fn build(root: &Path, request: &Request) -> Result<()> {
                 built_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
             };
             write_json(&pair.join(".build-stamp.json"), &stamp)?;
+            if selected_profile == BfvProfile::SyncDecSecure8192 {
+                return Ok(());
+            }
             if complete {
                 let manifest = vk_commitments::collect_pair(&output, preset_name, committee)?;
                 vk_commitments::write_pair(&pair, &manifest)?;
@@ -952,6 +1056,7 @@ mod tests {
             group: group.to_string(),
             package: name.to_string(),
             path: PathBuf::new(),
+            synchronized_variant: None,
         };
         let names = |circuit: &Circuit| -> Vec<&'static str> {
             variants(circuit)

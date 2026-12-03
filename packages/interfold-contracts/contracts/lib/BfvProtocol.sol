@@ -90,6 +90,22 @@ library BfvProtocol {
             id == SYNC_SECURE_8192_MINIMUM_CONFIG_ID;
     }
 
+    function synchronizedMinimumDkgKeys(
+        bytes32 id
+    ) internal pure returns (bytes32, bytes32) {
+        if (id == SYNC_INSECURE_64_MINIMUM_CONFIG_ID)
+            return (
+                0x13f3351a1915a1886a74e673bf1b91a9ceb60c23efe8542d57bbe1926e842164,
+                0x070c5fad1cb98d7173666aeabf80e970be5480864e5e2a5fa0e186d6b0ef64e0
+            );
+        if (id == SYNC_SECURE_8192_MINIMUM_CONFIG_ID)
+            return (
+                0x2c03ccf4c9bdea2b992ba58d20292b2afea5a83e3f98980c30ccff9ec487dfb6,
+                0x06b8b089ed341146e56c7a3feca5458eaf002fe9471a473edc8d6f704a0cb608
+            );
+        return (bytes32(0), bytes32(0));
+    }
+
     function synchronizedMinimumChildKeys(
         bytes32 id
     ) internal pure returns (bytes32, bytes32) {

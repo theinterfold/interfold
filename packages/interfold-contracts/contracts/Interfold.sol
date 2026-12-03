@@ -366,31 +366,23 @@ contract Interfold is
             requestParams.computeProviderParams,
             requestParams.customParams
         );
-        InterfoldLifecycle.bindCryptoConfig(
-            e3Id,
-            encryptionSchemeId,
-            paramSetRegistry[requestParams.paramSet]
-        );
-        require(
-            address(decryptionVerifiers[encryptionSchemeId]) != address(0),
-            InvalidEncryptionScheme(encryptionSchemeId)
-        );
-
-        require(
-            address(pkVerifiers[encryptionSchemeId]) != address(0),
-            InvalidEncryptionScheme(encryptionSchemeId)
-        );
+        (e3.pkVerifier, e3.decryptionVerifier) = InterfoldLifecycle
+            .bindCryptoConfig(
+                e3Id,
+                encryptionSchemeId,
+                paramSetRegistry[requestParams.paramSet],
+                requestParams.expectedCryptoConfigId,
+                address(dependencies.registry),
+                pkVerifiers,
+                decryptionVerifiers
+            );
         // Complete the provisional record in place. Copying the full struct a second time wastes
         // enough runtime bytecode to put this upgrade too close to EIP-170.
         E3 storage storedE3 = e3s[e3Id];
         storedE3.encryptionSchemeId = encryptionSchemeId;
-        storedE3.decryptionVerifier = decryptionVerifiers[encryptionSchemeId];
-        storedE3.pkVerifier = pkVerifiers[encryptionSchemeId];
-        // Keep the memory event payload in sync without copying the full dynamic struct back from
-        // storage. Encoding the storage value directly consumes too much proxy runtime bytecode.
-        e3.encryptionSchemeId = storedE3.encryptionSchemeId;
-        e3.decryptionVerifier = storedE3.decryptionVerifier;
-        e3.pkVerifier = storedE3.pkVerifier;
+        storedE3.decryptionVerifier = e3.decryptionVerifier;
+        storedE3.pkVerifier = e3.pkVerifier;
+        e3.encryptionSchemeId = encryptionSchemeId;
         _e3Stages[e3Id] = E3Stage.Requested;
         _e3Requesters[e3Id] = msg.sender;
         activeE3Count++;
@@ -648,15 +640,12 @@ contract Interfold is
         bytes32 encryptionSchemeId,
         IDecryptionVerifier decryptionVerifier
     ) external onlyOwner {
-        InterfoldLifecycle.validateDecryptionVerifier(
-            address(decryptionVerifier)
+        InterfoldLifecycle.setDecryptionVerifier(
+            decryptionVerifiers,
+            encryptionSchemeId,
+            decryptionVerifier,
+            address(ciphernodeRegistry)
         );
-        require(
-            decryptionVerifier != IDecryptionVerifier(address(0)) &&
-                decryptionVerifiers[encryptionSchemeId] != decryptionVerifier,
-            InvalidEncryptionScheme(encryptionSchemeId)
-        );
-        decryptionVerifiers[encryptionSchemeId] = decryptionVerifier;
         emit EncryptionSchemeEnabled(encryptionSchemeId);
     }
 
@@ -665,13 +654,11 @@ contract Interfold is
         bytes32 encryptionSchemeId,
         IPkVerifier pkVerifier
     ) external onlyOwner {
-        InterfoldLifecycle.validatePkVerifier(address(pkVerifier));
-        require(
-            address(pkVerifier) != address(0) &&
-                pkVerifiers[encryptionSchemeId] != pkVerifier,
-            InvalidEncryptionScheme(encryptionSchemeId)
+        InterfoldLifecycle.setPkVerifier(
+            pkVerifiers,
+            encryptionSchemeId,
+            pkVerifier
         );
-        pkVerifiers[encryptionSchemeId] = pkVerifier;
         emit PkVerifierSet(encryptionSchemeId, pkVerifier);
     }
 

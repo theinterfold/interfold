@@ -279,8 +279,8 @@ interface IInterfold {
     /// @param allowed The new allow-list status.
     event FeeTokenAllowed(IERC20 indexed token, bool allowed);
 
-    /// @notice The event MUST be emitted any time an encryption scheme is enabled.
-    /// @param encryptionSchemeId The ID of the encryption scheme that was enabled.
+    /// @notice Emitted when a decryption verifier is installed or replaced for future requests.
+    /// @param encryptionSchemeId The SS scheme ID or the full synchronized configuration ID.
     event EncryptionSchemeEnabled(bytes32 encryptionSchemeId);
 
     /// @notice This event MUST be emitted any time an E3 Program is registered.
@@ -724,7 +724,8 @@ interface IInterfold {
 
     /// @notice Sets or enables a decryption verifier for a specific encryption scheme.
     /// @dev This function MUST revert if the verifier address is zero or already set to the same value.
-    /// @param encryptionSchemeId The unique identifier for the encryption scheme.
+    /// @param encryptionSchemeId SS scheme ID, the full config ID for secure synchronized Minimum,
+    ///        or the full config ID for insecure synchronized Minimum (local rehearsal on chain 31337 only).
     /// @param decryptionVerifier The address of the decryption verifier contract.
     function setDecryptionVerifier(
         bytes32 encryptionSchemeId,
@@ -732,8 +733,9 @@ interface IInterfold {
     ) external;
 
     /// @notice Sets the C5 (pk_aggregation) proof verifier for an encryption scheme.
-    /// @param encryptionSchemeId The encryption scheme identifier.
-    /// @param pkVerifier The pk verifier contract (optional; address(0) to disable).
+    /// @param encryptionSchemeId SS scheme ID, the full config ID for secure synchronized Minimum,
+    ///        or the full config ID for insecure synchronized Minimum (local rehearsal on chain 31337 only).
+    /// @param pkVerifier The SS public key verifier or synchronized DKG publication verifier.
     function setPkVerifier(
         bytes32 encryptionSchemeId,
         IPkVerifier pkVerifier

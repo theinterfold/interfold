@@ -1334,12 +1334,16 @@ fn handle_verify_share_decryption_proofs(
     // ECDSA validation (signature recovery, signer consistency, e3_id match)
     // is handled by ShareVerificationActor before dispatching to multithread.
     // This function performs ZK-only proof verification.
+    // SS C4 carries one smudging (ESM) proof per noise index, so an empty list would make
+    // verification vacuously true. Synchronized C4 has no smudging proof and verifies the SK proof
+    // alone.
+    let synchronized =
+        req.params_profile.protocol() == e3_fhe_params::BfvDecryptionProtocol::Synchronized;
     let mut party_results = Vec::with_capacity(req.party_proofs.len());
     for party in req.party_proofs {
         let sender = party.sender_party_id;
 
-        // Guard: an empty ESM proof list would make verification vacuously true.
-        if party.signed_e_sm_decryption_proofs.is_empty() {
+        if party.signed_e_sm_decryption_proofs.is_empty() != synchronized {
             party_results.push(PartyVerificationResult {
                 sender_party_id: sender,
                 all_verified: false,

@@ -45,12 +45,17 @@ impl ProofRequestActor {
             None
         };
 
+        // Recipients check each C3 proof against the C2 message at its row, so the proofs must be in
+        // row order; the pending maps are hash maps.
+        let mut c3a: Vec<_> = pending.sk_share_encryption_proofs.iter().collect();
+        c3a.sort_unstable_by_key(|(key, _)| **key);
+        let mut c3b: Vec<_> = pending.e_sm_share_encryption_proofs.iter().collect();
+        c3b.sort_unstable_by_key(|(key, _)| **key);
+
         let Some(signed_c3a_map) = self.sign_and_group_proofs(
             e3_id,
             ProofType::C3aSkShareEncryption,
-            pending
-                .sk_share_encryption_proofs
-                .iter()
+            c3a.into_iter()
                 .map(|((recipient, _row), proof)| (*recipient, proof.clone())),
         ) else {
             error!("Failed to sign the local C3a proofs; pending work is preserved");
@@ -60,9 +65,7 @@ impl ProofRequestActor {
         let Some(signed_c3b_map) = self.sign_and_group_proofs(
             e3_id,
             ProofType::C3bESmShareEncryption,
-            pending
-                .e_sm_share_encryption_proofs
-                .iter()
+            c3b.into_iter()
                 .map(|((_esi, recipient, _row), proof)| (*recipient, proof.clone())),
         ) else {
             error!("Failed to sign the local C3b proofs; pending work is preserved");

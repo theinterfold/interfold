@@ -74,9 +74,10 @@ from SemVer.
 
 Sampler/smudging/BFV validation and non-centered C3/user-encryption/CRISP k1 scale change witnesses
 and bounds. That cutover used fhe.rs v0.4.2; the workspace now pins fhe.rs v0.6.0, with both native
-decryption features compiled but synchronized profile admission disabled. Node, client configuration
-IDs, circuit archives, and OpenVM guest/receipt identity must match; v1–v4 requests cannot be
-treated as v5. Runtime/SDK tooling reject old configuration IDs for new requests.
+decryption features compiled. Production 10/2 deployments shipped with synchronized admission
+disabled. Node, client configuration IDs, circuit archives, and OpenVM guest/receipt identity must
+match; v1–v4 requests cannot be treated as v5. Runtime/SDK tooling reject old configuration IDs for
+new requests.
 
 **Mainnet parameter-set index 1 remains the previous secure tuple.** v0.19 registered its secure
 tuple at index **2** in the paused/drained governance batch; never overwrite/reinterpret old E3
@@ -526,13 +527,17 @@ A binary without these formats cannot resume the allocation or its verified plai
 each qualification store with its matching binary and key. Do not migrate, relabel, or redraw an
 in-flight allocation across the cutover. Before activation the dormant code can be reverted;
 restoring an older store for an in-flight request is not a rollback. The wider drain/reset still
-applies. Activation, mixed-version policy and rollback need human review under #2461.
+applies. [#2588](https://github.com/theinterfold/interfold/issues/2588) tracks human review of
+activation, mixed-version policy and rollback.
 
 ### Synchronized Minimum rollout proposal (v1, pending review)
 
-1. **Keep admission disabled.** The [late outside-H setup](dkg.md) changes when a node can finish
-   its existing records. Keep schema 9, gossip/sync 7/6 and protocol/generation 10/2 for this slice:
-   no encoded field, peer message, deployed verifier or request snapshot changes. An older binary
+1. **Candidate scope.** The local candidate admits `sync-secure-8192/minimum` for one ciphertext. SS
+   retains its scheme route; secure Minimum requires a pair under its full configuration ID. Both
+   addresses are frozen per request. Insecure synchronized Minimum and larger synchronized
+   committees are not admission options. [Late outside-H setup](dkg.md) changes when a node can
+   finish its existing records. The candidate adds no encoded field, peer message or contract
+   storage slot. It retains schema 9, gossip/sync 7/6 and 10/2 for local staging. An older binary
    can discard an unfinished join at `KeyPublished`; keep each qualification store with its matching
    binary. No admitted synchronized requests need migration. Do not relabel an older allocation or
    resume it with a fresh draw
@@ -541,29 +546,41 @@ applies. Activation, mixed-version policy and rollback need human review under #
    [Minimum coexistence rehearsal](../../circuits/qualification/minimum-coexistence.md) records the
    tested SS archives, post-#2542 synchronized candidates, rejection cases and limits. Match the
    request's full configuration ID and committee to the signed DKG route, both child VKs and the
-   generated outer verifier. Both Minimum profiles share the decryption outer key. The unpublished
-   decryption wrapper now takes `(honk, registry, configId)` and selects both child keys itself. Do
-   not install it in the [existing SS slot](../../packages/interfold-contracts/README.md#to-deploy).
-   Repeat the SS and synchronized paths on the release candidate, including the
+   generated outer verifier. The two profiles share an outer key for each graph. The unpublished
+   wrappers select their DKG (setup-tree/C5) and decryption (C6/C7) pins by configuration ID. The
+   existing DKG constructor arguments must match those pins; the registry checks the frozen
+   wrapper's getters at request and publication. The decryption constructor takes
+   `(honk, registry, configId)`. Do not install it in the
+   [existing SS slot](../../packages/interfold-contracts/README.md#to-deploy). Repeat the SS and
+   synchronized paths on the release candidate, including the
    [secure signed registry route](https://github.com/theinterfold/interfold/issues/2549),
    substitutions, fixed-set failover and reopen.
    [Independent crypto review](https://github.com/theinterfold/interfold/issues/2050#issuecomment-7015286864)
    of DKG provenance, PRF equivalence, noise bounds and retry policy, and protocol-owner review of
-   [late setup](https://github.com/theinterfold/interfold/issues/2459#issuecomment-6982354376)
-   remain open.
+   [late setup](https://github.com/theinterfold/interfold/issues/2459#issuecomment-6982354376) are
+   required before activation. [#2588](https://github.com/theinterfold/interfold/issues/2588) also
+   tracks the
+   [pre-publication stall with H = `{1,2}`](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7318686595):
+   show that DKG can publish with the active outside H, including after standby takeover before
+   `KeyPublished`. Late recipient setup after that event exercises a different transition.
 3. **Cut over only after approval.** The proposed pre-upgrade SS policy is drain, not migration:
    pause new requests, finish SS under its original verifier snapshots, and require `activeE3Count`
    and `unreleasedCommitteeCount` to be zero. Preserve the pre-upgrade binary, artifacts, keys and
    store backup. Follow the [BFV profile cutover](#bfv-profile-cutover); rehearse request creation
    and verifier routing for both protocols before resuming. Activate secure Minimum only by a
-   separately authorized governance release. If 10/2 has already shipped without this capability,
-   select a new required protocol version before activation; a mixed fleet cannot serve the new
-   requests.
-4. **Rollback.** Before activation, revert the disabled code and use matching qualification state.
-   After activation, pause new requests and finish or settle each admitted E3 under its frozen
-   routes and deadlines. Preserve allocated shares and the designated set through failover. Keep the
-   current nodes running until `activeE3Count` and `unreleasedCommitteeCount` are both zero and
-   every node has finished any accusation or slashing work it retains for failed E3s. Then use the
+   separately authorized
+   [governance release](https://github.com/theinterfold/interfold/issues/2588). Sepolia
+   [shipped 10/2](https://github.com/theinterfold/interfold/pull/2585) without this capability:
+   require a new protocol version before activation so old nodes cannot qualify.
+4. **Rollback.** Before activation, retain the prior deployed routes and use matching qualification
+   state. Once registered, the synchronized verifier pair can be replaced but cannot be cleared.
+   Before activation, [#2588](https://github.com/theinterfold/interfold/issues/2588) must decide
+   whether stopping new SS requests as well as SyncDec is acceptable, or a separately reviewed
+   owner-only way to disable just this route is required. After activation, pause new requests and
+   finish or settle each admitted E3 under its frozen routes and deadlines. Preserve allocated
+   shares and the designated set through failover. Keep the current nodes running until
+   `activeE3Count` and `unreleasedCommitteeCount` are both zero and every node has finished any
+   accusation or slashing work it retains for failed E3s. Then use the
    [rollback procedure](#rollback-and-evidence) with reviewed routes and compatible state; never
    lower required counters or run an old node against live synchronized allocations.
 
@@ -586,14 +603,13 @@ work that it still owes. Retire a profile in this order:
 Step 3 changes the circuit source hash of every preset/committee pair, although no circuit and no
 configuration ID changes. The hash covers `crates/bfv/params/src`, where the flag lives, and the
 generated `packages/interfold-contracts/crypto-config.json`, which records it. The release workflow
-pulls only the circuit artifacts that carry the source hash of its commit, so rebuild all eight
-pairs of `scripts/circuits/build-pairs.json` for that release, push them with
-`pnpm store:circuits push` and qualify them again (see the
-[circuit builder usage](../../scripts/circuits/README.md#usage)). Regenerate the sources with
-`pnpm generate:crypto-config`. `BfvProtocol.sol` retains exact identity constants even for disabled
-profiles; identity is not admission. `ActiveCryptoConfig.sol` must stop referencing retired
-identities in step 1. `pnpm check:crypto-config` checks all identity constants separately from
-exactly admitted request identities.
+picks circuit artifacts by their ordered matrix source hash, so rebuild the release pairs of
+`scripts/circuits/build-pairs.json` for that release, push them with `pnpm store:circuits push` and
+qualify them again (see the [circuit builder usage](../../scripts/circuits/README.md#usage)).
+Regenerate the sources with `pnpm generate:crypto-config`. `BfvProtocol.sol` retains exact identity
+constants even for disabled profiles; identity is not admission. `ActiveCryptoConfig.sol` must stop
+referencing retired identities in step 1. `pnpm check:crypto-config` checks all identity constants
+separately from exactly admitted request identities.
 
 If a node of that release still refuses to start, it still owes work under the profile, such as
 accusation or slashing work for a failed E3. Run the previous release until that work ends. Do not

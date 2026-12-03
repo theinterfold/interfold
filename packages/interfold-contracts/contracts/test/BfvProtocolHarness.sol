@@ -35,7 +35,8 @@ contract BfvProtocolHarness {
     {
         configId = ActiveCryptoConfig.configIdForRequest(
             paramSet,
-            committeeSize
+            committeeSize,
+            bytes32(0)
         );
         params = paramSet == BfvProtocol.INSECURE_PARAM_SET
             ? BfvProtocol.INSECURE_PARAM_SET_HASH

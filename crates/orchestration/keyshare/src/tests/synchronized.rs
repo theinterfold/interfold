@@ -48,6 +48,83 @@ const PROFILE: BfvProfile = BfvProfile::SyncDecInsecure64;
 const COMMITTEE: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Minimum;
 const DEALERS: [u64; 2] = [0, 2];
 
+#[actix::test]
+async fn secure_minimum_key_collection_dispatches_native_c1_for_each_protocol() -> Result<()> {
+    let e3_id = E3id::new("2587", 31337);
+    let preset = BfvPreset::SecureThreshold8192;
+    let params = ArcBytes::from_bytes(&encode_bfv_params(&BfvParamSet::from(preset).build_arc()));
+    let rng = Arc::new(std::sync::Mutex::new(
+        rand_chacha::ChaCha20Rng::seed_from_u64(2587),
+    ));
+    for (profile, expected_count) in [
+        (
+            BfvProfile::SsSecure8192,
+            preset.search_defaults().unwrap().z as usize,
+        ),
+        (BfvProfile::SyncDecSecure8192, 1),
+    ] {
+        let selected = CiphernodeSelected {
+            params_profile: profile,
+            crypto_config_id: profile.crypto_config_id(COMMITTEE)?.into(),
+            params: params.clone(),
+            party_id: 0,
+            threshold_m: COMMITTEE.values().threshold,
+            threshold_n: COMMITTEE.values().n,
+            ..selection(&e3_id)
+        };
+        let collecting = KeyshareState::CollectingEncryptionKeys(CollectingEncryptionKeysData {
+            sk_bfv: SensitiveBytes::from_encrypted(&[1]),
+            pk_bfv: own_key(&e3_id).key.pk_bfv.clone(),
+            ciphernode_selected: selected,
+        });
+        let (mut actor, _, _, history) = build_actor(&e3_id, collecting, 7200, 7200, &[]).await?;
+        actor.params_profile = profile;
+        actor.effects_enabled = true;
+        actor.interfold_address = Address::repeat_byte(0x11);
+        actor.state.try_mutate_without_context(|mut state| {
+            state.params = params.clone();
+            Ok(state)
+        })?;
+        let cipher = actor.cipher.clone();
+        actor
+            .start()
+            .send(TypedEvent::new(
+                AllEncryptionKeysCollected {
+                    keys: vec![
+                        own_key(&e3_id).key,
+                        peer_key(&e3_id, 1).key,
+                        peer_key(&e3_id, 2).key,
+                    ],
+                },
+                test_ec(1),
+            ))
+            .await?;
+        let InterfoldEventData::ComputeRequest(ComputeRequest {
+            request: ComputeRequestKind::TrBFV(TrBFVRequest::GenPkShareAndSkSss(request)),
+            ..
+        }) = next_event(&history).await?.into_data()
+        else {
+            anyhow::bail!("key collection did not dispatch C1 for {profile}");
+        };
+        let count = request.num_ciphertexts;
+        let TrBFVResponse::GenPkShareAndSkSss(output) =
+            TrBFVRequest::GenPkShareAndSkSss(request).execute(&rng, &cipher)?
+        else {
+            anyhow::bail!("unexpected native C1 response for {profile}");
+        };
+        assert_eq!(count, expected_count, "{profile}");
+        assert_eq!(
+            output.outgoing_keys.is_some(),
+            profile == BfvProfile::SyncDecSecure8192
+        );
+        assert_eq!(
+            output.e_sm_raw.is_some(),
+            profile == BfvProfile::SsSecure8192
+        );
+    }
+    Ok(())
+}
+
 struct Setup {
     interfold: Address,
     cipher: Arc<Cipher>,
