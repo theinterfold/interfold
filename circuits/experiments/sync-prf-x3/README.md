@@ -78,6 +78,9 @@ pnpm test:sync-prf --small-x3
 cargo build --locked --release -p e3-zk-benchmarks --example micro_x3
 export E3_SYNC_CANDIDATE_COMMITTEE=small E3_SYNC_CANDIDATE_PROFILE=sync-insecure-64  # or sync-secure-8192
 export E3_X3_EXPORT="$PWD/small-x3-$E3_SYNC_CANDIDATE_PROFILE"  # must be new
+if [[ "$E3_SYNC_CANDIDATE_PROFILE" == sync-secure-8192 ]]; then
+  export BB_MSM_LEGACY=1
+fi
 for action in prove verify; do
   python3 scripts/circuits/guard-proof-rss.py target/release/examples/micro_x3 \
     --committee small "$action" "$E3_SYNC_CANDIDATE_PROFILE" "$E3_X3_EXPORT"
@@ -86,6 +89,11 @@ pnpm exec tsx scripts/circuits/render-sync-honk.ts "$E3_X3_EXPORT"
 pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts \
   test mocha --no-compile test/SynchronizedMicroX3.spec.ts
 ```
+
+For secure Small, the default MSM in bb 6.0.0 hit an internal allocation bound while writing the C6
+key. `BB_MSM_LEGACY=1` selects the
+[alternate multi-scalar multiplication implementation in that binary](https://github.com/AztecProtocol/aztec-packages/blob/0219f11d8133970df3974fe5ae65e006bf8c193a/barretenberg/cpp/src/barretenberg/ecc/scalar_multiplication/README.md).
+The C6 transcript and native shares still use x3.
 
 `verify` independently rebuilds the x3 C6 and canonical C7 and outer, then replays all twelve
 proofs. The
