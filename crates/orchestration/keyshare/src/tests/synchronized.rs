@@ -43,7 +43,7 @@ mod contribution;
 mod publication;
 #[path = "synchronized/recovery.rs"]
 mod recovery;
-pub(super) use recovery::micro_actor_request;
+pub(super) use recovery::x3_actor_request;
 
 const PROFILE: BfvProfile = BfvProfile::SyncDecInsecure64;
 const COMMITTEE: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Minimum;

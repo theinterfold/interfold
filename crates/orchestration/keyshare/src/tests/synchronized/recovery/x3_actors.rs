@@ -3,7 +3,7 @@
 //! One in-process request. The fixture supplies the registry confirmation and clock; actors
 //! keep their private DKG state and sign their own consents and decryption contributions.
 
-#[path = "micro_actors/benchmark.rs"]
+#[path = "x3_actors/benchmark.rs"]
 mod benchmark;
 
 use super::super::publication::DriveSetup;
@@ -20,18 +20,22 @@ use std::{
 };
 
 const PROFILE: BfvProfile = BfvProfile::SyncDecX3Secure8192;
-const MICRO: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Micro;
 const PROOF_TIMEOUT: Duration = Duration::from_secs(900);
 
-pub(in super::super::super) async fn micro_actor_request() -> Result<()> {
-    let shape = MICRO.values();
-    ensure!((shape.n, shape.h, shape.threshold) == (9, 5, 4));
+pub(in super::super::super) async fn x3_actor_request(
+    committee: CiphernodesCommitteeSize,
+) -> Result<()> {
+    let shape = committee.values();
+    ensure!(matches!(
+        committee,
+        CiphernodesCommitteeSize::Minimum | CiphernodesCommitteeSize::Micro
+    ));
     ensure!(!PROFILE.admission_enabled());
     let mut timings = Timings::default();
     let build = Instant::now();
     let (_work, prover) = request_prover(
         PROFILE,
-        MICRO,
+        committee,
         &CircuitName::synchronized_definitions().collect::<Vec<_>>(),
     )?;
     let actor_start = Instant::now();
@@ -49,14 +53,14 @@ pub(in super::super::super) async fn micro_actor_request() -> Result<()> {
     }
     let selection = SynchronizedDkgSelection {
         params_profile: PROFILE,
-        committee_size: MICRO,
+        committee_size: committee,
         interfold_address: controller,
         committee: signers.iter().map(|s| s.address()).collect(),
     };
     let context = SynchronizedDkgContext {
         registry: Address::repeat_byte(0x22),
         verifying_contract: Address::repeat_byte(0x33),
-        crypto_config_id: PROFILE.crypto_config_id(MICRO)?.0,
+        crypto_config_id: PROFILE.crypto_config_id(committee)?.0,
     };
     let keys = CanonicalPublicKeys::default();
     keys.remember_synchronized_selection(id.clone(), selection.clone())?;
@@ -64,13 +68,13 @@ pub(in super::super::super) async fn micro_actor_request() -> Result<()> {
     let rt = DecryptionRuntime {
         prover,
         pool: e3_task_pool::TaskPool::new(1, 1),
-        task_scope: "micro-x3".into(),
+        task_scope: format!("{committee}-x3"),
         timing: Arc::new(|_| Box::pin(async { Ok((7200, 1)) })),
     };
     let setup = Setup::for_request(
         ciphers,
         controller,
-        Configs::for_profile(PROFILE, MICRO)?,
+        Configs::for_profile(PROFILE, committee)?,
         id.clone(),
         signers,
     )?;
@@ -115,7 +119,7 @@ pub(in super::super::super) async fn micro_actor_request() -> Result<()> {
         "DKG consents and key confirmation",
         consents_start.elapsed(),
     );
-    let checked = decrypt_sum(&nodes, &id, keys, &rt, &pk, &mut timings).await?;
+    let checked = decrypt_sum(committee, &nodes, &id, keys, &rt, &pk, &mut timings).await?;
     let actor_count = nodes.len();
     for node in nodes {
         node.stop().await?;
@@ -140,6 +144,7 @@ async fn signed_dkg(
     let available = (0..setup.selected.len() as u64)
         .step_by(2)
         .collect::<BTreeSet<_>>();
+    ensure!(available.len() == setup.config.committee.values().h);
     let inputs = dealer_artifacts(&mut setup, Some(&rt.prover), &available)?;
     let roster = signed_roster(&setup, &available)?;
     let mut nodes = Vec::new();
@@ -234,6 +239,7 @@ async fn signed_dkg(
 }
 
 async fn decrypt_sum(
+    committee: CiphernodesCommitteeSize,
     nodes: &[Node],
     id: &E3id,
     keys: CanonicalPublicKeys,
@@ -261,14 +267,17 @@ async fn decrypt_sum(
     let plan = keys
         .synchronized_decryption_definition(id, PROFILE, &bytes)?
         .context("missing confirmed decryption plan")?;
-    ensure!(plan.committee() == MICRO && plan.designated().len() == MICRO.values().threshold + 1);
+    ensure!(
+        plan.committee() == committee
+            && plan.designated().len() == committee.values().threshold + 1
+    );
     let journal = EventSystem::new()
         .with_fresh_bus()
         .with_aggregate_config(AggregateConfig::new(HashMap::from([(
             AggregateId::from_chain_id(Some(id.chain_id())),
             Duration::ZERO,
         )])));
-    let bus = journal.handle()?.enable("micro-x3-plaintext");
+    let bus = journal.handle()?.enable("x3-plaintext");
     let mut bundles = Vec::new();
     let opening_start = Instant::now();
     for &owner in plan.designated() {
@@ -306,14 +315,14 @@ async fn decrypt_sum(
         keys,
         rt.clone(),
         journal.eventstore_reader()?.seq(),
-        journal.store()?.scope("micro-x3-plaintext"),
+        journal.store()?.scope("x3-plaintext"),
         true,
         true,
     )
     .start();
     let event = actix::clock::timeout(PROOF_TIMEOUT, output)
         .await
-        .context("timed out waiting for Micro plaintext")??;
+        .with_context(|| format!("timed out waiting for {committee} plaintext"))??;
     let observed = Instant::now();
     timings.record(
         "Fixed-set aggregation -> PlaintextAggregated",
@@ -329,8 +338,8 @@ async fn decrypt_sum(
     };
     ensure!(result.e3_id == *id);
     ensure!(
-        verify_saved_result(&rt.prover, &plan, &bundles, &result, "micro-x3-result")?,
-        "final proof does not bind this request's five signed C6 rows"
+        verify_saved_result(&rt.prover, &plan, &bundles, &result, "x3-result")?,
+        "final proof does not bind this request's signed C6 rows"
     );
     let [output] = result.decrypted_output.as_slice() else {
         anyhow::bail!("expected exactly one plaintext")
@@ -339,7 +348,7 @@ async fn decrypt_sum(
     ensure!(value == 37 && output[8..].iter().all(|&b| b == 0));
     timings.record("Verify request-bound plaintext", observed.elapsed());
     eprintln!(
-        "Micro x3 E3 {id}: signed DKG, verified owners {:?}, PlaintextAggregated = 37",
+        "{committee} x3 E3 {id}: signed DKG, verified owners {:?}, PlaintextAggregated = 37",
         plan.designated()
     );
     collector

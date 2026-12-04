@@ -20,13 +20,13 @@ use std::path::Path;
 
 #[path = "recovery/chain.rs"]
 mod chain;
-#[path = "recovery/micro_actors.rs"]
-mod micro_actors;
-pub(in super::super) use micro_actors::micro_actor_request;
 #[path = "recovery/publication.rs"]
 mod publication;
 #[path = "recovery/replay.rs"]
 mod replay;
+#[path = "recovery/x3_actors.rs"]
+mod x3_actors;
+pub(in super::super) use x3_actors::x3_actor_request;
 
 // These are this crate's only Sled fixtures. Close all three stores before evicting the process
 // cache; serialize the variants so one cannot evict the other's still-open database handles.

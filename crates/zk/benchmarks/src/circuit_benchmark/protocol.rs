@@ -27,7 +27,10 @@ pub(crate) struct Configuration {
 
 pub(super) enum Input<'a> {
     SsActors,
-    MicroX3Actors(&'a serde_json::Value),
+    X3Actors {
+        request_pins: &'a serde_json::Value,
+        test: &'a str,
+    },
     SavedSs(&'a serde_json::Value),
 }
 
@@ -453,7 +456,7 @@ pub(super) fn collect(
         source: match input {
             Input::SsActors => "integration_and_evm_measurements",
             Input::SavedSs(_) => "saved_folded_proof_evm_replay",
-            Input::MicroX3Actors(_) => "local_signed_dkg_actor_run",
+            Input::X3Actors { .. } => "local_signed_dkg_actor_run",
         },
         verify_gas: VerifyGas::default(),
         artifacts: BTreeMap::new(),
@@ -464,7 +467,7 @@ pub(super) fn collect(
     };
     let result = (|| -> Result<()> {
         results.artifact_stamp = match input {
-            Input::MicroX3Actors(request_pins) => request_pins.clone(),
+            Input::X3Actors { request_pins, .. } => request_pins.clone(),
             _ => validate_active(root, cfg)?,
         };
         let artifacts = match input {
@@ -486,21 +489,21 @@ pub(super) fn collect(
                     .map(|_| ())
                 },
             )?,
-            Input::MicroX3Actors(_) => {
-                anyhow::ensure!(!gas, "the Micro x3 actor benchmark ends at local plaintext");
+            Input::X3Actors { test, .. } => {
+                anyhow::ensure!(!gas, "the x3 actor benchmark ends at local plaintext");
                 let bb = cfg
                     .bb_binary
                     .as_deref()
-                    .context("missing validated BB for Micro actors")?;
+                    .context("missing validated BB for x3 actors")?;
                 results.integration.actor_export(
-                    keyshare_command(root, bb, super::micro::TEST)
+                    keyshare_command(root, bb, test)
                         .env("E3_ZK_PROVER_SKIP_FIXTURE_BUILD", "1")
                         .env(
                             "BENCHMARK_SUMMARY_OUTPUT",
                             output.join("integration_summary.json"),
                         ),
                     output,
-                    super::micro::validate_export,
+                    |document| super::x3_actors::validate_export(document, cfg.committee, test),
                 )?
             }
         };

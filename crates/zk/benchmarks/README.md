@@ -115,24 +115,26 @@ refuses to reuse a non-empty directory.
 `protocol --mode sync-x3-secure-8192 --committee micro` runs the
 [ignored Micro actor test](../../orchestration/keyshare/README.md#secure-micro-x3-actor-test) once.
 Its two folded proofs and timings come from the same checked request. Use `--dry-run` to inspect the
-selection. For a proof run with the pinned Nargo and bb:
+selection. `--committee minimum` runs the same scenario with three actors, two roster consents and
+two signed C6 contributions. Select one committee per run with the pinned Nargo and bb:
 
 ```bash
+size=minimum  # or micro
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 python3 scripts/circuits/guard-proof-rss.py \
-  pnpm bench:circuits protocol --mode sync-x3-secure-8192 --committee micro --output "$runs/micro-x3"
+  pnpm bench:circuits protocol --mode sync-x3-secure-8192 --committee "$size" --output "$runs/$size-x3"
 ```
 
 The guard prints command wall time and sampled process-tree peak RSS. `integration_summary.json`
 times private circuit compilation/keying separately from the actor run. Actor phases cover signed
-DKG, the five consents, encryption and addition under the confirmed key, signed C6 collection, and
+DKG, roster consents, encryption and addition under the confirmed key, signed C6 collection, and
 local plaintext aggregation and verification. The total includes checks and actor shutdown; the
 opening-to-`PlaintextAggregated` span includes C6 collection and aggregation. These overlapping
 times must not be added. Proof jobs run serially.
 
 As for SS `protocol`, `folded_artifacts.json` contains both public outer proofs and their public
 inputs. The x3 export identifies the compiled circuits and VKs by SHA-256. `report --input` reads
-the saved run. Micro supplies registry confirmation and chain time in-process; x3 `request`, `gas`
-and EVM `replay` are outside this actor benchmark.
+the saved run. Both sizes supply registry confirmation and chain time in-process; x3 `request`,
+`gas` and EVM `replay` are outside this actor benchmark.
 
 ## Synchronized Minimum
 

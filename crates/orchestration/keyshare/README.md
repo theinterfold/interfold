@@ -147,8 +147,10 @@ E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB="$(command -v bb)" cargo test --r
 ```
 
 For phase timings, sampled peak RSS and both public folded proofs, use the
-[Micro `protocol` benchmark](../../zk/benchmarks/README.md#secure-micro-x3-actors) in place of the
-Cargo command. It runs this same test once.
+[`protocol` benchmark](../../zk/benchmarks/README.md#secure-micro-x3-actors) in place of the Cargo
+command. It runs this same test once. For a smaller check, `--committee minimum` selects
+`minimum_syncdec_x3_signed_dkg_to_plaintext`: three actors follow the same path with two consents
+and two signed C6 contributions under the Minimum request pins.
 
 The test builds the Micro x3 request circuits in a temporary directory. Nine in-process keyshare
 actors use fresh DKG material. After checking the recursive DKG proof and all five roster consents,

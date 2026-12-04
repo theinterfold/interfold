@@ -3,12 +3,12 @@
 mod artifacts;
 mod inputs;
 mod leaf;
-mod micro;
 mod protocol;
 pub(crate) mod records;
 mod report;
 pub(crate) mod selection;
 mod synchronized;
+mod x3_actors;
 
 #[cfg(test)]
 mod tests;
@@ -223,8 +223,8 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         .unwrap_or_else(|| root.join("circuits/benchmarks/config.json"));
     let config: selection::Config = serde_json::from_slice(&fs::read(config_path)?)?;
     let mode = options.mode.as_deref().unwrap_or(&config.mode);
-    if mode == micro::PROFILE.name() {
-        return micro::execute(root, options);
+    if mode == x3_actors::PROFILE.name() {
+        return x3_actors::execute(root, options);
     }
     if matches!(mode, "sync-insecure-64" | "sync-secure-8192") {
         return synchronized::execute(root, options, mode.parse()?);
@@ -235,7 +235,7 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
     let preset = match mode {
         "insecure" => BfvPreset::InsecureThreshold64,
         "secure" => BfvPreset::SecureThreshold8192,
-        _ => bail!("Unknown benchmark mode {mode}; use insecure, secure, sync-insecure-64, sync-secure-8192, or {} (Micro protocol)", micro::PROFILE),
+        _ => bail!("Unknown benchmark mode {mode}; use insecure, secure, sync-insecure-64, sync-secure-8192, or {} (Minimum/Micro protocol)", x3_actors::PROFILE),
     };
     let active_path = root.join("circuits/bin/.active-preset.json");
     let active: serde_json::Value = match fs::read(active_path) {

@@ -403,7 +403,7 @@ pub(crate) fn render(data: &Data) -> Result<String> {
     let mode = data.metadata["benchmark_mode"]
         .as_str()
         .or_else(|| data.integration["benchmark_config"]["mode"].as_str());
-    if mode == Some(super::micro::PROFILE.name()) {
+    if mode == Some(super::x3_actors::PROFILE.name()) {
         settings(
             &mut out,
             "Request pin provenance",
@@ -518,7 +518,8 @@ fn ude_totals(out: &mut String, leaves: &[Leaf]) {
 
 fn artifact_table(out: &mut String, data: &Data) -> Result<()> {
     let decryption_only = data.gas["scope"] == "synchronized-decryption";
-    let actor_only = data.integration["benchmark_config"]["mode"] == super::micro::PROFILE.name();
+    let actor_only =
+        data.integration["benchmark_config"]["mode"] == super::x3_actors::PROFILE.name();
     *out += if actor_only {
         "\n## Local folded proofs\n"
     } else {

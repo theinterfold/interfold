@@ -29,7 +29,7 @@ fn micro_protocol_requires_a_successful_exact_child_and_its_checked_public_expor
         &dir.join("cargo"),
         r#"#!/bin/sh
 set -eu
-[ "$*" = "test --locked --release -p e3-keyshare --lib actors::threshold_keyshare::tests::micro_syncdec_x3_signed_dkg_to_plaintext -- --ignored --exact --nocapture --test-threads=1" ]
+[ "$*" = "test --locked --release -p e3-keyshare --lib actors::threshold_keyshare::tests::${EXPECTED_COMMITTEE}_syncdec_x3_signed_dkg_to_plaintext -- --ignored --exact --nocapture --test-threads=1" ]
 [ "$E3_CUSTOM_BB" = "$EXPECTED_BB" ]
 [ "$E3_ZK_PROVER_SKIP_FIXTURE_BUILD" = 1 ]
 cat "$FIXTURE" > "$BENCHMARK_SUMMARY_OUTPUT"
@@ -53,20 +53,21 @@ exit "$CHILD_EXIT"
         "folded_artifacts":{"dkg_aggregator":proof,"decryption_aggregator":proof},
     });
     let fixture = dir.join("summary.json");
-    let run = |output: &Path, child_exit: &str| {
+    let run = |committee: &str, output: &Path, child_exit: &str| {
         Command::new(env!("CARGO_BIN_EXE_e3-zk-benchmarks"))
             .args([
                 "protocol",
                 "--mode",
                 profile.name(),
                 "--committee",
-                "micro",
+                committee,
                 "--bb",
             ])
             .arg(&bb)
             .arg("--output")
             .arg(output)
             .env("EXPECTED_BB", bb.canonicalize()?)
+            .env("EXPECTED_COMMITTEE", committee)
             .env("PATH", &paths)
             .env("FIXTURE", &fixture)
             .env("CHILD_EXIT", child_exit)
@@ -75,7 +76,7 @@ exit "$CHILD_EXIT"
     let valid = serde_json::to_string(&summary)?;
     fs::write(&fixture, &valid)?;
     let success = dir.join("successful run");
-    let child = run(&success, "0")?;
+    let child = run("micro", &success, "0")?;
     assert!(
         child.status.success(),
         "{}",
@@ -91,7 +92,17 @@ exit "$CHILD_EXIT"
     let report = fs::read_to_string(success.join("report.md"))?;
     assert!(report.contains("| fixture interval | wall_clock | 2.500000 |"));
     assert!(report.contains("| plaintext | 37 |"));
-    assert!(!run(&success, "0")?.status.success());
+    assert!(!run("micro", &success, "0")?.status.success());
+
+    let mismatched = dir.join("Micro export for Minimum run");
+    assert!(!run("minimum", &mismatched, "0")?.status.success());
+    let result = read(mismatched.join("protocol_results.json"))?;
+    assert_eq!(result["complete"], false);
+    assert!(result["integration"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("not the selected minimum x3 actor test"));
+    assert!(!mismatched.join("folded_artifacts.json").exists());
 
     let mut wrong_owners = summary;
     wrong_owners["actor_result"]["owners"] = json!([0, 2, 4, 6, 6]);
@@ -102,7 +113,7 @@ exit "$CHILD_EXIT"
     ] {
         fs::write(&fixture, export)?;
         let output = dir.join(name);
-        assert!(!run(&output, code)?.status.success());
+        assert!(!run("micro", &output, code)?.status.success());
         assert_eq!(
             read(output.join("protocol_results.json"))?["complete"],
             false

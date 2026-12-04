@@ -55,7 +55,7 @@ impl Timings {
             }))
         };
         let summary = json!({
-            "integration_test": "micro_syncdec_x3_signed_dkg_to_plaintext",
+            "integration_test": format!("{committee}_syncdec_x3_signed_dkg_to_plaintext"),
             "benchmark_config": {
                 "mode": profile.name(), "committee": committee.as_str(),
                 "crypto_config_id": dkg.context.setup.crypto_config_id.to_string(),
