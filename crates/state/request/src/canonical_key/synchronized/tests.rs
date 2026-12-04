@@ -147,10 +147,12 @@ fn remember(keys: &CanonicalPublicKeys, id: &E3id, key: &CanonicalPublicKey) -> 
 }
 
 #[test]
-fn x3_signing_context_and_selection_must_join_in_either_replay_order() -> Result<()> {
+fn synchronized_signing_context_and_selection_must_join_in_either_replay_order() -> Result<()> {
+    use CiphernodesCommitteeSize::{Micro, Minimum, Small};
     let (id, mut key) = fixture();
-    let profile = BfvProfile::SyncDecX3Secure8192;
-    let selection = |size: CiphernodesCommitteeSize| SynchronizedDkgSelection {
+    let x3 = BfvProfile::SyncDecX3Secure8192;
+    let legacy = BfvProfile::SyncDecSecure8192;
+    let selection = |profile, size: CiphernodesCommitteeSize| SynchronizedDkgSelection {
         params_profile: profile,
         committee_size: size,
         interfold_address: Address::repeat_byte(6),
@@ -159,29 +161,28 @@ fn x3_signing_context_and_selection_must_join_in_either_replay_order() -> Result
             .collect(),
     };
     let mut context = authority(&mut key).context;
-    for size in [
-        CiphernodesCommitteeSize::Minimum,
-        CiphernodesCommitteeSize::Micro,
-        CiphernodesCommitteeSize::Small,
+    for (profile, size) in [
+        (legacy, Minimum),
+        (BfvProfile::SyncDecInsecure64, Minimum),
+        (x3, Minimum),
+        (x3, Micro),
+        (x3, Small),
     ] {
         context.crypto_config_id = profile.crypto_config_id(size)?.0;
         let keys = CanonicalPublicKeys::default();
         keys.remember_synchronized_context(id.clone(), context)?;
-        let other_size = if size == CiphernodesCommitteeSize::Small {
-            CiphernodesCommitteeSize::Micro
-        } else {
-            CiphernodesCommitteeSize::Small
-        };
+        let other_size = if size == Small { Micro } else { Small };
+        let other_profile = if profile == x3 { legacy } else { x3 };
         assert!(keys
-            .remember_synchronized_selection(id.clone(), selection(other_size))
+            .remember_synchronized_selection(id.clone(), selection(x3, other_size))
             .is_err());
-        keys.remember_synchronized_selection(id.clone(), selection(size))?;
+        keys.remember_synchronized_selection(id.clone(), selection(profile, size))?;
         let keys = CanonicalPublicKeys::default();
-        keys.remember_synchronized_selection(id.clone(), selection(size))?;
+        keys.remember_synchronized_selection(id.clone(), selection(profile, size))?;
         let mut wrong = context;
         for config_id in [
-            profile.crypto_config_id(other_size)?,
-            BfvProfile::SyncDecSecure8192.definition_crypto_config_id(size)?,
+            x3.crypto_config_id(other_size)?,
+            other_profile.definition_crypto_config_id(size)?,
             BfvProfile::SsSecure8192.crypto_config_id(size)?,
         ] {
             wrong.crypto_config_id = config_id.0;
