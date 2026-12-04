@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+
+//! Exercise the public CLI and its export contract without launching a prover.
+
+use anyhow::Result;
+use e3_committee::CiphernodesCommitteeSize::Micro;
+use e3_fhe_params::BfvProfile;
+use serde_json::{json, Value};
+use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+
+fn executable(path: &Path, script: &str) -> Result<()> {
+    fs::write(path, script)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
+    Ok(())
+}
+
+#[test]
+fn micro_protocol_requires_a_successful_exact_child_and_its_checked_public_export() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let dir = temp.path();
+    let bb = dir.join("selected bb");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let (_, bb_pin) = e3_zk_build::pinned_toolchain(&root)?;
+    executable(
+        &bb,
+        &format!("#!/bin/sh\n[ \"$1\" = --version ] && echo '{bb_pin}'\n"),
+    )?;
+    executable(
+        &dir.join("cargo"),
+        r#"#!/bin/sh
+set -eu
+[ "$*" = "test --locked --release -p e3-keyshare --lib actors::threshold_keyshare::tests::micro_syncdec_x3_signed_dkg_to_plaintext -- --ignored --exact --nocapture --test-threads=1" ]
+[ "$E3_CUSTOM_BB" = "$EXPECTED_BB" ]
+[ "$E3_ZK_PROVER_SKIP_FIXTURE_BUILD" = 1 ]
+cat "$FIXTURE" > "$BENCHMARK_SUMMARY_OUTPUT"
+exit "$CHILD_EXIT"
+"#,
+    )?;
+    let paths = env::join_paths(
+        std::iter::once(dir.to_path_buf()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
+    )?;
+    let profile = BfvProfile::SyncDecX3Secure8192;
+    let digest = "ae".repeat(32);
+    let proof = json!({"proof_hex":"0x01", "public_inputs_hex":format!("0x{}", "00".repeat(32)),
+        "compiled_sha256":digest, "vk_sha256":digest});
+    let summary = json!({
+        "integration_test": "micro_syncdec_x3_signed_dkg_to_plaintext",
+        "benchmark_config": {"mode":profile.name(), "committee":"micro", "crypto_config_id":profile.crypto_config_id(Micro)?.to_string(),
+            "committee_n":9, "committee_h":5, "committee_t":4, "keyshare_actors":9, "proof_aggregation_enabled":true},
+        "actor_result": {"e3_id":"synthetic", "chain_id":31337, "confirmed_public_key_hash":format!("0x{digest}"), "ciphertext_commitment":format!("0x{digest}"),
+            "owners":[0,2,4,6,8], "dealers":[0,2,4,6,8], "consents":5, "plaintext":37},
+        "phase_timings": [{"label":"fixture interval", "seconds":2.5, "metric":"wall_clock"}],
+        "folded_artifacts":{"dkg_aggregator":proof,"decryption_aggregator":proof},
+    });
+    let fixture = dir.join("summary.json");
+    let run = |output: &Path, child_exit: &str| {
+        Command::new(env!("CARGO_BIN_EXE_e3-zk-benchmarks"))
+            .args([
+                "protocol",
+                "--mode",
+                profile.name(),
+                "--committee",
+                "micro",
+                "--bb",
+            ])
+            .arg(&bb)
+            .arg("--output")
+            .arg(output)
+            .env("EXPECTED_BB", bb.canonicalize()?)
+            .env("PATH", &paths)
+            .env("FIXTURE", &fixture)
+            .env("CHILD_EXIT", child_exit)
+            .output()
+    };
+    let valid = serde_json::to_string(&summary)?;
+    fs::write(&fixture, &valid)?;
+    let success = dir.join("successful run");
+    let child = run(&success, "0")?;
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    let read = |path| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(path)?)?) };
+    let folded = read(success.join("folded_artifacts.json"))?;
+    assert_eq!(folded["folded_artifacts"], summary["folded_artifacts"]);
+    let outcome = read(success.join("protocol_results.json"))?;
+    assert_eq!(outcome["complete"], true);
+    assert!(outcome["verify_gas"]["dec"].is_null());
+    assert!(!success.join("evm-replay.log").exists());
+    let report = fs::read_to_string(success.join("report.md"))?;
+    assert!(report.contains("| fixture interval | wall_clock | 2.500000 |"));
+    assert!(report.contains("| plaintext | 37 |"));
+    assert!(!run(&success, "0")?.status.success());
+
+    let mut wrong_owners = summary;
+    wrong_owners["actor_result"]["owners"] = json!([0, 2, 4, 6, 6]);
+    for (name, code, export) in [
+        ("child failed", "1", valid),
+        ("wrong owners", "0", serde_json::to_string(&wrong_owners)?),
+        ("truncated", "0", "{".into()),
+    ] {
+        fs::write(&fixture, export)?;
+        let output = dir.join(name);
+        assert!(!run(&output, code)?.status.success());
+        assert_eq!(
+            read(output.join("protocol_results.json"))?["complete"],
+            false
+        );
+        assert!(!output.join("folded_artifacts.json").exists());
+        assert!(
+            fs::read_to_string(output.join("report.md"))?.contains("Actor benchmark incomplete")
+        );
+    }
+    Ok(())
+}

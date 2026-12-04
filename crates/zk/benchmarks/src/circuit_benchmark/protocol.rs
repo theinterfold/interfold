@@ -25,6 +25,12 @@ pub(crate) struct Configuration {
     pub bb_binary: Option<PathBuf>,
 }
 
+pub(super) enum Input<'a> {
+    SsActors,
+    MicroX3Actors(&'a serde_json::Value),
+    SavedSs(&'a serde_json::Value),
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct Outcome {
     pub measurement: Stage,
@@ -48,12 +54,36 @@ impl Outcome {
         self.error = result.as_ref().err().map(|error| format!("{error:#}"));
         result
     }
+
+    fn actor_export(
+        &mut self,
+        command: &mut Command,
+        output: &Path,
+        validate: impl FnOnce(&serde_json::Value) -> Result<()>,
+    ) -> Result<FoldedArtifacts> {
+        self.execute(command, &output.join("integration.log"))?;
+        let export = read_json(&output.join("integration_summary.json")).and_then(|document| {
+            validate(&document)?;
+            if summary(&document)["benchmark_config"]["proof_aggregation_enabled"] != true {
+                bail!("Integration export has proof aggregation disabled");
+            }
+            folded(&document)
+        });
+        if let Err(error) = &export {
+            self.export_failure(error);
+        }
+        export
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct ProofArtifact {
     pub proof_hex: String,
     pub public_inputs_hex: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compiled_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vk_sha256: Option<String>,
 }
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct FoldedArtifacts {
@@ -133,14 +163,16 @@ pub(crate) fn configuration(
     committee: Option<&str>,
     jobs: usize,
 ) -> Result<Configuration> {
-    let cfg = &summary(document)["benchmark_config"];
-    let stored_mode = cfg["mode"]
+    let document = summary(document);
+    let cfg = &document["benchmark_config"];
+    let stored_preset = cfg["bfv_preset_subdir"]
         .as_str()
-        .or_else(|| match cfg["bfv_preset_subdir"].as_str() {
-            Some("insecure-64") => Some("insecure"),
-            Some("secure-8192") => Some("secure"),
-            _ => None,
-        });
+        .or_else(|| document["preset"].as_str());
+    let stored_mode = cfg["mode"].as_str().or_else(|| match stored_preset {
+        Some("insecure-64") => Some("insecure"),
+        Some("secure-8192") => Some("secure"),
+        _ => None,
+    });
     if let (Some(requested), Some(stored)) = (mode, stored_mode) {
         if requested != stored {
             bail!("Replay mode {requested} disagrees with exported mode {stored}");
@@ -154,13 +186,13 @@ pub(crate) fn configuration(
         "secure" => "secure-8192",
         _ => bail!("Mode must be insecure or secure"),
     };
-    if cfg["bfv_preset_subdir"]
-        .as_str()
-        .is_some_and(|stored| stored != preset)
-    {
+    if stored_preset.is_some_and(|stored| stored != preset) {
         bail!("Exported preset disagrees with its benchmark mode");
     }
-    let stored_committee = if let Some(name) = cfg["committee"].as_str() {
+    let stored_committee = if let Some(name) = cfg["committee"]
+        .as_str()
+        .or_else(|| document["committee"].as_str())
+    {
         Some(name.parse::<CiphernodesCommitteeSize>()?)
     } else {
         ["minimum", "micro", "small", "large"]
@@ -252,22 +284,13 @@ pub(crate) fn validate_active(root: &Path, cfg: &Configuration) -> Result<serde_
     Ok(stamp)
 }
 
-fn system_command(root: &Path, cfg: &Configuration, test: &str) -> Result<Command> {
-    let bb = cfg
-        .bb_binary
-        .as_deref()
-        .context("Integration requires the runner's validated BB selection")?;
+fn release_test(root: &Path, bb: &Path, target: &[&str], test: &str) -> Command {
     let mut command = Command::new("cargo");
     command
+        .args(["test", "--locked", "--release", "-p"])
+        .args(target)
+        .arg(test)
         .args([
-            "test",
-            "--locked",
-            "--release",
-            "-p",
-            "e3-tests",
-            "--test",
-            "integration",
-            test,
             "--",
             "--ignored",
             "--exact",
@@ -275,8 +298,27 @@ fn system_command(root: &Path, cfg: &Configuration, test: &str) -> Result<Comman
             "--test-threads=1",
         ])
         .current_dir(root)
+        .env("E3_CUSTOM_BB", bb);
+    command
+}
+
+pub(super) fn keyshare_command(root: &Path, bb: &Path, test: &str) -> Command {
+    let mut command = release_test(root, bb, &["e3-keyshare", "--lib"], test);
+    command.env(
+        "RUST_MIN_STACK",
+        std::env::var_os("RUST_MIN_STACK").unwrap_or_else(|| "16777216".into()),
+    );
+    command
+}
+
+fn system_command(root: &Path, cfg: &Configuration, test: &str) -> Result<Command> {
+    let bb = cfg
+        .bb_binary
+        .as_deref()
+        .context("Integration requires the runner's validated BB selection")?;
+    let mut command = release_test(root, bb, &["e3-tests", "--test", "integration"], test);
+    command
         .env("BENCHMARK_MODE", &cfg.mode)
-        .env("E3_CUSTOM_BB", bb)
         .env("CIPHERNODE_SKIP_PROOF_AGGREGATION", "false")
         .env("BENCHMARK_MULTITHREAD_JOBS", cfg.jobs.to_string());
     Ok(command)
@@ -398,20 +440,20 @@ struct Results {
     complete: bool,
 }
 
-pub(crate) fn collect(
+pub(super) fn collect(
     root: &Path,
     output: &Path,
     cfg: &Configuration,
     gas: bool,
-    existing: Option<&serde_json::Value>,
+    input: Input<'_>,
 ) -> Result<()> {
     let mut results = Results {
         schema_version: 2,
         artifact_stamp: serde_json::Value::Null,
-        source: if existing.is_some() {
-            "saved_folded_proof_evm_replay"
-        } else {
-            "integration_and_evm_measurements"
+        source: match input {
+            Input::SsActors => "integration_and_evm_measurements",
+            Input::SavedSs(_) => "saved_folded_proof_evm_replay",
+            Input::MicroX3Actors(_) => "local_signed_dkg_actor_run",
         },
         verify_gas: VerifyGas::default(),
         artifacts: BTreeMap::new(),
@@ -421,34 +463,47 @@ pub(crate) fn collect(
         complete: false,
     };
     let result = (|| -> Result<()> {
-        results.artifact_stamp = validate_active(root, cfg)?;
-        let document = if let Some(document) = existing {
-            document.clone()
-        } else {
-            results.integration.execute(
-                &mut integration_command(root, output, cfg)?,
-                &output.join("integration.log"),
-            )?;
-            let export = (|| -> Result<serde_json::Value> {
-                let document = read_json(&output.join("integration_summary.json"))?;
-                configuration(
-                    &document,
-                    Some(&cfg.mode),
-                    Some(&cfg.committee.to_string()),
-                    cfg.jobs,
-                )?;
-                if summary(&document)["benchmark_config"]["proof_aggregation_enabled"] != true {
-                    bail!("Integration export has proof aggregation disabled");
-                }
-                folded(&document)?;
-                Ok(document)
-            })();
-            if let Err(error) = &export {
-                results.integration.export_failure(error);
-            }
-            export?
+        results.artifact_stamp = match input {
+            Input::MicroX3Actors(request_pins) => request_pins.clone(),
+            _ => validate_active(root, cfg)?,
         };
-        let artifacts = folded(&document)?;
+        let artifacts = match input {
+            Input::SavedSs(document) => {
+                let artifacts = folded(document)?;
+                write_json(&output.join("integration_summary.json"), summary(document))?;
+                artifacts
+            }
+            Input::SsActors => results.integration.actor_export(
+                &mut integration_command(root, output, cfg)?,
+                output,
+                |document| {
+                    configuration(
+                        document,
+                        Some(&cfg.mode),
+                        Some(cfg.committee.as_str()),
+                        cfg.jobs,
+                    )
+                    .map(|_| ())
+                },
+            )?,
+            Input::MicroX3Actors(_) => {
+                anyhow::ensure!(!gas, "the Micro x3 actor benchmark ends at local plaintext");
+                let bb = cfg
+                    .bb_binary
+                    .as_deref()
+                    .context("missing validated BB for Micro actors")?;
+                results.integration.actor_export(
+                    keyshare_command(root, bb, super::micro::TEST)
+                        .env("E3_ZK_PROVER_SKIP_FIXTURE_BUILD", "1")
+                        .env(
+                            "BENCHMARK_SUMMARY_OUTPUT",
+                            output.join("integration_summary.json"),
+                        ),
+                    output,
+                    super::micro::validate_export,
+                )?
+            }
+        };
         results
             .artifacts
             .insert("dkg".into(), artifact_measures(&artifacts.dkg_aggregator)?);
@@ -456,9 +511,6 @@ pub(crate) fn collect(
             "dec".into(),
             artifact_measures(&artifacts.decryption_aggregator)?,
         );
-        if existing.is_some() {
-            write_json(&output.join("integration_summary.json"), summary(&document))?;
-        }
         let folded_path = output.join("folded_artifacts.json");
         write_json(
             &folded_path,
@@ -521,7 +573,7 @@ pub(crate) fn replay(
         let document = read_json(&path)?;
         let cfg = configuration(&document, mode, committee, 1)?;
         folded(&document)?;
-        collect(root, output, &cfg, true, Some(&document))
+        collect(root, output, &cfg, true, Input::SavedSs(&document))
     })();
     if let Err(error) = &result {
         if !output.join("protocol_results.json").exists() {

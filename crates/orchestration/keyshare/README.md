@@ -146,6 +146,10 @@ With the pinned `nargo` and `bb` on `PATH`, run this opt-in test from the worksp
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB="$(command -v bb)" cargo test --release --locked -p e3-keyshare --lib micro_syncdec_x3_signed_dkg_to_plaintext -- --ignored --nocapture
 ```
 
+For phase timings, sampled peak RSS and both public folded proofs, use the
+[Micro `protocol` benchmark](../../zk/benchmarks/README.md#secure-micro-x3-actors) in place of the
+Cargo command. It runs this same test once.
+
 The test builds the Micro x3 request circuits in a temporary directory. Nine in-process keyshare
 actors use fresh DKG material. After checking the recursive DKG proof and all five roster consents,
 the fixture supplies registry confirmation and encrypts `19` and `18` under the confirmed key. The
