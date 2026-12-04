@@ -6,6 +6,7 @@ use clap::{Parser, ValueEnum};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_events::Proof;
 use e3_fhe_params::{BfvPreset, BfvProfile};
+use e3_zk_build::synchronized_x3::{build_request_dkg, StagedSources};
 use e3_zk_config::{
     synchronized::{public_signals::PublicSignals, Configs},
     CircuitName::{
@@ -38,6 +39,8 @@ enum Action {
     Verify,
     /// Derive candidate VK pins for the exact request identity without making proofs or archives.
     RequestPins,
+    /// Build the signed-DKG graph in a new private directory for proof qualification or replay.
+    RequestDkg,
 }
 
 #[derive(Parser)]
@@ -66,35 +69,6 @@ fn run(command: &mut Command) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?)
 }
 
-fn stage_library(
-    root: &Path,
-    work: &Path,
-    namespace: &str,
-    committee: CiphernodesCommitteeSize,
-    secure: BfvProfile,
-) -> Result<PathBuf> {
-    let lib = work.join(namespace);
-    let mode = if namespace == X3 { "lib" } else { "legacy-lib" };
-    run(Command::new("python3")
-        .arg(root.join("circuits/experiments/sync-prf-x3/stage.py"))
-        .arg(mode)
-        .arg(&lib))?;
-    // Both profiles use the outer's degree-64 import for T and row width.
-    for profile in [BfvProfile::SyncDecInsecure64, secure] {
-        let config = if profile.supports_committee(committee) {
-            Configs::for_profile(profile, committee)?
-        } else {
-            Configs::for_offline_candidate(profile, committee)?
-        };
-        let source = config.source_path();
-        fs::write(
-            lib.join(Path::new(&source).strip_prefix("circuits/lib")?),
-            config.render()?,
-        )?;
-    }
-    Ok(lib)
-}
-
 struct Circuit {
     role: CircuitName,
     compiled: PathBuf,
@@ -104,59 +78,25 @@ struct Circuit {
 
 impl Circuit {
     fn compile(
-        root: &Path,
-        lib: &Path,
+        sources: &StagedSources<'_>,
         prover: &ZkProver,
         namespace: &str,
         profile: BfvProfile,
         role: CircuitName,
     ) -> Result<Self> {
-        let source = root.join("circuits/bin").join(
-            role.source_path(profile)
-                .context("missing synchronized entry point")?,
-        );
-        let package = tempfile::tempdir()?;
-        fs::create_dir(package.path().join("src"))?;
-        fs::copy(
-            source.join("src/main.nr"),
-            package.path().join("src/main.nr"),
-        )?;
-        let mut manifest: toml::Value =
-            toml::from_str(&fs::read_to_string(source.join("Nargo.toml"))?)?;
-        manifest["dependencies"]["lib"]["path"] = toml::Value::String(lib.to_string_lossy().into());
-        fs::write(
-            package.path().join("Nargo.toml"),
-            toml::to_string(&manifest)?,
-        )?;
-        let start = Instant::now();
-        run(Command::new("nargo")
-            .arg("compile")
-            .current_dir(package.path()))?;
         let variant = role
             .synchronized_variant()
             .context("missing verifier target")?;
-        let dest = prover
-            .circuits_dir(variant, namespace)
-            .join(role.dir_path());
-        fs::create_dir_all(&dest)?;
-        let name = format!("{}.json", role.as_str());
-        let compiled = dest.join(&name);
-        fs::copy(package.path().join("target").join(name), &compiled)?;
-        run(Command::new(prover.bb_binary())
-            .args(["write_vk", "-t", variant.verifier_target(), "-b"])
-            .arg(&compiled)
-            .arg("-o")
-            .arg(package.path()))?;
-        let key = fs::read(package.path().join("vk"))?;
-        fs::write(compiled.with_extension("vk"), &key)?;
-        let hash: [u8; 32] = fs::read(package.path().join("vk_hash"))?
+        let compiled = sources.compile(
+            prover.bb_binary(),
+            &prover.circuits_dir(variant, namespace),
+            profile,
+            role,
+        )?;
+        let key = fs::read(compiled.with_extension("vk"))?;
+        let hash = fs::read(compiled.with_extension("vk_hash"))?
             .try_into()
             .map_err(|_| anyhow::anyhow!("invalid VK hash length"))?;
-        eprintln!(
-            "{profile} {namespace} {role}: compiled and keyed in {:.2}s; VK 0x{}",
-            start.elapsed().as_secs_f64(),
-            hex::encode(hash)
-        );
         Ok(Self {
             role,
             compiled,
@@ -252,17 +192,11 @@ fn read_proof(prover: &ZkProver, file: &Path, role: CircuitName) -> Result<Proof
     Ok(proof)
 }
 
-fn request_pins(
-    root: &Path,
-    work: &Path,
-    prover: &ZkProver,
-    cfg: &Configs,
-    output: &Path,
-) -> Result<()> {
+fn request_pins(root: &Path, prover: &ZkProver, cfg: &Configs, output: &Path) -> Result<()> {
     ensure!(!output.exists(), "request-pins requires a new JSON file");
     let provenance = e3_zk_build::x3_request_provenance(root, cfg.committee)?;
-    let lib = stage_library(root, work, X3, cfg.committee, cfg.profile)?;
-    let compile = |role| Circuit::compile(root, &lib, prover, X3, cfg.profile, role);
+    let sources = StagedSources::new(root, cfg.committee, cfg.profile, true)?;
+    let compile = |role| Circuit::compile(&sources, prover, X3, cfg.profile, role);
     let hash = |value: [u8; 32]| format!("0x{}", hex::encode(value));
     let child_pin = |role| -> Result<_> {
         let circuit = compile(role)?;
@@ -275,18 +209,15 @@ fn request_pins(
         "provenance": provenance,
         "c6": child_pin(C6)?, "c7": child_pin(C7)?,
     });
-    // Secure Small needs the grouped dealer join. Never pin the Minimum/Micro direct tree for it.
-    if cfg.committee != CiphernodesCommitteeSize::Small {
-        let mut keys = std::collections::HashMap::new();
-        for role in CircuitName::SYNCHRONIZED_DKG {
-            if role != CircuitName::DkgAggregator {
-                let circuit = compile(role)?;
-                keys.insert(role, (circuit.key, circuit.hash));
-            }
+    let mut keys = std::collections::HashMap::new();
+    for role in CircuitName::synchronized_dkg(cfg.committee) {
+        if role != CircuitName::DkgAggregator {
+            let circuit = compile(role)?;
+            keys.insert(role, (circuit.key, circuit.hash));
         }
-        let [tree, c5] = e3_zk_build::publication_pins(&keys)?;
-        record["dkg"] = serde_json::json!({"tree": hash(tree), "c5": hash(c5)});
     }
+    let dkg = e3_zk_build::publication_keys(cfg.committee, &keys)?;
+    record["dkg"] = serde_json::json!({"tree": hash(dkg.tree()?), "c5": hash(dkg.c5.hash)});
     ensure!(
         record["provenance"] == e3_zk_build::x3_request_provenance(root, cfg.committee)?,
         "request inputs changed during key derivation"
@@ -318,11 +249,25 @@ fn main() -> Result<()> {
         );
     }
     let root = e3_zk_prover::test_utils::workspace_root();
-    let work = tempfile::tempdir()?;
+    let cfg = match action {
+        Action::RequestPins | Action::RequestDkg => {
+            ensure!(
+                profile == BfvProfile::SyncDecX3Secure8192,
+                "expected the x3 request profile"
+            );
+            Configs::for_profile(profile, committee)?
+        }
+        Action::Prove | Action::Verify => Configs::for_offline_candidate(profile, committee)?,
+    };
     let bb =
         std::env::var_os("E3_CUSTOM_BB").context("set E3_CUSTOM_BB to the pinned bb executable")?;
+    let bb = fs::canonicalize(bb)?;
+    if action == Action::RequestDkg {
+        return build_request_dkg(root, &cfg, &bb, &directory);
+    }
+    let work = tempfile::tempdir()?;
     let backend = ZkBackend::new(
-        BBPath::Custom(fs::canonicalize(bb)?),
+        BBPath::Custom(bb),
         work.path().join("artifacts"),
         work.path().join("work"),
     );
@@ -338,19 +283,8 @@ fn main() -> Result<()> {
         "wrong nargo or bb version"
     );
     if action == Action::RequestPins {
-        ensure!(
-            profile == BfvProfile::SyncDecX3Secure8192,
-            "expected the x3 request profile"
-        );
-        return request_pins(
-            root,
-            work.path(),
-            &prover,
-            &Configs::for_profile(profile, committee)?,
-            &directory,
-        );
+        return request_pins(root, &prover, &cfg, &directory);
     }
-    let cfg = Configs::for_offline_candidate(profile, committee)?;
     let roster = candidate_roster(committee)?;
     let owners = &roster[..=committee.values().threshold];
     if action == Action::Prove {
@@ -386,30 +320,18 @@ fn main() -> Result<()> {
                     .to_string(),
         "mismatched legacy comparison manifest or toolchain"
     );
-    let x3_lib = stage_library(
-        root,
-        work.path(),
-        X3,
-        committee,
-        BfvProfile::SyncDecSecure8192,
-    )?;
-    let c6 = Circuit::compile(root, &x3_lib, &prover, X3, profile, C6)?;
+    let x3_lib = StagedSources::new(root, committee, BfvProfile::SyncDecSecure8192, true)?;
+    let c6 = Circuit::compile(&x3_lib, &prover, X3, profile, C6)?;
     c6.check_legacy_pin(&manifest, false)?;
     // C7 and the outer do not use the PRF. Rebuild them from the canonical library on replay.
     let lib = if action == Action::Verify {
-        stage_library(
-            root,
-            work.path(),
-            LEGACY,
-            committee,
-            BfvProfile::SyncDecSecure8192,
-        )?
+        StagedSources::new(root, committee, BfvProfile::SyncDecSecure8192, false)?
     } else {
         x3_lib
     };
-    let c7 = Circuit::compile(root, &lib, &prover, X3, profile, C7)?;
+    let c7 = Circuit::compile(&lib, &prover, X3, profile, C7)?;
     c7.check_legacy_pin(&manifest, legacy_profile == profile)?;
-    let outer = Circuit::compile(root, &lib, &prover, X3, profile, Outer)?;
+    let outer = Circuit::compile(&lib, &prover, X3, profile, Outer)?;
     outer.check_legacy_pin(&manifest, true)?;
     let owner_path = |id| directory.join(format!("c6-owner-{id}.json"));
     let c7_path = directory.join("c7.json");
@@ -444,7 +366,7 @@ fn main() -> Result<()> {
         let root_proof = outer.prove(&prover, input, &outer_path)?;
         (aggregate, root_proof)
     } else {
-        let legacy = Circuit::compile(root, &lib, &prover, LEGACY, legacy_profile, C6)?;
+        let legacy = Circuit::compile(&lib, &prover, LEGACY, legacy_profile, C6)?;
         legacy.check_legacy_pin(&manifest, true)?;
         for &owner in owners {
             let proof = read_proof(&prover, &owner_path(owner), C6)?;

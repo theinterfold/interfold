@@ -132,6 +132,9 @@ impl PublicationKeys {
         };
         if let Some(expected) = expected {
             let inputs = keys.inputs();
+            if let Some(group) = children.c3_group {
+                group.validate_recursive_honk()?;
+            }
             for key in [
                 children.c0,
                 children.c1,
@@ -274,4 +277,67 @@ pub(super) fn verify_publication_result(
         key_bundles: expected.key_bundles.to_vec(),
         pk_commitment: pk,
     }))
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires E3_X3_DKG_REBUILD with the secure Small request-dkg keys"]
+fn small_publication_checks_installed_group_and_c5_keys() -> Result<()> {
+    use crate::{BBPath, ZkBackend};
+    use e3_committee::CiphernodesCommitteeSize::Small;
+    use std::{fs, path::PathBuf};
+    use CircuitName::{DkgAggregator, NodeFold, PkAggregation, SynchronizedC3Group};
+
+    let profile = BfvProfile::SyncDecX3Secure8192;
+    let config = Configs::for_profile(profile, Small)?;
+    let namespace = profile.artifacts_dir_for_committee(Small)?;
+    let rebuilt = PathBuf::from(std::env::var_os("E3_X3_DKG_REBUILD").context("missing rebuild")?)
+        .join(&namespace);
+    let temp = tempfile::tempdir()?;
+    let installed = temp.path().join("artifacts");
+    let prover = ZkProver::new(&ZkBackend::new(
+        BBPath::Default(temp.path().join("bb")),
+        installed.clone(),
+        temp.path().join("work"),
+    ));
+    let stem = |role: CircuitName| {
+        let variant = role.synchronized_variant().unwrap();
+        PathBuf::from(variant.as_str())
+            .join(role.dir_path())
+            .join(role.as_str())
+    };
+    let copy = |source, target, suffix: &str| -> Result<()> {
+        let dest = installed
+            .join(&namespace)
+            .join(stem(target))
+            .with_extension(suffix);
+        fs::create_dir_all(dest.parent().unwrap())?;
+        fs::copy(rebuilt.join(stem(source)).with_extension(suffix), dest)?;
+        Ok(())
+    };
+    for role in CircuitName::synchronized_dkg(Small) {
+        if role != DkgAggregator {
+            copy(role, role, "vk")?;
+            copy(role, role, "vk_hash")?;
+        }
+    }
+    PublicationKeys::load(&prover, &config)?;
+    for role in [SynchronizedC3Group, PkAggregation] {
+        copy(NodeFold, role, "vk")?;
+        let load_error = || {
+            PublicationKeys::load(&prover, &config)
+                .err()
+                .expect("substitute key accepted")
+        };
+        assert!(load_error()
+            .to_string()
+            .contains("VK does not match its hash"));
+        copy(NodeFold, role, "vk_hash")?;
+        assert!(load_error()
+            .to_string()
+            .contains("differs from the x3 request pins"));
+        copy(role, role, "vk")?;
+        copy(role, role, "vk_hash")?;
+    }
+    Ok(())
 }

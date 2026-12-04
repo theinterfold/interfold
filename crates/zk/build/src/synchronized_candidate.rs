@@ -5,7 +5,7 @@ use crate::{artifacts, identity, run, write_json, CommitteeSelection, Operation,
 use alloy_primitives::{Bytes, B256, U256};
 use anyhow::{ensure, Context, Result};
 use ark_ff::PrimeField;
-use e3_committee::CiphernodesCommitteeSize::Minimum;
+use e3_committee::CiphernodesCommitteeSize::{self, Minimum, Small};
 use e3_fhe_params::BfvProfile;
 use e3_zk_config::CircuitName;
 use serde::Deserialize;
@@ -73,10 +73,22 @@ impl Operation {
     }
 }
 
-/// Commit to the complete direct signed-DKG key tree and C5, independently of any proof.
-pub fn publication_pins(keys: &BuiltKeys) -> Result<[[u8; 32]; 2]> {
+/// Validate the complete key set for the selected dealer graph before deriving either pin.
+pub fn publication_keys(
+    committee: CiphernodesCommitteeSize,
+    keys: &BuiltKeys,
+) -> Result<e3_zk_witness::synchronized::publication::VerificationKeys<'_>> {
     use e3_zk_witness::synchronized::{provenance, publication};
     use CircuitName::*;
+    ensure!(
+        committee != CiphernodesCommitteeSize::Large,
+        "no signed-DKG candidate for Large"
+    );
+    // The publication verifier itself is external to the descendant tree.
+    ensure!(
+        keys.len() == CircuitName::synchronized_dkg(committee).len() - 1,
+        "wrong number of signed-DKG descendant keys for {committee}"
+    );
     let key = |role| -> Result<provenance::VerificationKey<'_>> {
         let (fields, hash) = keys
             .get(&role)
@@ -93,15 +105,23 @@ pub fn publication_pins(keys: &BuiltKeys) -> Result<[[u8; 32]; 2]> {
         c1: key(PkGeneration)?,
         c2: key(SkShareComputation)?,
         c3: key(ShareEncryption)?,
+        c3_group: (committee == Small)
+            .then(|| key(SynchronizedC3Group))
+            .transpose()?,
         c4: key(DkgShareDecryption)?,
         node: key(NodeFold)?,
     }
     .setup_tree()?;
-    let publication = publication::VerificationKeys {
+    Ok(publication::VerificationKeys {
         setup: key(NodesFold)?,
         descendants,
         c5: key(PkAggregation)?,
-    };
+    })
+}
+
+/// Commit to a direct Minimum/Micro signed-DKG tree and C5, independently of any proof.
+pub fn publication_pins(keys: &BuiltKeys) -> Result<[[u8; 32]; 2]> {
+    let publication = publication_keys(Minimum, keys)?;
     Ok([publication.tree()?, publication.c5.hash])
 }
 
@@ -285,6 +305,31 @@ fn check_dkg_manifest(mut recorded: Value, mut rebuilt: Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_pins_require_exactly_the_selected_descendants() {
+        use ark_ff::BigInteger;
+        use CircuitName::{DecryptionAggregator, DkgAggregator, SynchronizedC3Group};
+
+        let hash = e3_safe::bb_poseidon2_hash(&[ark_bn254::Fr::from(0u8); 115]);
+        let key = (
+            vec![0; 115 * 32],
+            hash.into_bigint().to_bytes_be().try_into().unwrap(),
+        );
+        let mut keys: BuiltKeys = CircuitName::synchronized_dkg(Small)
+            .into_iter()
+            .filter(|&role| role != DkgAggregator)
+            .map(|role| (role, key.clone()))
+            .collect();
+        assert!(publication_keys(Small, &keys).is_ok());
+        assert!(publication_keys(Minimum, &keys).is_err());
+        keys.insert(DecryptionAggregator, key);
+        assert!(publication_keys(Small, &keys).is_err());
+        keys.remove(&DecryptionAggregator);
+        keys.remove(&SynchronizedC3Group);
+        assert!(publication_keys(Small, &keys).is_err());
+        assert!(publication_keys(Minimum, &keys).is_ok());
+    }
 
     #[test]
     fn qualification_preserves_source_provenance_but_rejects_artifact_drift() {
