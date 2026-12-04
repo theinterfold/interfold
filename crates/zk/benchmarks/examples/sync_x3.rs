@@ -5,7 +5,7 @@ use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_events::Proof;
-use e3_fhe_params::BfvProfile;
+use e3_fhe_params::{BfvPreset, BfvProfile};
 use e3_zk_config::{
     synchronized::{public_signals::PublicSignals, Configs},
     CircuitName::{
@@ -252,6 +252,14 @@ fn main() -> Result<()> {
         committee,
         directory,
     } = Options::parse();
+    if committee == CiphernodesCommitteeSize::Small
+        && profile.threshold_preset() == BfvPreset::SecureThreshold8192
+    {
+        ensure!(
+            std::env::var("BB_MSM_LEGACY").as_deref() == Ok("1"),
+            "secure Small requires BB_MSM_LEGACY=1 with bb 6.0.0"
+        );
+    }
     let cfg = Configs::for_offline_candidate(profile, committee)?;
     let roster = candidate_roster(committee)?;
     let owners = &roster[..=committee.values().threshold];
