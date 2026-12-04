@@ -90,6 +90,11 @@ the request selects `CommitmentX3` at share production, import and reconstructio
 polynomial alone identifies neither the PRF nor its ciphertext. Its signed C6, the request's child
 VK and the confirmed ciphertext and setup bind it to that request.
 
+The signing-context/selection check also applies to legacy synchronized Minimum. Whichever arrives
+second must match the first one's profile and committee. On C6 preparation the serialized ciphertext
+must match the confirmed publication's Keccak even when the plan is already cached. Valid legacy
+records keep their encoding; a conflicting context or ciphertext is rejected on replay.
+
 **Fixed-set runtime policy (#2460, pending independent review).** For synchronized Minimum the node
 can derive a read-only C6 plan from confirmed `CiphertextReady`, the confirmed registry setup, and
 the ciphertext publication (inline or DA reference). A local DA result can supply bytes but cannot
