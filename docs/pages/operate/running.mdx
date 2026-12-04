@@ -125,9 +125,11 @@ chains:
   </Tabs.Tab>
 </Tabs>
 
-While Avail Turing is down, the Sepolia CRISP program uses a mock data-availability verifier. Nodes
-that serve it use `data_availability: { mode: mock_http, rpc_url: <CRISP server>/availability }`
-instead of the Avail block above.
+Every node on Sepolia must use `mode: avail` with a Turing RPC, as in the block above. A node on
+`mock_http` cannot fetch the outputs of an E3 and stalls decryption. A chain has one
+data-availability reader, so do not mix modes on one node. VectorX proves Avail blocks to Sepolia
+with a lag of about 2 hours, so the result of a CRISP round arrives a few hours after its input
+window closes.
 
 The node applies these rules when it loads the file:
 

@@ -549,9 +549,9 @@ chains:
 ```
 
 The DAppNode package uses `https://avail-rpc.publicnode.com/` for chain 1 and
-`https://turing-rpc.avail.so/rpc` for Sepolia. The `mock_http` mode is for local tests. Make the
-change while the node is stopped. See
-[Data availability](/reference/configuration#data-availability) for the keys.
+`https://turing-rpc.avail.so/rpc` for Sepolia. The `mock_http` mode is for local tests. A Sepolia
+node on `mock_http` cannot fetch outputs and stalls decryption. Make the change while the node is
+stopped. See [Data availability](/reference/configuration#data-availability) for the keys.
 
 ## Next steps
 
