@@ -32,7 +32,16 @@ const committee = process.env.E3_SYNC_CANDIDATE_COMMITTEE ?? "micro";
           "utf8",
         ),
       );
-      const [legacyC6, c7, outer] = manifest.circuits;
+      const byPath = (path: string) => {
+        const matches = manifest.circuits.filter(
+          (entry: { path: string }) => entry.path === path,
+        );
+        expect(matches, path).to.have.length(1);
+        return matches[0];
+      };
+      const legacyC6 = byPath("recursive/threshold/share_decryption");
+      const c7 = byPath("recursive/threshold/decrypted_shares_aggregation");
+      const outer = byPath("evm/recursive_aggregation/decryption_aggregator");
       const source = "SynchronizedHonk.sol";
       const solidity = readFileSync(join(fixture!, source), "utf8");
       expect(createHash("sha256").update(solidity).digest("hex")).to.equal(
