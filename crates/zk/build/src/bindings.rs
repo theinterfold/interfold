@@ -170,6 +170,24 @@ pub fn sync(root: &Path, check: bool) -> Result<()> {
         }
         changes.push((path, expected));
     }
+    for (committee, embedded) in X3RequestPins::RECORDS {
+        let path = root.join(format!(
+            "circuits/experiments/sync-prf-x3/request-pins/{committee}.json"
+        ));
+        let record = fs::read_to_string(&path)
+            .with_context(|| format!("Read x3 request pins {}", path.display()))?;
+        anyhow::ensure!(
+            record == embedded,
+            "x3 request pins for {committee} differ from this builder"
+        );
+        let json: serde_json::Value = serde_json::from_str(embedded)?;
+        let expected =
+            crate::identity::x3_request_provenance_with_updates(root, committee, &changes)?;
+        anyhow::ensure!(
+            json["provenance"] == expected,
+            "stale x3 request pins for {committee}; rederive the keys with request-pins"
+        );
+    }
     crate::configuration::publish_changes(changes)
 }
 
@@ -183,6 +201,8 @@ mod tests {
         let root = temp.path();
         assert!(sync(root, true).is_err());
         assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        crate::tests::seed_sync_sources(&repo, root);
         sync(root, false).unwrap();
         for name in ["ActiveCryptoConfig.sol", "BfvDecryptionLayout.sol"] {
             fs::write(
@@ -217,5 +237,55 @@ mod tests {
             assert_eq!(crate::tests::snapshot(root), before);
             fs::write(&path, expected).unwrap();
         }
+    }
+
+    #[test]
+    fn x3_request_bindings_require_current_sources_tool_pins_and_embedded_records() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        crate::tests::seed_sync_sources(&repo, root);
+        for (input, replacement) in [
+            ("circuits/experiments/sync-prf-x3/x3.nr", "changed PRF"),
+            (
+                "circuits/experiments/sync-prf-x3/stage.py",
+                "# changed staging",
+            ),
+            (
+                "circuits/bin/synchronized_secure/threshold/share_decryption/src/main.nr",
+                "fn main() {}",
+            ),
+            (
+                "crates/zk/prover/Cargo.toml",
+                r#"nargo = { git = "https://github.com/noir-lang/noir", tag = "v0.0.0" }"#,
+            ),
+            (
+                "crates/zk/prover/versions.json",
+                r#"{"required_bb_version":"0.0.0"}"#,
+            ),
+        ] {
+            let path = root.join(input);
+            let original = fs::read(&path).unwrap();
+            fs::write(&path, replacement).unwrap();
+            let error = sync(root, false).unwrap_err().to_string();
+            assert!(
+                error.contains("stale x3 request pins for minimum"),
+                "{input}: {error}"
+            );
+            assert!(!root.join(SOLIDITY_PATH).exists());
+            fs::write(path, original).unwrap();
+        }
+        sync(root, false).unwrap();
+        // A builder compiled against different records cannot validate or publish these bindings.
+        fs::write(
+            root.join("circuits/experiments/sync-prf-x3/request-pins/micro.json"),
+            "{}",
+        )
+        .unwrap();
+        let error = sync(root, true).unwrap_err().to_string();
+        assert!(
+            error.contains("pins for micro differ from this builder"),
+            "{error}"
+        );
     }
 }

@@ -17,6 +17,8 @@ or compile the secure Minimum leaf.
 [request pins](request-pins/) bind separate Minimum, Micro and Small IDs to their C6/C7 keys. C6 and
 the signed-DKG key commitments compile in the request ID. A proof made with an offline definition
 cannot be moved into the request namespace, even when it uses x3 and the same BFV tuple.
+`pnpm check:crypto-bindings` compares each record's source digest and tool versions without
+rebuilding keys.
 
 To reproduce a record without generating a witness, proof or archive, use the pinned Nargo and bb:
 

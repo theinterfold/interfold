@@ -260,6 +260,7 @@ fn request_pins(
     output: &Path,
 ) -> Result<()> {
     ensure!(!output.exists(), "request-pins requires a new JSON file");
+    let provenance = e3_zk_build::x3_request_provenance(root, cfg.committee)?;
     let lib = stage_library(root, work, X3, cfg.committee, cfg.profile)?;
     let compile = |role| Circuit::compile(root, &lib, prover, X3, cfg.profile, role);
     let hash = |value: [u8; 32]| format!("0x{}", hex::encode(value));
@@ -271,6 +272,7 @@ fn request_pins(
     let mut record = serde_json::json!({
         "profile": cfg.profile.name(), "committee": cfg.committee.as_str(),
         "cryptoConfigId": cfg.profile.crypto_config_id(cfg.committee)?,
+        "provenance": provenance,
         "c6": child_pin(C6)?, "c7": child_pin(C7)?,
     });
     // Secure Small needs the grouped dealer join. Never pin the Minimum/Micro direct tree for it.
@@ -285,6 +287,10 @@ fn request_pins(
         let [tree, c5] = e3_zk_build::publication_pins(&keys)?;
         record["dkg"] = serde_json::json!({"tree": hash(tree), "c5": hash(c5)});
     }
+    ensure!(
+        record["provenance"] == e3_zk_build::x3_request_provenance(root, cfg.committee)?,
+        "request inputs changed during key derivation"
+    );
     let parent = output
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -321,14 +327,13 @@ fn main() -> Result<()> {
         work.path().join("work"),
     );
     let prover = ZkProver::new(&backend);
-    let noir = e3_zk_build::pinned_noir_version(&fs::read_to_string(
-        root.join("crates/zk/prover/Cargo.toml"),
-    )?)?;
+    let (noir, bb_pin) = e3_zk_build::pinned_toolchain(root)?;
     ensure!(
-        e3_zk_build::reports_version(&run(Command::new("nargo").arg("--version"))?, &noir)
+        bb_pin == backend.config.required_bb_version
+            && e3_zk_build::reports_version(&run(Command::new("nargo").arg("--version"))?, &noir)
             && e3_zk_build::reports_version(
                 &run(Command::new(prover.bb_binary()).arg("--version"))?,
-                &backend.config.required_bb_version
+                &bb_pin
             ),
         "wrong nargo or bb version"
     );

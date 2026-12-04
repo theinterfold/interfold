@@ -95,31 +95,27 @@ pub struct X3RequestPins {
 }
 
 impl X3RequestPins {
+    pub const RECORDS: [(CiphernodesCommitteeSize, &'static str); 3] = [
+        (
+            CiphernodesCommitteeSize::Minimum,
+            include_str!(
+                "../../../../../circuits/experiments/sync-prf-x3/request-pins/minimum.json"
+            ),
+        ),
+        (
+            CiphernodesCommitteeSize::Micro,
+            include_str!("../../../../../circuits/experiments/sync-prf-x3/request-pins/micro.json"),
+        ),
+        (
+            CiphernodesCommitteeSize::Small,
+            include_str!("../../../../../circuits/experiments/sync-prf-x3/request-pins/small.json"),
+        ),
+    ];
+
     pub fn for_committee(committee: CiphernodesCommitteeSize) -> Result<Self, ConfigError> {
-        use CiphernodesCommitteeSize::{Micro, Minimum, Small};
         type Entry = (CiphernodesCommitteeSize, Result<X3RequestPins, String>);
         static PINS: LazyLock<[Entry; 3]> = LazyLock::new(|| {
-            [
-                (
-                    Minimum,
-                    include_str!(
-                        "../../../../../circuits/experiments/sync-prf-x3/request-pins/minimum.json"
-                    ),
-                ),
-                (
-                    Micro,
-                    include_str!(
-                        "../../../../../circuits/experiments/sync-prf-x3/request-pins/micro.json"
-                    ),
-                ),
-                (
-                    Small,
-                    include_str!(
-                        "../../../../../circuits/experiments/sync-prf-x3/request-pins/small.json"
-                    ),
-                ),
-            ]
-            .map(|(size, record)| (size, X3RequestPins::parse(record, size)))
+            X3RequestPins::RECORDS.map(|(size, record)| (size, X3RequestPins::parse(record, size)))
         });
         PINS.iter()
             .find(|(size, _)| *size == committee)
