@@ -116,10 +116,12 @@ identity as the wrapper. See the
 The
 [secure x3 request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-secure-request-definitions)
 are key-only records. Rust and the Solidity bindings select the same C6/C7, signed-DKG tree and C5
-for each request identity. Small's tree includes the C3 group verifier. An independent ten-role
-build reproduced the verifier used for its signed publication; the EVM replay checked the proof and
-all fourteen consents. This is off-chain DKG evidence only. The release and install matrices do not
-include x3.
+for each request identity. The records include the Nargo and bb versions and a SHA-256 over the x3
+staging inputs, shared Noir code, rendered committee profiles, entry points and verifier targets.
+The bindings check rejects stale records without generating keys. For Small, the digest includes
+both the C3 group and the dealer circuit that verifies it. An independent ten-role build reproduced
+the verifier used for its signed publication; the EVM replay checked the proof and all fourteen
+consents. This is off-chain DKG evidence only. The release and install matrices do not include x3.
 
 The reserved secure profile and transport append enum variants. The layout fixtures add rows only
 for those variants: prior persisted and wire encodings remain unchanged. The indexer rejects a

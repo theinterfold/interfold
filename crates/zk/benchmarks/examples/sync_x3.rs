@@ -194,6 +194,7 @@ fn read_proof(prover: &ZkProver, file: &Path, role: CircuitName) -> Result<Proof
 
 fn request_pins(root: &Path, prover: &ZkProver, cfg: &Configs, output: &Path) -> Result<()> {
     ensure!(!output.exists(), "request-pins requires a new JSON file");
+    let provenance = e3_zk_build::x3_request_provenance(root, cfg.committee)?;
     let sources = StagedSources::new(root, cfg.committee, cfg.profile, true)?;
     let compile = |role| Circuit::compile(&sources, prover, X3, cfg.profile, role);
     let hash = |value: [u8; 32]| format!("0x{}", hex::encode(value));
@@ -205,6 +206,7 @@ fn request_pins(root: &Path, prover: &ZkProver, cfg: &Configs, output: &Path) ->
     let mut record = serde_json::json!({
         "profile": cfg.profile.name(), "committee": cfg.committee.as_str(),
         "cryptoConfigId": cfg.profile.crypto_config_id(cfg.committee)?,
+        "provenance": provenance,
         "c6": child_pin(C6)?, "c7": child_pin(C7)?,
     });
     let mut keys = std::collections::HashMap::new();
@@ -216,6 +218,10 @@ fn request_pins(root: &Path, prover: &ZkProver, cfg: &Configs, output: &Path) ->
     }
     let dkg = e3_zk_build::publication_keys(cfg.committee, &keys)?;
     record["dkg"] = serde_json::json!({"tree": hash(dkg.tree()?), "c5": hash(dkg.c5.hash)});
+    ensure!(
+        record["provenance"] == e3_zk_build::x3_request_provenance(root, cfg.committee)?,
+        "request inputs changed during key derivation"
+    );
     let parent = output
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -266,14 +272,13 @@ fn main() -> Result<()> {
         work.path().join("work"),
     );
     let prover = ZkProver::new(&backend);
-    let noir = e3_zk_build::pinned_noir_version(&fs::read_to_string(
-        root.join("crates/zk/prover/Cargo.toml"),
-    )?)?;
+    let (noir, bb_pin) = e3_zk_build::pinned_toolchain(root)?;
     ensure!(
-        e3_zk_build::reports_version(&run(Command::new("nargo").arg("--version"))?, &noir)
+        bb_pin == backend.config.required_bb_version
+            && e3_zk_build::reports_version(&run(Command::new("nargo").arg("--version"))?, &noir)
             && e3_zk_build::reports_version(
                 &run(Command::new(prover.bb_binary()).arg("--version"))?,
-                &backend.config.required_bb_version
+                &bb_pin
             ),
         "wrong nargo or bb version"
     );

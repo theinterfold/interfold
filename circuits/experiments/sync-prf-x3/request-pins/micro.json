@@ -7,5 +7,10 @@
     "c5": "0x22b80edd65add3a454b4f3dd09205c20234e1dceee9eaa083e8f324df64f4fe2",
     "tree": "0x22641c4c3aee9c9308873230db57bfe520e9eedc1d8637ae0f5ee6d3961834f7"
   },
-  "profile": "sync-x3-secure-8192"
+  "profile": "sync-x3-secure-8192",
+  "provenance": {
+    "bb": "6.0.0",
+    "nargo": "1.0.0-rc.3",
+    "sourceSha256": "fbc3af004a472706837748285b31c25512e58417586a623d308d89e5c7cdde65"
+  }
 }

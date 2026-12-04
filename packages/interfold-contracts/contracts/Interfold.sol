@@ -24,7 +24,6 @@ import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import { InterfoldLifecycle } from "./lib/InterfoldLifecycle.sol";
 import { InterfoldPricing } from "./lib/InterfoldPricing.sol";
 import { ActiveCryptoConfig } from "./lib/ActiveCryptoConfig.sol";
-import { BfvProtocol } from "./lib/BfvProtocol.sol";
 
 /**
  * @title Interfold
@@ -298,7 +297,7 @@ contract Interfold is
         // owner pointing `feeToken` at a fee-on-transfer or rebasing token).
         require(_feeTokenAllowed[feeToken], FeeTokenNotAllowed(feeToken));
 
-        // Threshold gates ([1] > 0, min size, min threshold) are enforced inside {_quote} below.
+        // Threshold gates ([1] > 0, min size, min threshold) are enforced inside {getE3Quote} below.
         // Input-window / duration gates are enforced by
         // {InterfoldLifecycle.validateRequest} (external library link, EIP-170 cap).
         require(
@@ -306,7 +305,7 @@ contract Interfold is
             E3ProgramNotAllowed(requestParams.e3Program)
         );
 
-        uint256 quotedFee = _quote(requestParams);
+        uint256 quotedFee = getE3Quote(requestParams);
         InterfoldLifecycle.validateQuoteLimit(
             address(feeToken),
             address(requestParams.expectedFeeToken),
@@ -1083,12 +1082,6 @@ contract Interfold is
     function getE3Quote(
         E3RequestParams calldata requestParams
     ) public view returns (uint256 fee) {
-        return _quote(requestParams);
-    }
-
-    function _quote(
-        E3RequestParams calldata requestParams
-    ) private view returns (uint256 fee) {
         InterfoldLifecycle.validateRequest(
             requestParams.inputWindow,
             block.timestamp,
