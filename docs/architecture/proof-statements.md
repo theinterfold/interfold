@@ -134,7 +134,10 @@ This changes each owner's mask and the C6 VK, while preserving the public ABI. T
 C6/C7 pins are derived with that ID in the compiled configuration. Legacy requests keep their
 original suite and pins. Activation requires review of the mapping bias across all outputs and
 queries: for a full group, `m = q³`, `r = p mod m`, and the distance from uniform is `r(m-r)/(p*m)`
-for a uniform squeezed field. Cancellation of final shares cannot establish individual-mask parity.
+for a uniform squeezed field. The review budget assumes **one ciphertext decrypted per DKG key**,
+including across restart or takeover. Replaying a saved contribution for that ciphertext is not a
+new query. Approval to reuse a key for another ciphertext would require a separate bound over the
+additional queries. Cancellation of final shares cannot establish individual-mask parity.
 
 Full-field quotient hints must reconstruct an integer in `[0, p-1]`, not just the same scalar-field
 value. At the maximal quotient, the remainder must also be at most `(p-1) % q`; ordinary quotient

@@ -79,6 +79,14 @@ admission disabled. Node, client configuration IDs, circuit archives, and OpenVM
 identity must match; v1–v4 requests cannot be treated as v5. Runtime/SDK tooling reject old
 configuration IDs for new requests.
 
+The workspace and OpenVM template currently pin
+[`7a9d87d`](https://github.com/gnosisguild/fhe.rs/pull/298) for review. In addition to the opt-in x3
+transcript, it changes the Barrett carry calculation in `Modulus::lazy_reduce_u128`, which SS uses
+too, and refactors the legacy synchronized context and evaluation. The SS arithmetic and legacy
+transcript need upstream review independently of x3 proof conformance. Before release, verify that
+the published `v0.8.0` contains the reviewed changes, then switch the workspace, template and their
+lockfiles together. Do not ship the template at the PR head.
+
 **Mainnet parameter-set index 1 remains the previous secure tuple.** v0.19 registered its secure
 tuple at index **2** in the paused/drained governance batch; never overwrite/reinterpret old E3
 records. Validate the exact bytes before resume. The [n = 45 re-index](#bfv-profile-cutover) makes

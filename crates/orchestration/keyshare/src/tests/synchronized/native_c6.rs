@@ -86,11 +86,24 @@ async fn synchronized_worker_rejects_other_context_and_retains_native_share_on_l
         "worker created an allocation"
     );
     store.reserve().await?;
-    for (bytes, secret) in [(&inputs.alternate, &sk), (ct, &wrong_sk)] {
-        assert!(worker
+    for (bytes, secret, reason) in [
+        (
+            &inputs.alternate,
+            &sk,
+            "ciphertext differs from confirmed publication",
+        ),
+        (
+            ct,
+            &wrong_sk,
+            "C6 opening does not match published SK and key bundle",
+        ),
+    ] {
+        let error = worker
             .run_definition(&store, &inputs.keys, bytes, secret)
             .await
-            .is_err());
+            .err()
+            .context("worker accepted a mismatched opening")?;
+        assert!(error.to_string().contains(reason), "{error:#}");
         assert!(matches!(
             store.resume().await?,
             ContributionProgress::Reserved(_)
@@ -159,13 +172,33 @@ async fn x3_reopens_the_designated_owners_native_share_after_local_artifact_fail
         let data = DataStore::from_sled_store(&SledStore::new(&bus, &disk)?);
         let store = store(&setup, &data, &inputs, &saved)?;
         let worker = unavailable(dir.path());
-        if pass == 0 {
-            store.reserve().await?;
-        }
-        assert!(worker
+        let before = if pass == 0 {
+            store.reserve().await?
+        } else {
+            store.resume().await?
+        };
+        let error = worker
             .run_definition(&store, &inputs.keys, &inputs.alternate, &sk)
             .await
-            .is_err());
+            .err()
+            .context("worker accepted an alternate ciphertext")?;
+        assert_eq!(
+            error.to_string(),
+            "ciphertext differs from confirmed publication"
+        );
+        match (pass, before, store.resume().await?) {
+            (0, ContributionProgress::Reserved(a), ContributionProgress::Reserved(b)) => {
+                assert!(a.coefficients()? == b.coefficients()?);
+            }
+            (
+                1,
+                ContributionProgress::Generated { share: a, noise: n },
+                ContributionProgress::Generated { share: b, noise: m },
+            ) => {
+                assert!(a == b && n.coefficients()? == m.coefficients()?);
+            }
+            _ => anyhow::bail!("alternate ciphertext changed contribution progress"),
+        }
         let error = worker
             .run_definition(&store, &inputs.keys, ct, &sk)
             .await
