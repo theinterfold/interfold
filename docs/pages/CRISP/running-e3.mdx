@@ -232,11 +232,13 @@ The local deployment uses the mock data-availability verifier, and `availability
 is 0. The CLI sets `start` to the latest block time plus `VOTING_START_BUFFER_SECONDS`.
 `CRISPProgram.validate` does no timing checks in this mode.
 
-The Sepolia program uses the mock verifier too, with `availabilityFinalizationWindow` set to 0,
-while Avail Turing is down. The server needs `DATA_AVAILABILITY_MODE=mock` and
-`ALLOW_SEPOLIA_MOCK_DATA_AVAILABILITY=true`.
+Sepolia is not a local chain. It uses Avail Turing, as in the next section. The Sepolia server needs
+`DATA_AVAILABILITY_MODE=avail`. Do not use the mock mode there.
 
 ### Avail networks
+
+On Sepolia, VectorX proves Avail blocks to Ethereum with a lag of about 2 hours. The result of a
+round arrives a few hours after its input window closes.
 
 On Ethereum mainnet, each round has three limits:
 
