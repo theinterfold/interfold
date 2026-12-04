@@ -209,7 +209,7 @@ fn canonical_group_endpoints() {
     check_group::<60, 60>(0, q as Field, 0, [0; 3], high, bound);
 }
 
-#[test(should_fail)]
+#[test(should_fail_with = "call to assert_max_bit_size")]
 fn p_cannot_open_zero() {
     let q = 134217089;
     let (high, digits) = split(-1, q);
@@ -234,7 +234,7 @@ fn quotient_above_maximum_cannot_wrap() {
     );
 }
 
-#[test(should_fail)]
+#[test(should_fail_with = "call to assert_max_bit_size")]
 fn base_q_carry_is_not_a_digit() {
     let q = 65537;
     let (high, digits) = split(-1, q);

@@ -132,7 +132,10 @@ This changes how each owner's mask is derived and changes the C6 VK. The public 
 request configuration, artifact route or frozen child pin selects x3. Enabling it would require a
 separately versioned configuration and verifier route, plus review of the mapping bias across all
 outputs and queries: for a full group, `m = q³`, `r = p mod m`, and the distance from uniform is
-`r(m-r)/(p*m)` for a uniform squeezed field. Cancellation of final shares cannot establish
+`r(m-r)/(p*m)` for a uniform squeezed field. The review budget assumes **one ciphertext decrypted
+per DKG key**, including across restart or takeover. Replaying a saved contribution for that
+ciphertext is not a new query. Approval to reuse a key for another ciphertext would require a
+separate bound over the additional queries. Cancellation of final shares cannot establish
 individual-mask parity.
 
 Full-field quotient hints must reconstruct an integer in `[0, p-1]`, not just the same scalar-field
