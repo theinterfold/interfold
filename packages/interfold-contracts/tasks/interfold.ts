@@ -19,12 +19,7 @@ import { task } from "hardhat/config";
 import { ArgumentType } from "hardhat/types/arguments";
 import path from "path";
 
-import {
-  BFV_PRESETS,
-  BFV_PROFILES,
-  type BfvProfile,
-  bfvConfiguration,
-} from "../bfv.js";
+import { BFV_PRESETS, type BfvProfile, bfvConfiguration } from "../bfv.js";
 import { ACTIVE_BFV_PRESET, readDeploymentArgs } from "../scripts/utils";
 import { assertCommitteeOwnerCapacity } from "./committeeCapacity";
 import { assembleUniqueCommitteePublicKey } from "./committeePublicKey";
@@ -205,7 +200,7 @@ export const requestCommittee = task(
   .addOption({
     name: "profile",
     description:
-      "BFV profile: ss-insecure-64, ss-secure-8192, or sync-secure-8192 (Minimum only)",
+      "BFV request profile (SS only until secure SyncDec x3 is admitted)",
     defaultValue: BFV_PRESETS[ACTIVE_BFV_PRESET].profile,
     type: ArgumentType.STRING,
   })
@@ -264,35 +259,17 @@ export const requestCommittee = task(
           "Invalid committee size - expected 0 (Minimum), 1 (Micro), 2 (Small), or 3 (Large).",
         );
       }
-      const connection = await hre.network.connect();
-      const { ethers } = connection;
+      const { paramSet, configId: expectedCryptoConfigId } = bfvConfiguration(
+        profile as BfvProfile,
+        committeeSize,
+      );
       const benchmark = hre.globalOptions.network === "benchmark";
-      const localCandidate =
-        benchmark &&
-        (profile === "sync-insecure-64" || profile === "sync-secure-8192");
-      if (
-        localCandidate &&
-        (committeeSize !== 0 ||
-          (await ethers.provider.getNetwork()).chainId !== 31337n)
-      )
-        throw new Error(
-          "Synchronized benchmark requests require isolated local Minimum",
-        );
-      const definition = BFV_PROFILES[profile as BfvProfile];
-      const { paramSet, configId: expectedCryptoConfigId } = localCandidate
-        ? {
-            paramSet: definition.paramSet,
-            configId: definition.configurations.find(
-              (c) => c.committee === "minimum",
-            )!.cryptoConfigId,
-          }
-        : bfvConfiguration(profile as BfvProfile, committeeSize);
 
       const { deployAndSaveMockStableToken } = await import(
         "../scripts/deployAndSave/mockStableToken"
       );
 
-      const { interfold } = await getInterfoldConnection(hre);
+      const { ethers, interfold } = await getInterfoldConnection(hre);
 
       // getE3Quote also rejects an unregistered set, but the build strips revert strings, so that
       // revert carries no reason.
@@ -435,23 +412,6 @@ export const requestCommittee = task(
       }
 
       const e3Id = requestedEvent.args.e3Id;
-      if (localCandidate) {
-        const e3 = requestedEvent.args.e3;
-        if (
-          requestedEvent.args.cryptoConfigId !== expectedCryptoConfigId ||
-          e3.decryptionVerifier !==
-            readDeploymentArgs("SynchronizedDecryptionVerifier", "benchmark")
-              ?.address ||
-          e3.pkVerifier !==
-            readDeploymentArgs(
-              "SynchronizedDkgPublicationVerifier",
-              "benchmark",
-            )?.address
-        )
-          throw new Error(
-            "Mined request did not freeze the selected candidate verifiers",
-          );
-      }
       if (benchmark) console.log(`REQUEST_TX=${receipt.hash}`);
 
       await fulfillConfiguredLocalRandomness(hre, e3Id, receipt.blockNumber);

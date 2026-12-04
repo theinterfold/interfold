@@ -31,11 +31,11 @@ configuration generation belongs to `pnpm build:circuits`.
 
 ### Synchronized PRF conformance and sizing
 
-`pnpm test:sync-prf` checks each owner's Noir mask against the selected suite in the locked
-`fhe.rs`. The x3 cases include both historical mixed-modulus tails, non-prefix sets and secure-width
-limbs. The fixture uses synthetic keys and an isolated Nargo package outside artifact discovery.
-Prefix a sizing shape with `x3-` to select the commitment-bound suite; bare names use legacy. To
-measure a single owner's mask with real proving, run from the root:
+`pnpm test:sync-prf` checks each owner's Noir mask against `CommitmentX3` in the locked `fhe.rs`.
+Cases include both historical mixed-modulus tails, non-prefix sets and secure-width limbs. Bare
+sizing names and their `x3-` spelling both use x3. The fixture uses synthetic keys and an isolated
+Nargo package outside artifact discovery. To measure a single owner's mask with real proving, run
+from the root:
 
 ```sh
 probe=$(mktemp -d)/prf
@@ -51,9 +51,9 @@ bb verify -k target/vk -p target/proof -i target/public_inputs -t noir-recursive
 `secure-minimum`, `secure-micro` and `secure-small` select degree-8192 threshold parameters with the
 respective committee dimensions. These probes expose an expected _synthetic_ mask for equality
 checking; they measure neither a C6 statement nor an admitted secure profile. Report gate count and
-proving time separately from compilation, witness solving, VK generation and verification. With bb
-6.0.0, the monolithic secure Small probe needs 26 rounds and cannot prove within the backend's
-25-round limit. See the [sizing results](../../../circuits/benchmarks/synchronized-prf.md).
+proving time separately from compilation, witness solving, VK generation and verification. The
+[historical sizing results](../../../circuits/benchmarks/synchronized-prf.md) name the revision and
+tools for the pre-x3 probe, including its 26-round secure Small result.
 
 ## Map and use
 

@@ -110,8 +110,7 @@ library InterfoldLifecycle {
             );
         bytes32 configId = ActiveCryptoConfig.configIdForRequest(
             paramSet,
-            committeeSize,
-            expectedCryptoConfigId
+            committeeSize
         );
         if (expectedCryptoConfigId != configId)
             revert IInterfold.CryptoConfigChanged(
@@ -872,8 +871,9 @@ library InterfoldLifecycle {
     ) private view returns (bool) {
         if (!BfvProtocol.isSynchronized(id)) return false;
         if (
-            id != BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID &&
-            block.chainid != 31337
+            block.chainid != 31337 ||
+            id == BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID ||
+            id == BfvProtocol.SYNC_INSECURE_64_MINIMUM_CONFIG_ID
         ) revert IInterfold.UnsupportedCryptoConfig();
         return true;
     }

@@ -5,7 +5,7 @@ use super::receiver_shares;
 use anyhow::{ensure, Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::create_deterministic_crp_from_default_seed;
-use e3_trbfv::synchronized::{contribution_noise_v1, request_prf, weighted_share, PrfKey};
+use e3_trbfv::synchronized::{request_prf, PrfKey};
 use e3_zk_config::{synchronized::Configs, MAX_MSG_NON_ZERO_COEFFS};
 use e3_zk_witness::{
     compute_aggregated_shares_commitment, compute_ciphertext_commitment,
@@ -25,7 +25,6 @@ use fhe::{
 use fhe_math::rq::{Poly, PowerBasis};
 use fhe_traits::{FheDecoder, FheEncoder, FheEncrypter};
 use num_bigint::BigInt;
-use rand::RngCore;
 use zeroize::Zeroizing;
 
 pub const OWNERS: [u32; 2] = [0, 2];
@@ -66,7 +65,8 @@ pub struct Sample {
 impl Sample {
     pub fn generate(cfg: &Configs) -> Result<Self> {
         ensure!(cfg.committee == CiphernodesCommitteeSize::Minimum);
-        Self::generate_for(cfg, &OWNERS, request_prf(cfg.profile)?)
+        request_prf(cfg.profile)?;
+        Self::generate_for(cfg, &OWNERS)
     }
 
     pub fn micro_x3(cfg: &Configs) -> Result<Self> {
@@ -75,14 +75,10 @@ impl Sample {
     }
 
     pub fn candidate_x3(cfg: &Configs) -> Result<Self> {
-        Self::generate_for(
-            cfg,
-            candidate_roster(cfg.committee)?,
-            SynchronizedPrf::CommitmentX3,
-        )
+        Self::generate_for(cfg, candidate_roster(cfg.committee)?)
     }
 
-    fn generate_for(cfg: &Configs, roster: &'static [u32], prf: SynchronizedPrf) -> Result<Self> {
+    fn generate_for(cfg: &Configs, roster: &'static [u32]) -> Result<Self> {
         let committee = cfg.committee.values();
         ensure!(committee.h == roster.len() && committee.threshold < roster.len());
         let owners = &roster[..=committee.threshold];
@@ -119,26 +115,19 @@ impl Sample {
         );
         let decryptor =
             SynchronizedDecryptor::new(committee.n, committee.threshold, params.clone())?
-                .with_prf(prf);
-        // Legacy samples use the request adapter. x3 samples call the pinned native API
-        // independently so per-owner parity can be checked against that adapter.
-        let x3_noise = match prf {
-            SynchronizedPrf::Legacy => None,
-            SynchronizedPrf::CommitmentX3 => {
-                let preset = cfg.profile.threshold_preset();
-                let generator = SmudgingNoiseGenerator::new(SmudgingBoundCalculatorConfig::new(
-                    params.clone(),
-                    committee.n,
-                    preset
-                        .search_defaults()
-                        .context("missing noise parameters")?
-                        .z as usize,
-                    preset.lambda()?,
-                )?)?;
-                ensure!(generator.smudging_bound() == &cfg.pk_generation.bounds.e_sm_bound);
-                Some(generator)
-            }
-        };
+                .with_prf(SynchronizedPrf::CommitmentX3);
+        // Use the independent pinned API; the request adapter is compared per owner in tests.
+        let preset = cfg.profile.threshold_preset();
+        let generator = SmudgingNoiseGenerator::new(SmudgingBoundCalculatorConfig::new(
+            params.clone(),
+            committee.n,
+            preset
+                .search_defaults()
+                .context("missing noise parameters")?
+                .z as usize,
+            preset.lambda()?,
+        )?)?;
+        ensure!(generator.smudging_bound() == &cfg.pk_generation.bounds.e_sm_bound);
         let designated: Vec<_> = owners.iter().map(|&id| id as usize + 1).collect();
         let mut sk_commitments = Vec::with_capacity(roster.len());
         let mut bundles = Vec::with_capacity(roster.len());
@@ -180,47 +169,24 @@ impl Sample {
             if slot >= owners.len() {
                 continue;
             }
-            let (share, noise) = if let Some(generator) = &x3_noise {
-                // Native keys use full committee indices; the C4 opening selects its H rows.
-                let native_keys = PartyPrfKeys::from_transport(PartyPrfKeyTransport::new(
-                    i + 1,
-                    committee.n,
-                    outgoing.to_vec(),
-                    keys.iter().map(|row| *row[i].as_bytes()).collect(),
-                )?)?;
-                let bound = BigInt::from(generator.smudging_bound().clone());
-                let noise = fhe_math::rq::sample_uniform_coefficients_bigint(
-                    &bound,
-                    params.degree(),
-                    &mut rng,
-                );
-                let share = decryptor.decryption_share(
-                    &ciphertext,
-                    &Zeroizing::new((*sk).clone().into_ntt()),
-                    i + 1,
-                    &designated,
-                    generator.wrap_signed_coefficients(&noise)?,
-                    &native_keys,
-                )?;
-                (share, noise)
-            } else {
-                let mut seed = Zeroizing::new([0u8; 32]);
-                rng.fill_bytes(&mut *seed);
-                let noise = contribution_noise_v1(cfg.profile, cfg.committee, &seed)?;
-                let share = weighted_share(
-                    cfg.profile,
-                    cfg.committee,
-                    owner,
-                    roster,
-                    owners,
-                    &outgoing,
-                    &incoming,
-                    &sk,
-                    &ciphertext,
-                    &noise,
-                )?;
-                (share, noise)
-            };
+            // Native keys use full committee indices; the C4 opening selects its H rows.
+            let native_keys = PartyPrfKeys::from_transport(PartyPrfKeyTransport::new(
+                i + 1,
+                committee.n,
+                outgoing.to_vec(),
+                keys.iter().map(|row| *row[i].as_bytes()).collect(),
+            )?)?;
+            let bound = BigInt::from(generator.smudging_bound().clone());
+            let noise =
+                fhe_math::rq::sample_uniform_coefficients_bigint(&bound, params.degree(), &mut rng);
+            let share = decryptor.decryption_share(
+                &ciphertext,
+                &Zeroizing::new((*sk).clone().into_ntt()),
+                i + 1,
+                &designated,
+                generator.wrap_signed_coefficients(&noise)?,
+                &native_keys,
+            )?;
             native.push(share.clone());
             let (share, coordinate, designated) = share.into_parts();
             partials.push(Partial {
@@ -322,7 +288,7 @@ mod tests {
 
     #[test]
     fn secure_x3_request_reopens_the_pinned_native_owners_and_ciphertext() -> Result<()> {
-        use e3_trbfv::synchronized::reconstruct_from_openings;
+        use e3_trbfv::synchronized::{reconstruct_from_openings, weighted_share};
         use fhe_traits::Serialize;
         let profile = BfvProfile::SyncDecX3Secure8192;
         let size = CiphernodesCommitteeSize::Micro;
@@ -443,7 +409,7 @@ mod tests {
 
     #[test]
     fn minimum_sample_prepares_both_noncontiguous_owner_openings() -> Result<()> {
-        let cfg = Configs::for_profile(BfvProfile::SyncDecInsecure64, Minimum)?;
+        let cfg = Configs::for_profile(BfvProfile::SyncDecX3Secure8192, Minimum)?;
         let sample = Sample::generate(&cfg)?;
         let openings = [sample.c6_inputs(&cfg, 0)?, sample.c6_inputs(&cfg, 1)?];
         for (index, owner) in OWNERS.into_iter().enumerate() {

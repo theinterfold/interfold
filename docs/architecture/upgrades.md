@@ -80,12 +80,13 @@ identity must match; v1–v4 requests cannot be treated as v5. Runtime/SDK tooli
 configuration IDs for new requests.
 
 The workspace and OpenVM template currently pin
-[`7a9d87d`](https://github.com/gnosisguild/fhe.rs/pull/298) for review. In addition to the opt-in x3
+[`7a9d87d`](https://github.com/gnosisguild/fhe.rs/pull/298) for review. In addition to the x3
 transcript, it changes the Barrett carry calculation in `Modulus::lazy_reduce_u128`, which SS uses
 too, and refactors the legacy synchronized context and evaluation. The SS arithmetic and legacy
 transcript need upstream review independently of x3 proof conformance. Before release, verify that
-the published `v0.8.0` contains the reviewed changes, then switch the workspace, template and their
-lockfiles together. Do not ship the template at the PR head.
+the published `v0.8.0` contains the reviewed changes relative to `v0.7.0`, then switch the workspace
+and template manifests together with the root, template and guest lockfiles. Rebuild and stamp
+release pairs against the final workspace lockfile. Do not ship the template at the PR head.
 
 **Mainnet parameter-set index 1 remains the previous secure tuple.** v0.19 registered its secure
 tuple at index **2** in the paused/drained governance batch; never overwrite/reinterpret old E3
@@ -540,15 +541,17 @@ activation, mixed-version policy and rollback.
 
 ### Synchronized Minimum rollout proposal (v1, pending review)
 
-1. **Candidate scope.** The local candidate admits `sync-secure-8192/minimum` for one ciphertext. SS
-   retains its scheme route; secure Minimum requires a pair under its full configuration ID. Both
-   addresses are frozen per request. Insecure synchronized Minimum and larger synchronized
-   committees are not admission options. [Late outside-H setup](dkg.md) changes when a node can
-   finish its existing records. The candidate adds no encoded field, peer message or contract
-   storage slot. It retains schema 9, gossip/sync 7/6 and 10/2 for local staging. An older binary
-   can discard an unfinished join at `KeyPublished`; keep each qualification store with its matching
-   binary. No admitted synchronized requests need migration. Do not relabel an older allocation or
-   resume it with a fresh draw
+1. **Candidate scope.** SS remains the sole admitted protocol. For new work, `sync-secure-8192`
+   selects the secure x3 Minimum, Micro or Small definition. The pre-x3 secure and x3 profiles keep
+   serialized indices 3 and 4 and their distinct verifier pins and configuration IDs. There is no
+   conversion of saved state: finished contexts validate their original ID; active or
+   retained-failure legacy contexts block startup. One ciphertext and one designated set per DKG
+   key, including after takeover, is a review assumption. [Late outside-H setup](dkg.md) changes
+   when a node can finish its existing records. The candidate adds no encoded field, peer message or
+   contract storage slot. It retains schema 9, gossip/sync 7/6 and 10/2 for local staging. An older
+   binary can discard an unfinished join at `KeyPublished`; keep each qualification store with its
+   matching binary. No admitted synchronized requests need migration. Do not relabel an older
+   allocation or resume it with a fresh draw
    ([#2460 decision](https://github.com/theinterfold/interfold/issues/2460#issuecomment-7161813363)).
 2. **Qualify the release candidate.** The
    [Minimum coexistence rehearsal](../../circuits/qualification/minimum-coexistence.md) records the
@@ -556,13 +559,17 @@ activation, mixed-version policy and rollback.
    request's full configuration ID and committee to the signed DKG route, both child VKs and the
    generated outer verifier. The two profiles share an outer key for each graph. The unpublished
    wrappers select their DKG (setup-tree/C5) and decryption (C6/C7) pins by configuration ID. The
-   existing DKG constructor arguments must match those pins; the registry checks the frozen
-   wrapper's getters at request and publication. The decryption constructor takes
-   `(honk, registry, configId)`. Do not install it in the
-   [existing SS slot](../../packages/interfold-contracts/README.md#to-deploy). Repeat the SS and
-   synchronized paths on the release candidate, including the
+   DKG constructor arguments must match those pins; the registry checks the frozen wrapper's getters
+   at request and publication. The decryption constructor takes `(honk, registry, configId)`. Do not
+   install it in the [existing SS slot](../../packages/interfold-contracts/README.md#to-deploy).
+   Repeat the SS and synchronized paths on the release candidate, including the
    [secure signed registry route](https://github.com/theinterfold/interfold/issues/2549),
-   substitutions, fixed-set failover and reopen.
+   substitutions, fixed-set failover and reopen. The archived Minimum receipts predate x3. The
+   [x3 Minimum and Micro actor tests](https://github.com/theinterfold/interfold/pull/2608) checked
+   local plaintext `37`; [#2597](https://github.com/theinterfold/interfold/issues/2597) still
+   requires release-node evidence. [#2588](https://github.com/theinterfold/interfold/issues/2588)
+   depends on completing [#2456](https://github.com/theinterfold/interfold/issues/2456), including
+   Large.
    [Independent crypto review](https://github.com/theinterfold/interfold/issues/2050#issuecomment-7015286864)
    of DKG provenance, PRF equivalence, noise bounds and retry policy, and protocol-owner review of
    [late setup](https://github.com/theinterfold/interfold/issues/2459#issuecomment-6982354376) are

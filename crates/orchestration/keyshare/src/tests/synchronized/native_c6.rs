@@ -67,7 +67,13 @@ fn unavailable(dir: &std::path::Path) -> ContributionWorker {
 #[actix::test]
 async fn synchronized_worker_rejects_other_context_and_retains_native_share_on_local_failure(
 ) -> Result<()> {
-    let setup = Setup::new().await?;
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let setup = Setup::with_ciphers_at(
+        vec![cipher; 3],
+        Address::repeat_byte(0x11),
+        BfvProfile::SyncDecX3Secure8192,
+    )
+    .await?;
     let inputs = inputs(&setup)?;
     let (outside, wrong_sk) = local_setup(&setup, 1)?;
     let data = DataStore::from_in_mem(&InMemStore::new(false).start());
@@ -231,25 +237,10 @@ async fn x3_reopens_the_designated_owners_native_share_after_local_artifact_fail
 }
 
 #[actix::test]
-#[ignore = "requires pinned nargo and E3_CUSTOM_BB; proves both worker C6s and decrypts with the retained shares"]
-async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
-    real_c6_and_signed_reuse(PROFILE, fhe::trbfv::SynchronizedPrf::Legacy).await
-}
-
-#[actix::test]
 #[ignore = "requires pinned nargo and bb; proves reopened shares under the exact secure x3 Minimum request ID"]
 async fn secure_x3_request_worker_real_c6_and_signed_reuse() -> Result<()> {
-    real_c6_and_signed_reuse(
-        BfvProfile::SyncDecX3Secure8192,
-        fhe::trbfv::SynchronizedPrf::CommitmentX3,
-    )
-    .await
-}
-
-async fn real_c6_and_signed_reuse(
-    profile: BfvProfile,
-    prf: fhe::trbfv::SynchronizedPrf,
-) -> Result<()> {
+    let profile = BfvProfile::SyncDecX3Secure8192;
+    let prf = e3_trbfv::synchronized::request_prf(profile)?;
     use fhe::trbfv::{DecryptionShare, SynchronizedDecryptor};
     use fhe_traits::FheDecoder;
     let _exclusive = super::super::recovery::DISK_RECOVERY.lock().await;

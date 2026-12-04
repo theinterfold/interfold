@@ -14,6 +14,9 @@ fn secure_x3_has_its_own_disabled_request_identity_for_each_supported_size() {
     use CiphernodesCommitteeSize::{Large, Micro, Minimum, Small};
     let x3: BfvProfile = "sync-x3-secure-8192".parse().unwrap();
     let legacy = BfvProfile::SyncDecSecure8192;
+    assert_eq!(legacy.for_new_request().unwrap(), x3);
+    assert!(BfvProfile::SyncDecInsecure64.for_new_request().is_err());
+    assert!(legacy.ensure_admission_enabled().is_err());
     for size in [Minimum, Micro, Small] {
         let id = x3.crypto_config_id(size).unwrap();
         assert_ne!(id, legacy.definition_crypto_config_id(size).unwrap());

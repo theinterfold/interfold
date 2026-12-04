@@ -3,13 +3,14 @@
 The standalone Minimum leaves and the offline Micro and Small graphs use the normal synchronized
 witness and public ABI with the
 [x3 transcript](../../../docs/architecture/proof-statements.md#synchronized-prf-and-experimental-c6).
-Existing `sync-secure-8192/minimum` requests and saved contributions use the legacy PRF.
+New `sync-secure-8192` selections use the secure x3 request identity. An archived pre-x3
+`sync-secure-8192/minimum` proof still identifies its original transcript and verifier.
 
 The frozen artifact checksum includes Noir source text and debug metadata as well as ACIR. To keep
 it reproducible, `stage.py` copies the canonical entry point and library to a new directory and
 replaces just the C6 mask call there. The replacement consumes the ciphertext commitment already
-checked by C6. Run `python3 stage.py sync-secure-8192 NEW_DIRECTORY` from this directory to inspect
-or compile the secure Minimum leaf.
+checked by C6. `python3 stage.py sync-secure-8192 NEW_DIRECTORY` stages the **offline** Minimum leaf
+with its historical configuration ID. Use the request-pins command below for the x3 request ID.
 
 ## Disabled secure request definitions
 
@@ -81,10 +82,9 @@ export E3_CUSTOM_BB="$(command -v bb)" E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1
 cargo test --locked -p e3-trbfv --test synchronized_dkg x3_native_partials_match_c6_proofs -- --exact --ignored
 ```
 
-Set `E3_SYNC_SECURE_QUALIFICATION=1` on the last command for degree 8192; the default is 64. The
-test uses synthetic encrypted inputs, proves both designated owners, then recompiles the
-experimental and legacy C6s in separate temporary directories. The rebuilt x3 key must verify each
-proof; the key matching the frozen Minimum pin must reject it.
+The last command uses degree 8192 and the x3 Minimum request ID. It proves both designated owners,
+then verifies each proof against an independently rebuilt x3 C6 key and checks rejection under the
+archived pre-x3 key. The degree-64 test vectors are offline transcript comparisons.
 
 ## Offline Micro graph
 

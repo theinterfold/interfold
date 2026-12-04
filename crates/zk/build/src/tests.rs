@@ -283,7 +283,7 @@ fn sync_request() -> Request {
 }
 
 #[test]
-fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
+fn release_pairs_exclude_retired_and_unqualified_synchronized_artifacts() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     write(
@@ -320,14 +320,11 @@ fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
         .iter()
         .filter(|pair| profile(&pair[0]).unwrap().protocol() == BfvDecryptionProtocol::Synchronized)
         .collect();
-    assert_eq!(
-        sync,
-        [&["sync-secure-8192".to_owned(), "minimum".to_owned()]]
-    );
+    assert!(sync.is_empty());
     let mut secure = request();
     secure.preset = PresetSelection::Single(BfvProfile::SyncDecSecure8192);
-    secure.validate(&repo).unwrap();
-    assert!(BfvProfile::SyncDecSecure8192.admission_enabled());
+    assert!(secure.validate(&repo).is_err());
+    assert!(!BfvProfile::SyncDecSecure8192.admission_enabled());
     assert!(!BfvProfile::SyncDecInsecure64.admission_enabled());
     secure.preset = PresetSelection::Single(BfvProfile::SyncDecX3Secure8192);
     for size in [
@@ -344,42 +341,18 @@ fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
 }
 
 #[test]
-fn synchronized_policy_is_explicit_partial_and_minimum_only() {
+fn release_policy_rejects_synchronized_namespaces_and_aliases() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    write(
-        root,
-        "scripts/circuits/build-pairs.json",
-        r#"[["secure-8192","small"],["sync-insecure-64","minimum"],["insecure-64","micro"]]"#,
-    );
-    let selected = sync_request();
-    selected.validate(root).unwrap();
-    let mut all = request();
-    all.preset = PresetSelection::All;
-    all.committee = CommitteeSelection::All;
-    assert_eq!(
-        all.selected_pairs(root).unwrap(),
-        build_pairs(root).unwrap()
-    );
-    // Neither an incomplete tree nor a current-looking stamp authorizes complete/hydrated sync.
-    assert!(all.validate(root).is_err());
-    for operation in [
-        Operation::SyncConfig,
-        Operation::CheckLayouts,
-        Operation::QualifyVkCommitments,
-    ] {
-        let mut unsupported = selected.clone();
-        unsupported.operation = operation;
-        assert!(execute(root, &unsupported).is_err());
-    }
-    for committee in [
-        CiphernodesCommitteeSize::Micro,
-        CiphernodesCommitteeSize::Small,
+    for preset in [
+        "sync-insecure-64",
+        "sync-secure-8192",
+        "sync-x3-secure-8192",
     ] {
         write(
             root,
             "scripts/circuits/build-pairs.json",
-            format!(r#"[["sync-insecure-64","{committee}"]]"#),
+            format!(r#"[["{preset}","minimum"]]"#),
         );
         assert!(build_pairs(root).is_err());
     }
@@ -429,28 +402,6 @@ fn synchronized_sources_and_targets_are_isolated_and_missing_descendants_never_f
     }
     full.circuits = vec!["e_sm_share_computation".into()];
     assert!(artifacts::discover(&repo, &full).is_err());
-    // Hash and build the exact statement graph even though both C4 and C6 are named
-    // share_decryption. Selecting by basename alone would include the wrong package.
-    let mut candidate = selected.clone();
-    candidate.circuits.clear();
-    candidate.preset = PresetSelection::Single(BfvProfile::SyncDecSecure8192);
-    for (op, group, count) in [
-        (Operation::DkgCandidate, "dkg", 9),
-        (Operation::QualifyDkgCandidate, "dkg", 9),
-        (Operation::DecryptionCandidate, "threshold", 3),
-    ] {
-        candidate.operation = op;
-        let definitions = artifacts::discover(&repo, &candidate).unwrap();
-        assert_eq!(definitions.len(), count);
-        assert_eq!(
-            definitions
-                .iter()
-                .filter(|c| c.name == "share_decryption")
-                .map(|c| c.group.as_str())
-                .collect::<Vec<_>>(),
-            [group]
-        );
-    }
     // `c6_chonk_root` is SS-only; a sync selection must not fall back to its SS definition.
     full.circuits = vec!["c6_chonk_root".into()];
     assert!(artifacts::discover(&repo, &full).is_err());
@@ -1687,7 +1638,7 @@ fn partial_build_removes_anchors_and_manifests_cover_complete_anchors() {
     let root = temp.path();
     let pair = root.join("dist/circuits/insecure-64/minimum");
     seed_anchor_keys(&pair);
-    artifacts::refresh_anchors(root, &pair, true, BfvProfile::SsInsecure64).unwrap();
+    artifacts::refresh_anchors(root, &pair, true).unwrap();
     artifacts::checksums(&root.join("dist/circuits")).unwrap();
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("dist/circuits/checksums.json")).unwrap())
@@ -1698,7 +1649,7 @@ fn partial_build_removes_anchors_and_manifests_cover_complete_anchors() {
         let digest = checksum(&root.join("dist/circuits").join(&relative)).unwrap();
         assert_eq!(manifest["files"][&relative], digest);
     }
-    artifacts::refresh_anchors(root, &pair, false, BfvProfile::SsInsecure64).unwrap();
+    artifacts::refresh_anchors(root, &pair, false).unwrap();
     for name in ["nodes_fold", "c6_fold"] {
         assert!(!pair
             .join(format!(

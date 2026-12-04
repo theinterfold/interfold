@@ -103,15 +103,10 @@ pub fn prepare(root: &Path, output: &Path) -> Result<()> {
 }
 
 fn sync(root: &Path, output: &Path, update_expected: bool) -> Result<()> {
-    let mut pairs = Vec::new();
-    for [preset, committee] in crate::build_pairs(root)? {
-        if preset == "sync-secure-8192" {
-            // Sync has two exact role manifests instead of the SS Chonk/leaf catalogue.
-            artifacts::validate_secure_minimum(&output.join(preset).join(committee))?;
-        } else {
-            pairs.push(collect_pair(output, &preset, &committee)?);
-        }
-    }
+    let pairs = crate::build_pairs(root)?
+        .into_iter()
+        .map(|[preset, committee]| collect_pair(output, &preset, &committee))
+        .collect::<Result<Vec<_>>>()?;
     let manifest = Manifest {
         format_version: 1,
         pairs,
@@ -163,10 +158,6 @@ pub fn check(root: &Path, request: &Request) -> Result<()> {
     let selected = request.selected_pairs(root)?;
     let mut pairs = Vec::new();
     for [preset, committee] in &selected {
-        if preset == "sync-secure-8192" {
-            artifacts::validate_secure_minimum(&output.join(preset).join(committee))?;
-            continue;
-        }
         let expected = collect_pair(&output, preset, committee)?;
         let stored: Pair = serde_json::from_slice(&fs::read(
             output.join(preset).join(committee).join(PAIR_FILE),
@@ -244,13 +235,6 @@ pub fn qualify(root: &Path, request: &Request) -> Result<()> {
                         "Generated verifier differs: {}",
                         source.display()
                     );
-                    if circuit.synchronized_variant.is_some() {
-                        ensure!(
-                            rendered == fs::read_to_string(directory.join("SynchronizedHonk.sol"))?,
-                            "Archived verifier differs: {}",
-                            circuit.name
-                        );
-                    }
                 }
                 count += 1;
             }
@@ -273,11 +257,11 @@ mod tests {
         crate::tests::write(
             root,
             "scripts/circuits/build-pairs.json",
-            r#"[["sync-secure-8192","minimum"]]"#,
+            r#"[["secure-8192","minimum"]]"#,
         );
         let mut request = crate::tests::request();
         request.operation = crate::Operation::QualifyVkCommitments;
-        request.preset = "sync-secure-8192".parse().unwrap();
+        request.preset = "secure-8192".parse().unwrap();
         request.groups = crate::GroupSelection::Selected(vec![crate::Group::Chonk]);
         let error = crate::execute(root, &request).unwrap_err();
         assert!(error.to_string().contains("No circuits match"), "{error:#}");
@@ -286,8 +270,7 @@ mod tests {
     fn seed(root: &Path, output: &Path) -> std::path::PathBuf {
         let pair = output.join("insecure-64/minimum");
         crate::tests::seed_anchor_keys(&pair);
-        artifacts::refresh_anchors(root, &pair, true, e3_fhe_params::BfvProfile::SsInsecure64)
-            .unwrap();
+        artifacts::refresh_anchors(root, &pair, true).unwrap();
         for circuit in LEAVES {
             let name = circuit.rsplit('/').next().unwrap();
             let path = pair

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 import { readFileSync as readFixture } from 'node:fs'
-import { COMMITTEES, type BfvProfile } from '@interfold/contracts/bfv'
+import { COMMITTEES, bfvRequestDefinition, type BfvProfile } from '@interfold/contracts/bfv'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PublicClient, WalletClient } from 'viem'
 import { assertSdkMinimumCircuits } from '../src/circuits/assert-minimum-circuits'
@@ -38,7 +38,7 @@ describe('SDK circuit selection', () => {
       const profile = vector.profile as BfvProfile
       for (const configuration of vector.configurations) {
         const committee = COMMITTEES[configuration.committee as keyof typeof COMMITTEES].committeeSize
-        if (profile === 'sync-insecure-64' || profile === 'sync-x3-secure-8192') {
+        if (profile === 'sync-insecure-64' || profile === 'sync-secure-8192' || profile === 'sync-x3-secure-8192') {
           expect(() => bfvConfigForRequest(profile, committee)).toThrow('disabled')
         } else {
           const selected = bfvConfigForRequest(profile, committee)
@@ -51,7 +51,21 @@ describe('SDK circuit selection', () => {
       expect.objectContaining({ code: 'UNSUPPORTED_CRYPTO_CONFIG' }),
     )
     expect(() => bfvConfigForRequest('ss-insecure-64', 255 as CommitteeSize)).toThrow('Unsupported BFV profile/committee')
-    expect(() => bfvConfigForRequest('sync-secure-8192', CommitteeSize.Micro)).toThrow('Unsupported BFV profile/committee')
+    for (const [committee, name] of [
+      [CommitteeSize.Minimum, 'minimum'],
+      [CommitteeSize.Micro, 'micro'],
+      [CommitteeSize.Small, 'small'],
+    ] as const) {
+      const current = fixture.profiles.find((p: { profile: string }) => p.profile === 'sync-x3-secure-8192')
+      const expected = current.configurations.find((c: { committee: string }) => c.committee === name).cryptoConfigId
+      expect(bfvRequestDefinition('sync-secure-8192', committee)).toMatchObject({
+        profile: current.profile,
+        configId: expected,
+        admissionEnabled: false,
+      })
+      expect(() => bfvConfigForRequest('sync-secure-8192', committee)).toThrow('sync-x3-secure-8192 is disabled')
+    }
+    expect(() => bfvConfigForRequest('sync-secure-8192', CommitteeSize.Large)).toThrow('Unsupported BFV profile/committee')
   })
 
   beforeEach(() => {
@@ -99,6 +113,7 @@ describe('SDK circuit selection', () => {
     writeContract.mockClear()
     for (const [profile, committeeSize] of [
       ['sync-insecure-64', CommitteeSize.Minimum],
+      ['sync-secure-8192', CommitteeSize.Minimum],
       ['sync-x3-secure-8192', CommitteeSize.Minimum],
       ['sync-x3-secure-8192', CommitteeSize.Micro],
       ['sync-x3-secure-8192', CommitteeSize.Small],

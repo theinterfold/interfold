@@ -129,3 +129,22 @@ fn directed_keys_validate_profile_width_and_zeroize() -> Result<()> {
     assert_eq!(key.as_bytes(), &[0; 32]);
     Ok(())
 }
+
+#[test]
+fn only_the_x3_identity_can_select_a_request_mask() {
+    use e3_trbfv::synchronized::request_prf;
+    use fhe::trbfv::SynchronizedPrf;
+
+    assert_eq!(
+        request_prf(BfvProfile::SyncDecX3Secure8192).unwrap(),
+        SynchronizedPrf::CommitmentX3
+    );
+    for profile in [
+        BfvProfile::SyncDecSecure8192,
+        BfvProfile::SyncDecInsecure64,
+        BfvProfile::SsSecure8192,
+        BfvProfile::SsInsecure64,
+    ] {
+        assert!(request_prf(profile).is_err(), "{profile}");
+    }
+}

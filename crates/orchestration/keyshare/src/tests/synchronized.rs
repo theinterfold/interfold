@@ -50,7 +50,7 @@ const COMMITTEE: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Minimum;
 const DEALERS: [u64; 2] = [0, 2];
 
 #[actix::test]
-async fn secure_minimum_key_collection_dispatches_native_c1_for_each_protocol() -> Result<()> {
+async fn secure_minimum_key_collection_dispatches_c1_and_only_ss_is_admitted() -> Result<()> {
     let e3_id = E3id::new("2587", 31337);
     let preset = BfvPreset::SecureThreshold8192;
     let params = ArcBytes::from_bytes(&encode_bfv_params(&BfvParamSet::from(preset).build_arc()));
@@ -62,7 +62,7 @@ async fn secure_minimum_key_collection_dispatches_native_c1_for_each_protocol() 
             BfvProfile::SsSecure8192,
             preset.search_defaults().unwrap().z as usize,
         ),
-        (BfvProfile::SyncDecSecure8192, 1),
+        (BfvProfile::SyncDecX3Secure8192, 1),
     ] {
         let selected = CiphernodeSelected {
             params_profile: profile,
@@ -107,21 +107,25 @@ async fn secure_minimum_key_collection_dispatches_native_c1_for_each_protocol() 
         else {
             anyhow::bail!("key collection did not dispatch C1 for {profile}");
         };
-        let count = request.num_ciphertexts;
+        assert_eq!(request.num_ciphertexts, expected_count, "{profile}");
+        if profile == BfvProfile::SyncDecX3Secure8192 {
+            assert_eq!(
+                request.synchronized.as_ref().map(|sync| sync.profile),
+                Some(profile)
+            );
+            let error = TrBFVRequest::GenPkShareAndSkSss(request)
+                .execute(&rng, &cipher)
+                .expect_err("public worker admitted x3 generation");
+            assert!(error.to_string().contains("disabled"), "{error}");
+            continue;
+        }
         let TrBFVResponse::GenPkShareAndSkSss(output) =
             TrBFVRequest::GenPkShareAndSkSss(request).execute(&rng, &cipher)?
         else {
             anyhow::bail!("unexpected native C1 response for {profile}");
         };
-        assert_eq!(count, expected_count, "{profile}");
-        assert_eq!(
-            output.outgoing_keys.is_some(),
-            profile == BfvProfile::SyncDecSecure8192
-        );
-        assert_eq!(
-            output.e_sm_raw.is_some(),
-            profile == BfvProfile::SsSecure8192
-        );
+        assert!(output.outgoing_keys.is_none());
+        assert!(output.e_sm_raw.is_some());
     }
     Ok(())
 }

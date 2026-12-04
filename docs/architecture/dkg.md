@@ -52,7 +52,7 @@ key-bearing wire field or signature. The isolated
 directed-key roots/bundles. Native generation, encrypted proof-request preparation and keyshare
 planning now carry those keys without an SS smudging lane: synchronized recipient bundles have one
 C2a and three C3a proofs; C4 has one SK proof. Keys stay in the existing encrypted share plaintext,
-not a new public wire field. Only secure Minimum is admitted by the candidate.
+not a new public wire field. All synchronized profiles remain below public admission.
 
 The draft setup context is
 `keccak256(abi.encode(keccak256("interfold:sync-dkg-setup:v1"), uint256(chainId), interfold, fullE3Id, committeeHash, cryptoConfigId))`,
@@ -111,15 +111,15 @@ dispatched join can finish, but the stage alone cannot release a new join or a l
 Dispatch, retry and local handoff check the owner, request binding, ordered H, dealer batch and
 threshold-key commitments against confirmed history. Failure or completion retires pending work.
 
-The candidate routes secure Minimum through dedicated signed-publication and decryption wrappers.
-The joins, root/bundle/batch schemas, attestation domain and setup derivation require human protocol
+Private x3 fixtures select signed-publication and decryption wrappers by full configuration ID. The
+joins, root/bundle/batch schemas, attestation domain and setup derivation require human protocol
 review before production activation.
 
 Typed local dealer/recipient/publication work uses a separate synchronized executor, not SS fold
-requests. Runtime admission rejects insecure Minimum before touching proof artifacts; isolated
-qualification also exercises it using the explicit definition API. The shared compute gate waits for
-current-boot effects and applies the publication boundary above. Neither the gate nor a setup
-response authenticates peer inputs or replaces actor-owned correlation and durable phases.
+requests. Runtime admission rejects synchronized profiles before touching proof artifacts; isolated
+qualification uses the explicit definition API. The shared compute gate waits for current-boot
+effects and applies the publication boundary above. Neither the gate nor a setup response
+authenticates peer inputs or replaces actor-owned correlation and durable phases.
 
 The node proof collector now has a distinct local dealer phase. It checks the request profile,
 configured Interfold controller, finalized committee/local owner, local source and canonical

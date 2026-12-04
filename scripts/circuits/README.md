@@ -99,12 +99,8 @@ Wildcards preserve manifest order; unsupported explicit pairs fail before tools 
 release matrix is a separate required subset. The Rust builder calls `e3-zk-config` to generate Noir
 configuration; files on disk are derived artifacts, not hand-tuned data.
 
-The legacy `--preset` spelling selects a `BfvProfile`; SS names/paths remain unchanged.
-`--preset sync-secure-8192 --committee minimum` builds the nine signed-DKG and three decryption
-roles. Both manifests preserve their original qualification bytes. The pair has its own build stamp;
-`pnpm generate:verifiers --preset sync-secure-8192 --committee minimum` uses its two archived Honk
-sources independently of the active SS selection. The insecure synchronized profile remains
-rehearsal-only.
+The `--preset` spelling selects an SS artifact namespace. The release builder and verifier generator
+reject synchronized pairs. New secure SyncDec work uses the private x3 request definitions below.
 
 ### Local release candidate
 
@@ -138,7 +134,7 @@ The fixture-build flag stops Cargo from rebuilding **test fixtures** over the pr
 Record the revision, empty release feature list, `dist/circuits/SOURCE_HASH` and SHA-256 of the
 archive, node and bb used for the run. Repacking the archive can change its digest.
 
-When using the [staged Minimum deployment](../../packages/interfold-contracts/README.md#to-deploy),
+When using the [local SS deployment](../../packages/interfold-contracts/README.md#to-deploy),
 install **once before starting the nodes**, with their configuration:
 
 ```sh
@@ -154,42 +150,18 @@ of the published archive for the same version.
 
 ### Synchronized decryption candidates
 
-Run `bash scripts/circuits/qualify-sync-decryption.sh sync-secure-8192 NEW_EXPORT_DIRECTORY` with
-the pinned Nargo, bb and solc 0.8.28, installed workspace dependencies, and capacity for the 32 GiB
-sampled process-tree RSS guard. The export's parent must already exist. Use `sync-insecure-64` for
-the development profile. The runner proves one fixed Minimum set against native `fhe.rs`, rebuilds
-the exact C6/C7/outer keys from source, checks both leaf pins and verifies the proof in bb and the
-generated Solidity verifier. The new directory contains only public proof material and the
-`candidate/manifest.json` with its artifacts; do not pass a live install directory. Given an
-existing public proof export,
-`pnpm build:circuits decryption-candidate --preset PROFILE --output EXPORT` runs just the rebuild
-and native verification step. An existing candidate is never overwritten.
+For Minimum or Micro, the
+[secure SyncDec actor benchmark](../../crates/zk/benchmarks/README.md#secure-micro-x3-actors) builds
+the x3 graph in a private directory. The
+[request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-secure-request-definitions)
+bind each of Minimum, Micro and Small to its own configuration and source digest.
+`pnpm check:crypto-bindings` checks those records without compiling keys. The secure C6 exceeds the
+16 GiB proof-runner budget.
 
-For the signed DKG → ciphertext → plaintext rehearsal, first build the contracts (`pnpm evm:build`)
-and put Anvil on PATH. Run the insecure control before the secure case:
-
-```sh
-work=$(mktemp -d)
-bash scripts/circuits/qualify-sync-decryption.sh sync-insecure-64 "$work/insecure" --signed
-E3_SYNC_OTHER_PROFILE_EXPORT="$work/insecure" \
-  bash scripts/circuits/qualify-sync-decryption.sh sync-secure-8192 "$work/secure" --signed
-```
-
-Use new paths outside the source tree for the exports. The signed run uses the real registry, mined
-receipts and physically reopened keyshare/collector stores. The secure run needs the insecure proofs
-for the cross-profile rejection checks. `qualify-dkg-candidate` rebuilds the nine DKG roles from
-source, derives the complete setup tree and C5 pin, and verifies the exported publication before
-writing `dkg-candidate/manifest.json`. It compares the complete artifact records with the committed
-`dkg-publication.json`, including both pins and the generated Solidity checksum. A later checkout
-has its own source stamp; the original stamp is never rewritten. Use `dkg-candidate` to build a new
-candidate for review. `decryption-candidate` checks the decryption proof from that same request.
-Neither operation changes the installable archive or enables admission.
-
-The two-argument runner proves decryption from native openings. PR CI type-checks the secure
-packages, exercises the secure C6 constraints on a small fixture, and compares the rebuilt secure C7
-recursive VK bytes and field pin with the recorded candidate. Secure C6 compilation alone exceeds
-the 16 GiB proof runner budget; rerun the guarded qualification on a larger host when changing that
-leaf or its shared dependencies.
+The [historical Minimum manifests](../../circuits/qualification/README.md) identify pre-x3 proof
+exports. Use their original revision for the old measurement commands, or
+[replay a saved proof](../../crates/zk/benchmarks/README.md#synchronized-minimum) against its
+recorded verifier.
 
 The local artifact cache selection is written to `circuits/bin/.active-preset.json`. Source checks
 compare `active.nr` and `utils.ts`; a different hydrated cache is only a note. Switching committee
@@ -207,8 +179,7 @@ hand; the check will reject pushes where they drift from what the generator woul
 
 ### Options
 
-- `--preset <name>` - Profile namespace: `insecure-64` (default), `secure-8192`, `sync-secure-8192`
-  (Minimum only), or `all`
+- `--preset <name>` - SS artifact namespace: `insecure-64` (default), `secure-8192`, or `all`
 - `--committee <name>` - Committee size: `minimum` (default), `micro`, `small`, `large`
 - `--skip-utils-patch` - Skip selecting deployment preset/committee names in
   `packages/interfold-contracts/scripts/utils.ts`
@@ -344,10 +315,9 @@ The release archive must include:
 - `insecure-64/{minimum,micro,small,large}` for Sepolia and local rehearsals
 - `secure-8192/{minimum,micro,small,large}` for Sepolia secure-parameter tests. Mainnet committees
   use only `minimum`, `micro` and `small`
-- `sync-secure-8192/minimum` for secure synchronized DKG and decryption
 
-Nodes download one archive and select artifacts by the E3's frozen configuration ID and committee
-size. The threshold BFV parameters alone do not distinguish SS from SyncDec.
+Nodes download one SS archive. The threshold BFV parameters alone do not distinguish SS from
+SyncDec; an SS artifact cannot satisfy a synchronized request.
 
 ## Verifier Generator
 

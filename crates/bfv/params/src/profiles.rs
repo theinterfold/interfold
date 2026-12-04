@@ -66,6 +66,16 @@ pub enum BfvProfileError {
 }
 
 impl BfvProfile {
+    /// Suite for newly authored secure synchronized work. Never use a selection alias when
+    /// decoding a stored profile, a proof export, or an exact configuration ID.
+    pub fn for_new_request(self) -> Result<Self, BfvProfileError> {
+        match self {
+            Self::SyncDecInsecure64 => Err(BfvProfileError::AdmissionDisabled(self.name())),
+            Self::SyncDecSecure8192 => Ok(Self::SyncDecX3Secure8192),
+            profile => Ok(profile),
+        }
+    }
+
     /// Definition order is also the deterministic metadata export order.
     pub const ALL: [Self; 5] = [
         Self::SsInsecure64,
@@ -218,10 +228,7 @@ impl BfvProfile {
     /// wait until its E3s end, and only then disable it here. See "Retiring a BFV profile" in
     /// `docs/architecture/upgrades.md`.
     pub fn admission_enabled(self) -> bool {
-        match self {
-            Self::SsInsecure64 | Self::SsSecure8192 | Self::SyncDecSecure8192 => true,
-            Self::SyncDecInsecure64 | Self::SyncDecX3Secure8192 => false,
-        }
+        matches!(self, Self::SsInsecure64 | Self::SsSecure8192)
     }
 
     pub fn ensure_admission_enabled(self) -> Result<(), BfvProfileError> {

@@ -18,16 +18,21 @@ use std::{
 
 /// A library with a fixed committee and secure profile ID. Historical offline comparisons
 /// deliberately compile the x3 C6 with a legacy ID; this is separate from request compilation.
-pub struct StagedSources<'a> {
-    root: &'a Path,
+pub struct StagedSources {
+    root: PathBuf,
     directory: tempfile::TempDir,
     committee: CiphernodesCommitteeSize,
     secure: BfvProfile,
 }
 
-impl<'a> StagedSources<'a> {
+impl StagedSources {
+    /// Render the same private library for standalone witness/verification tests and request builds.
+    pub fn library(&self) -> PathBuf {
+        self.directory.path().join("circuits/lib")
+    }
+
     pub fn new(
-        root: &'a Path,
+        root: &Path,
         committee: CiphernodesCommitteeSize,
         secure: BfvProfile,
         use_x3: bool,
@@ -67,7 +72,7 @@ impl<'a> StagedSources<'a> {
             )?;
         }
         Ok(Self {
-            root,
+            root: root.into(),
             directory,
             committee,
             secure,
@@ -100,7 +105,7 @@ impl<'a> StagedSources<'a> {
         fs::copy(source.join("src/main.nr"), package.join("src/main.nr"))?;
         let mut manifest: toml::Value =
             toml::from_str(&fs::read_to_string(source.join("Nargo.toml"))?)?;
-        let lib = self.directory.path().join("circuits/lib");
+        let lib = self.library();
         manifest["dependencies"]["lib"]["path"] = toml::Value::String(lib.to_string_lossy().into());
         fs::write(package.join("Nargo.toml"), toml::to_string(&manifest)?)?;
         let start = Instant::now();

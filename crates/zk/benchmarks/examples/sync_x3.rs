@@ -78,7 +78,7 @@ struct Circuit {
 
 impl Circuit {
     fn compile(
-        sources: &StagedSources<'_>,
+        sources: &StagedSources,
         prover: &ZkProver,
         namespace: &str,
         profile: BfvProfile,

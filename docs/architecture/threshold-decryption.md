@@ -130,18 +130,17 @@ pins and the confirmed request before submitting the local intent. The existing 
 starts at `CiphertextReady`, independently of collector readiness. The decryption deadline is
 inclusive; a missing owner after expiry follows `DecryptionTimeout`.
 
-`pnpm rust:test:sync-dkg:recovery` selects insecure Minimum by default. The
-[signed qualification runner](../../scripts/circuits/README.md#synchronized-decryption-candidates)
-also selects secure Minimum and requires the signed insecure control for substitution checks. Both
-exercise signed registry publication, the keyshare/collector actors and the writer. The Anvil
-controller seeds the finalized committee and emits a ciphertext reference. The production log reader
-and DA coordinator retrieve the object from a local HTTP fixture and deliver the opening to both
-designated keyshare mailboxes. After demotion the collector reopens its commit log, sequence index
-and plaintext checkpoints and rechecks the pinned rows. The writer effect calls the production
+The real-proof `pnpm rust:test:sync-dkg:recovery` case selects secure x3 Minimum. It can read a
+pre-x3 signed export for wrong-profile substitution checks. The Anvil controller seeds the finalized
+committee and emits a ciphertext reference. The production log reader and DA coordinator retrieve
+the object from a local HTTP fixture and deliver the opening to both designated keyshare mailboxes.
+After demotion the collector reopens its commit log, sequence index and plaintext checkpoints and
+rechecks the pinned rows. The writer effect calls the production
 `InterfoldLifecycle.verifyPlaintext` and request-bound registry wrapper. This exercises orderly
 restart below admission, not Avail bridge finality, production request admission or gossip delivery.
-The [Minimum rehearsal](../../circuits/qualification/minimum-coexistence.md) records the observed
-results. The fixed-set and one-use policies await protocol review under
+The [Minimum rehearsal](../../circuits/qualification/minimum-coexistence.md) records the **pre-x3**
+mined results. The [x3 actor run](../../crates/zk/benchmarks/README.md#secure-micro-x3-actors) ends
+at local `PlaintextAggregated`. The fixed-set and one-use policies await protocol review under
 [#2461](https://github.com/theinterfold/interfold/issues/2461).
 
 C7 admission binds the exact selected C6 commitments, ordered party IDs, ciphertext index, and

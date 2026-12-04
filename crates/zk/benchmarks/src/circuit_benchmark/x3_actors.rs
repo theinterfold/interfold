@@ -17,11 +17,8 @@ use std::{path::Path, process::Command};
 pub(super) const PROFILE: BfvProfile = BfvProfile::SyncDecX3Secure8192;
 
 pub(super) fn execute(root: &Path, options: &Options) -> Result<()> {
-    let committee: CiphernodesCommitteeSize = options
-        .committee
-        .as_deref()
-        .context("select --committee minimum or micro for the x3 actor protocol")?
-        .parse()?;
+    let committee: CiphernodesCommitteeSize =
+        options.committee.as_deref().unwrap_or("minimum").parse()?;
     ensure!(
         options.command == "protocol"
             && matches!(

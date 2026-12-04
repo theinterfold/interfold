@@ -50,10 +50,10 @@ build, `sync-sources` normalizes unselected preset declarations while retaining 
 it does not change compiled artifacts or their stamps.
 
 `PresetSelection::Single` carries a `BfvProfile`; the CLI retains `--preset` and the existing SS
-artifact names. Secure synchronized Minimum builds and hydrates its own signed DKG and decryption
-graphs. A complete pair must match both recorded manifests. Partial builds cannot produce a
-complete-pair stamp. The insecure synchronized profile remains outside release policy.
-`sync-sources` regenerates their static configuration without switching the active SS pair.
+artifact names. Only the eight SS pairs can be built or hydrated as release artifacts. Secure
+[x3 request keys](../../../circuits/experiments/sync-prf-x3/README.md#disabled-secure-request-definitions)
+are staged privately for their specific profile and committee. `sync-sources` maintains the shared
+Noir sources without installing a synchronized pair.
 
 Run `pnpm test:circuit-build`. Native tests cover typed admission, source framing/inputs, generated
 bytes, hydration, anchors, checksums, and tool failures. Explicit ignored cases need pinned tools

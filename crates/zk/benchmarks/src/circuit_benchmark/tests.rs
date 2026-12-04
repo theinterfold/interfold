@@ -30,41 +30,18 @@ fn configured_leaf_selection_rejects_unknown_or_restricted_cases() {
 }
 
 #[test]
-fn synchronized_selection_requires_minimum_and_verified_children() {
-    for (operation, args, valid) in [
-        (
-            "list",
-            vec!["--circuit", "threshold/decrypted_shares_aggregation"],
-            true,
-        ),
-        (
-            "list",
-            vec![
-                "--circuit",
-                "threshold/decrypted_shares_aggregation",
-                "--witness-only",
-            ],
-            false,
-        ),
-        ("list", vec!["--committee", "micro"], false),
-        ("run", vec!["--witness-only"], true),
-        ("run", vec!["--bench-vk"], true),
-        ("run", vec!["--witness-only", "--bench-vk"], false),
-        ("request", vec!["--witness-only"], false),
-    ] {
-        let options = Options::parse_from(
-            [
-                "bench",
-                operation,
-                "--dry-run",
-                "--mode",
-                "sync-secure-8192",
-            ]
-            .into_iter()
-            .chain(args),
-        );
-        assert_eq!(execute(&root(), &options).is_ok(), valid);
-    }
+fn retired_insecure_syncdec_cannot_start_a_new_benchmark() {
+    let options = Options::parse_from([
+        "bench",
+        "protocol",
+        "--mode",
+        "sync-insecure-64",
+        "--dry-run",
+    ]);
+    assert!(execute(&root(), &options)
+        .unwrap_err()
+        .to_string()
+        .contains("disabled"));
 }
 
 #[test]
@@ -108,6 +85,20 @@ fn x3_only_selects_complete_minimum_and_micro_actor_protocols() {
         assert_eq!(execute(&root(), &options).is_ok(), valid);
         assert!(!output.exists());
     }
+}
+
+#[test]
+fn ordinary_secure_syncdec_selects_the_x3_actor_protocol_without_a_legacy_export() {
+    let options = Options::parse_from([
+        "bench",
+        "protocol",
+        "--mode",
+        "sync-secure-8192",
+        "--committee",
+        "micro",
+        "--dry-run",
+    ]);
+    execute(&root(), &options).unwrap();
 }
 
 #[test]
@@ -283,12 +274,9 @@ fn chunk_and_limb_cases_always_run_in_the_default_variant() {
 fn saved_graph_outcome_distinguishes_a_failed_join_from_a_successful_leaf_run() -> Result<()> {
     use e3_zk_config::{CircuitName, CircuitVariant};
     let [_, leaf, outer] = CircuitName::SYNCHRONIZED_DECRYPTION;
-    for (last, result) in [
-        (leaf, Ok(None)),
-        (
-            outer,
-            Err(anyhow::anyhow!("outer public signals differ from C7")),
-        ),
+    for (last, error) in [
+        (leaf, None),
+        (outer, Some("outer public signals differ from C7")),
     ] {
         let output = tempfile::tempdir()?;
         let raw = output.path().join("raw");
@@ -300,11 +288,13 @@ fn saved_graph_outcome_distinguishes_a_failed_join_from_a_successful_leaf_run() 
         );
         record.verification.success = Some(true);
         write_json(&raw.join("c7.json"), &record)?;
-        let complete = result.is_ok();
-        assert_eq!(
-            synchronized::record_graph(output.path(), last, result).is_ok(),
-            complete
-        );
+        let complete = error.is_none();
+        write_json(
+            &output.path().join("graph_outcome.json"),
+            &serde_json::json!({
+                "last_requested_circuit": last.dir_path(), "complete": complete, "error": error,
+            }),
+        )?;
         let data = report::load(output.path(), None, None)?;
         assert_eq!(data.leaves.len(), 1);
         let text = report::render(&data)?;

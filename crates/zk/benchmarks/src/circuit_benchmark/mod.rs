@@ -53,7 +53,7 @@ pub(crate) struct Options {
     /// Artifact root containing preset/committee/variant directories.
     #[arg(long)]
     pub artifacts: Option<PathBuf>,
-    /// Synchronized Minimum export with candidate/ (also dkg-candidate/ for a local request).
+    /// Archived synchronized Minimum candidate/ export for exact proof replay.
     #[arg(long)]
     pub candidate: Option<PathBuf>,
     /// New or empty output directory. Existing results are never overwritten.
@@ -223,19 +223,18 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         .unwrap_or_else(|| root.join("circuits/benchmarks/config.json"));
     let config: selection::Config = serde_json::from_slice(&fs::read(config_path)?)?;
     let mode = options.mode.as_deref().unwrap_or(&config.mode);
-    if mode == x3_actors::PROFILE.name() {
-        return x3_actors::execute(root, options);
-    }
-    if matches!(mode, "sync-insecure-64" | "sync-secure-8192") {
-        return synchronized::execute(root, options, mode.parse()?);
+    if let Ok(profile) = mode.parse::<e3_fhe_params::BfvProfile>() {
+        if profile.for_new_request()? == x3_actors::PROFILE {
+            return x3_actors::execute(root, options);
+        }
     }
     if options.candidate.is_some() {
-        bail!("--candidate requires a synchronized Minimum profile");
+        bail!("--candidate is only for replaying an archived Minimum proof");
     }
     let preset = match mode {
         "insecure" => BfvPreset::InsecureThreshold64,
         "secure" => BfvPreset::SecureThreshold8192,
-        _ => bail!("Unknown benchmark mode {mode}; use insecure, secure, sync-insecure-64, sync-secure-8192, or {} (Minimum/Micro protocol)", x3_actors::PROFILE),
+        _ => bail!("Unknown benchmark mode {mode}; use insecure, secure, or sync-secure-8192 (x3 Minimum/Micro protocol)"),
     };
     let active_path = root.join("circuits/bin/.active-preset.json");
     let active: serde_json::Value = match fs::read(active_path) {

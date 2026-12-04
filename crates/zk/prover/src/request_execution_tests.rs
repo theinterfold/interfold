@@ -714,11 +714,6 @@ async fn verification_execution_preserves_correlations_and_error_classification(
             vec![c4b.clone()],
             "secure-8192/minimum",
         ),
-        (
-            BfvProfile::SyncDecSecure8192,
-            vec![],
-            "sync-secure-8192/minimum",
-        ),
     ] {
         let request = c4_request(profile, smudging);
         let error = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {}).unwrap_err();
@@ -729,13 +724,21 @@ async fn verification_execution_preserves_correlations_and_error_classification(
             if message.contains("C4 verifier process failed") && message.contains(expected_dir.to_string_lossy().as_ref()))
         );
     }
-    // SS requires a smudging proof; SyncDec forbids one. Both reject the wrong shape before VK lookup.
-    for (profile, smudging) in [
-        (BfvProfile::SsInsecure64, vec![]),
-        (BfvProfile::SsSecure8192, vec![]),
-        (BfvProfile::SyncDecSecure8192, vec![c4b]),
+    for profile in [
+        BfvProfile::SyncDecSecure8192,
+        BfvProfile::SyncDecX3Secure8192,
     ] {
-        let request = c4_request(profile, smudging);
+        let request = c4_request(profile, vec![]);
+        let error = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {}).unwrap_err();
+        assert_eq!(error.request(), &request);
+        assert!(
+            matches!(error.get_err(), ComputeRequestErrorKind::Zk(ZkEventError::InvalidParams(message))
+            if message.contains(profile.name()) && message.contains("disabled"))
+        );
+    }
+    // Admitted SS requests reject a missing smudging proof before VK lookup.
+    for profile in [BfvProfile::SsInsecure64, BfvProfile::SsSecure8192] {
+        let request = c4_request(profile, vec![]);
         let response = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {})
             .expect("an invalid C4 bundle shape should be rejected before VK lookup");
         assert_eq!(response.correlation_id, request.correlation_id);
