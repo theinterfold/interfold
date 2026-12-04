@@ -51,6 +51,19 @@ use std::sync::Arc;
 #[path = "tests/synchronized.rs"]
 mod synchronized;
 
+// Both full x3 actor proofs stay opt-in, outside the legacy `synchronized` recovery filter.
+#[actix::test]
+#[ignore = "real secure Minimum x3 signed DKG, two C6 proofs and final plaintext proof; requires pinned nargo/bb"]
+async fn minimum_syncdec_x3_signed_dkg_to_plaintext() -> Result<()> {
+    synchronized::x3_actor_request(e3_committee::CiphernodesCommitteeSize::Minimum).await
+}
+
+#[actix::test]
+#[ignore = "real secure Micro x3 signed DKG, five C6 proofs and final plaintext proof; requires pinned nargo/bb"]
+async fn micro_syncdec_x3_signed_dkg_to_plaintext() -> Result<()> {
+    synchronized::x3_actor_request(e3_committee::CiphernodesCommitteeSize::Micro).await
+}
+
 #[actix::test]
 async fn late_selection_does_not_fail_the_shared_e3() -> Result<()> {
     let (bus, history) = test_bus();

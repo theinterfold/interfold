@@ -8,6 +8,7 @@ pub(crate) mod records;
 mod report;
 pub(crate) mod selection;
 mod synchronized;
+mod x3_actors;
 
 #[cfg(test)]
 mod tests;
@@ -222,6 +223,9 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         .unwrap_or_else(|| root.join("circuits/benchmarks/config.json"));
     let config: selection::Config = serde_json::from_slice(&fs::read(config_path)?)?;
     let mode = options.mode.as_deref().unwrap_or(&config.mode);
+    if mode == x3_actors::PROFILE.name() {
+        return x3_actors::execute(root, options);
+    }
     if matches!(mode, "sync-insecure-64" | "sync-secure-8192") {
         return synchronized::execute(root, options, mode.parse()?);
     }
@@ -231,7 +235,7 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
     let preset = match mode {
         "insecure" => BfvPreset::InsecureThreshold64,
         "secure" => BfvPreset::SecureThreshold8192,
-        _ => bail!("Mode must be insecure, secure, sync-insecure-64, or sync-secure-8192"),
+        _ => bail!("Unknown benchmark mode {mode}; use insecure, secure, sync-insecure-64, sync-secure-8192, or {} (Minimum/Micro protocol)", x3_actors::PROFILE),
     };
     let active_path = root.join("circuits/bin/.active-preset.json");
     let active: serde_json::Value = match fs::read(active_path) {
@@ -401,7 +405,7 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
             &output,
             &protocol_config,
             options.command == "gas",
-            None,
+            protocol::Input::SsActors,
         );
         render_saved(&output)?;
         println!("Protocol output: {}", output.display());
@@ -449,7 +453,13 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
     }
     write_json(&output.join("benchmark_run_meta.json"), &metadata)?;
     if !options.leaf_only && !options.witness_only && failures.is_empty() {
-        if let Err(error) = protocol::collect(root, &output, &protocol_config, true, None) {
+        if let Err(error) = protocol::collect(
+            root,
+            &output,
+            &protocol_config,
+            true,
+            protocol::Input::SsActors,
+        ) {
             failures.push(format!("Protocol/gas stage incomplete: {error:#}"));
         }
     }
@@ -473,7 +483,9 @@ fn new_output(root: &Path, options: &Options) -> Result<PathBuf> {
     if output.exists() && fs::read_dir(&output)?.next().is_some() {
         bail!("Output directory is not empty: {}", output.display());
     }
-    fs::create_dir_all(output.join("raw"))?;
+    fs::create_dir_all(&output)?;
+    // Two runners can both see an empty directory; only one owns its exports.
+    fs::create_dir(output.join("raw"))?;
     Ok(output)
 }
 

@@ -68,6 +68,49 @@ fn synchronized_selection_requires_minimum_and_verified_children() {
 }
 
 #[test]
+fn x3_only_selects_complete_minimum_and_micro_actor_protocols() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("not-created");
+    for (operation, committee, extra, valid) in [
+        ("protocol", "micro", vec![], true),
+        ("protocol", "minimum", vec![], true),
+        ("protocol", "small", vec![], false),
+        ("request", "minimum", vec![], false),
+        ("request", "micro", vec![], false),
+        ("gas", "micro", vec![], false),
+        ("run", "micro", vec![], false),
+        ("protocol", "micro", vec!["--witness-only"], false),
+        (
+            "protocol",
+            "micro",
+            vec!["--candidate", "legacy-export"],
+            false,
+        ),
+        ("protocol", "micro", vec!["--multithread-jobs", "2"], false),
+    ] {
+        let options = Options::parse_from(
+            [
+                "bench",
+                operation,
+                "--mode",
+                x3_actors::PROFILE.name(),
+                "--committee",
+                committee,
+                "--dry-run",
+                "--bb",
+                "/absent-bb",
+                "--output",
+                output.to_str().unwrap(),
+            ]
+            .into_iter()
+            .chain(extra),
+        );
+        assert_eq!(execute(&root(), &options).is_ok(), valid);
+        assert!(!output.exists());
+    }
+}
+
+#[test]
 fn ss_request_selects_only_complete_minimum_runs() {
     for (args, valid) in [
         (vec!["--committee", "minimum"], true),
@@ -480,6 +523,9 @@ fn replay_rejects_bad_proofs_and_wrong_configuration_before_evm_execution() {
     let doc = serde_json::json!({"benchmark_config":{"mode":"insecure","bfv_preset_subdir":"insecure-64","committee_n":3,"committee_h":2,"committee_t":1},"folded_artifacts":{"dkg_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"},"decryption_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"}}});
     assert!(protocol::configuration(&doc, Some("secure"), None, 1).is_err());
     assert!(protocol::configuration(&doc, None, Some("micro"), 1).is_err());
+    // The standalone folded file carries its pair at the top level, outside the summary.
+    let x3 = serde_json::json!({"preset": x3_actors::PROFILE.name(), "committee": "micro"});
+    assert!(protocol::configuration(&x3, Some("secure"), Some("micro"), 1).is_err());
     assert!(protocol::folded(&doc).is_err());
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("summary.json");
