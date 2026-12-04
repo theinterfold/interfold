@@ -9,6 +9,30 @@ use e3_fhe_params::{
     BfvProfileError,
 };
 
+#[test]
+fn secure_x3_has_its_own_disabled_request_identity_for_each_supported_size() {
+    use CiphernodesCommitteeSize::{Large, Micro, Minimum, Small};
+    let x3: BfvProfile = "sync-x3-secure-8192".parse().unwrap();
+    let legacy = BfvProfile::SyncDecSecure8192;
+    for size in [Minimum, Micro, Small] {
+        let id = x3.crypto_config_id(size).unwrap();
+        assert_ne!(id, legacy.definition_crypto_config_id(size).unwrap());
+        assert_ne!(id, BfvProfile::SsSecure8192.crypto_config_id(size).unwrap());
+        assert_eq!(
+            BfvProfile::from_crypto_config_id(legacy.param_set(), size, id).unwrap(),
+            x3
+        );
+        assert_eq!(
+            x3.artifacts_dir_for_committee(size).unwrap(),
+            format!("sync-x3-secure-8192/{size}")
+        );
+    }
+    assert!(x3.ensure_admission_enabled().is_err());
+    assert!(x3.crypto_config_id(Large).is_err());
+    assert_eq!(bincode::serialize(&legacy).unwrap(), 3u32.to_le_bytes());
+    assert_eq!(bincode::serialize(&x3).unwrap(), 4u32.to_le_bytes());
+}
+
 /// The lookup table must hold every supported pair, and each identity must resolve only under its
 /// own registry slot and committee. Admission is the caller's decision, so the disabled
 /// synchronized profile resolves too.
@@ -43,7 +67,7 @@ fn every_supported_identity_resolves_to_its_own_profile_only() {
             }
         }
     }
-    assert_eq!(supported, 10);
+    assert_eq!(supported, 13);
 
     let unknown = B256::repeat_byte(0x12);
     let error = BfvProfile::from_crypto_config_id(

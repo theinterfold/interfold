@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! Independent child-key pins and the exact artifacts of the installable Minimum graph.
+//! Request-specific verifier pins and the exact artifacts of the installable legacy Minimum graph.
 use crate::{field::get_zkp_modulus, CircuitName, CircuitVariant, ConfigError};
 use alloy_primitives::B256;
 use e3_committee::CiphernodesCommitteeSize;
@@ -73,10 +73,97 @@ pub fn secure_minimum_checksums() -> &'static BTreeMap<String, String> {
     &FILES
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 pub struct SynchronizedChildPins {
     pub c6: B256,
     pub c7: B256,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+pub struct SynchronizedDkgPins {
+    pub tree: B256,
+    pub c5: B256,
+}
+
+/// Keys derived from the exact x3 request definition, not an archive or proof qualification.
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub struct X3RequestPins {
+    #[serde(flatten)]
+    pub children: SynchronizedChildPins,
+    /// Absent until a complete signed-DKG circuit tree exists for this pair.
+    pub dkg: Option<SynchronizedDkgPins>,
+}
+
+impl X3RequestPins {
+    pub const RECORDS: [(CiphernodesCommitteeSize, &'static str); 3] = [
+        (
+            CiphernodesCommitteeSize::Minimum,
+            include_str!(
+                "../../../../../circuits/experiments/sync-prf-x3/request-pins/minimum.json"
+            ),
+        ),
+        (
+            CiphernodesCommitteeSize::Micro,
+            include_str!("../../../../../circuits/experiments/sync-prf-x3/request-pins/micro.json"),
+        ),
+        (
+            CiphernodesCommitteeSize::Small,
+            include_str!("../../../../../circuits/experiments/sync-prf-x3/request-pins/small.json"),
+        ),
+    ];
+
+    pub fn for_committee(committee: CiphernodesCommitteeSize) -> Result<Self, ConfigError> {
+        type Entry = (CiphernodesCommitteeSize, Result<X3RequestPins, String>);
+        static PINS: LazyLock<[Entry; 3]> = LazyLock::new(|| {
+            X3RequestPins::RECORDS.map(|(size, record)| (size, X3RequestPins::parse(record, size)))
+        });
+        PINS.iter()
+            .find(|(size, _)| *size == committee)
+            .ok_or_else(|| ConfigError::Other(format!("no x3 verifier for {committee}")))?
+            .1
+            .clone()
+            .map_err(ConfigError::Other)
+    }
+
+    fn parse(record: &str, committee: CiphernodesCommitteeSize) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Record<'a> {
+            profile: BfvProfile,
+            committee: &'a str,
+            crypto_config_id: B256,
+            #[serde(flatten)]
+            pins: X3RequestPins,
+        }
+        let record: Record = serde_json::from_str(record).map_err(|e| e.to_string())?;
+        if record.profile != BfvProfile::SyncDecX3Secure8192
+            || record.committee != committee.as_str()
+            || BfvProfile::for_committee_config_id(committee, record.crypto_config_id)
+                != Some(record.profile)
+        {
+            return Err("wrong x3 request pin identity".into());
+        }
+        let pins = record.pins;
+        if pins.dkg.is_some()
+            != matches!(
+                committee,
+                CiphernodesCommitteeSize::Minimum | CiphernodesCommitteeSize::Micro
+            )
+        {
+            return Err("unexpected signed-DKG route for x3 committee".into());
+        }
+        let mut keys = [pins.children.c6, pins.children.c7]
+            .into_iter()
+            .chain(pins.dkg.into_iter().flat_map(|dkg| [dkg.tree, dkg.c5]));
+        if !keys.all(valid_pin) {
+            return Err("invalid x3 verifier key".into());
+        }
+        Ok(pins)
+    }
+}
+
+fn valid_pin(hash: B256) -> bool {
+    !hash.is_zero() && BigInt::from_bytes_be(Sign::Plus, &hash.0) < get_zkp_modulus()
 }
 
 impl SynchronizedChildPins {
@@ -84,6 +171,9 @@ impl SynchronizedChildPins {
         profile: BfvProfile,
         committee: CiphernodesCommitteeSize,
     ) -> Result<Self, ConfigError> {
+        if profile == BfvProfile::SyncDecX3Secure8192 {
+            return Ok(X3RequestPins::for_committee(committee)?.children);
+        }
         static INSECURE_PINS: OnceLock<Result<SynchronizedChildPins, String>> = OnceLock::new();
         static SECURE_PINS: OnceLock<Result<SynchronizedChildPins, String>> = OnceLock::new();
         use CiphernodesCommitteeSize::Minimum;
@@ -146,8 +236,7 @@ impl SynchronizedChildPins {
             if entries.next().is_some()
                 || c.path != format!("{}/{}", variant.as_str(), role.dir_path())
                 || c.target != variant.verifier_target()
-                || c.vk_hash.is_zero()
-                || BigInt::from_bytes_be(Sign::Plus, &c.vk_hash.0) >= get_zkp_modulus()
+                || !valid_pin(c.vk_hash)
             {
                 return Err(format!("invalid or duplicate {role} VK"));
             }
@@ -163,6 +252,29 @@ impl SynchronizedChildPins {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn x3_pins_reject_other_identities_and_a_substitute_small_dkg_tree() {
+        use CiphernodesCommitteeSize::{Large, Micro, Small};
+        let json =
+            include_str!("../../../../../circuits/experiments/sync-prf-x3/request-pins/small.json");
+        let mut record: serde_json::Value = serde_json::from_str(json).unwrap();
+        let small = X3RequestPins::for_committee(Small).unwrap();
+        let micro = X3RequestPins::for_committee(Micro).unwrap();
+        assert!(small.dkg.is_none());
+        assert_ne!(small.children, micro.children);
+        assert!(X3RequestPins::for_committee(Large).is_err());
+        assert!(X3RequestPins::parse(json, Micro).is_err());
+        let dkg = micro.dkg.unwrap();
+        record["dkg"] = serde_json::json!({"tree": dkg.tree, "c5": dkg.c5});
+        assert!(X3RequestPins::parse(&record.to_string(), Small).is_err());
+        record.as_object_mut().unwrap().remove("dkg");
+        record["cryptoConfigId"] = serde_json::json!(BfvProfile::SyncDecSecure8192
+            .definition_crypto_config_id(Small)
+            .unwrap());
+        assert!(X3RequestPins::parse(&record.to_string(), Small).is_err());
+    }
+
     #[test]
     fn role_pins_ignore_order_and_reject_ambiguous_or_missing_keys() {
         let profile = BfvProfile::SyncDecInsecure64;

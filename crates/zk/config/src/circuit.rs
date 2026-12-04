@@ -7,7 +7,7 @@ use crate::{
     PK_BFV_OUTPUTS, PK_GENERATION_OUTPUTS, SHARE_ENCRYPTION_INPUTS, SHARE_ENCRYPTION_OUTPUTS,
     THRESHOLD_SHARE_DECRYPTION_INPUTS, THRESHOLD_SHARE_DECRYPTION_OUTPUTS,
 };
-use e3_fhe_params::{BfvDecryptionProtocol, BfvProfile};
+use e3_fhe_params::{BfvDecryptionProtocol, BfvPreset, BfvProfile};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -193,9 +193,9 @@ impl CircuitName {
             BfvDecryptionProtocol::Synchronized
                 if Self::synchronized_definitions().any(|c| c == *self) =>
             {
-                // Only the two outer Minimum statements are independent of the BFV pair.
-                // Their child keys and artifacts still belong to the selected profile.
-                let tree = if profile == BfvProfile::SyncDecSecure8192
+                // The outer entry points use committee dimensions; other entries use the
+                // selected BFV pair. x3 stages its C6 library and profile ID separately.
+                let tree = if profile.threshold_preset() == BfvPreset::SecureThreshold8192
                     && !matches!(self, Self::DecryptionAggregator | Self::DkgAggregator)
                 {
                     "synchronized_secure"

@@ -866,17 +866,19 @@ library InterfoldLifecycle {
         routes[route] = verifier;
     }
 
-    // The local rehearsal registers a separate pinned pair. Its ID is still rejected by normal quotes.
+    // Definitions below admission may register private verifiers locally. They have no SS fallback.
     function _isSynchronizedVerifierRoute(
         bytes32 id
     ) private view returns (bool) {
-        return
-            id == BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID ||
-            (block.chainid == 31337 &&
-                id == BfvProtocol.SYNC_INSECURE_64_MINIMUM_CONFIG_ID);
+        if (!BfvProtocol.isSynchronized(id)) return false;
+        if (
+            id != BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID &&
+            block.chainid != 31337
+        ) revert IInterfold.UnsupportedCryptoConfig();
+        return true;
     }
 
-    // The direct synchronized wrappers have the same H/T as SS Minimum.
+    // A synchronized wrapper must never occupy an SS default, even if its H/T matches.
     function _rejectSynchronizedDefault(address verifier) private view {
         (bool ok, bytes memory result) = verifier.staticcall(
             abi.encodeCall(
@@ -887,7 +889,7 @@ library InterfoldLifecycle {
         if (
             ok &&
             result.length == 32 &&
-            BfvProtocol.isSynchronizedMinimum(abi.decode(result, (bytes32)))
+            BfvProtocol.isSynchronized(abi.decode(result, (bytes32)))
         ) revert IInterfold.UnsupportedCryptoConfig();
     }
 
@@ -899,11 +901,14 @@ library InterfoldLifecycle {
         SynchronizedDecryptionVerifier wrapper = SynchronizedDecryptionVerifier(
             verifier
         );
-        (bytes32 c6, bytes32 c7) = BfvProtocol.synchronizedMinimumChildKeys(id);
+        (bytes32 c6, bytes32 c7) = BfvProtocol.synchronizedChildKeys(id);
+        (, , uint32 t) = BfvProtocol.synchronizedDimensions(id);
         if (
+            c6 == 0 ||
+            c7 == 0 ||
             wrapper.CRYPTO_CONFIG_ID() != id ||
             address(wrapper.REGISTRY()) != registry ||
-            wrapper.threshold() != BfvProtocol.MINIMUM_T ||
+            wrapper.threshold() != t ||
             wrapper.C6_KEY_HASH() != c6 ||
             wrapper.C7_KEY_HASH() != c7
         ) revert IInterfold.UnsupportedCryptoConfig();
