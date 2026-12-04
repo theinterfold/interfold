@@ -1083,13 +1083,6 @@ contract Interfold is
     function getE3Quote(
         E3RequestParams calldata requestParams
     ) public view returns (uint256 fee) {
-        // The shared BFV fee slot can price SS. Do not offer it as a quote for a disabled x3 ID.
-        bytes32 id = requestParams.expectedCryptoConfigId;
-        if (
-            id == BfvProtocol.SYNC_X3_SECURE_8192_MINIMUM_CONFIG_ID ||
-            id == BfvProtocol.SYNC_X3_SECURE_8192_MICRO_CONFIG_ID ||
-            id == BfvProtocol.SYNC_X3_SECURE_8192_SMALL_CONFIG_ID
-        ) revert UnsupportedCryptoConfig();
         return _quote(requestParams);
     }
 

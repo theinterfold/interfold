@@ -114,13 +114,15 @@ stop/flush/cache eviction/reopen, exact saved work, non-prefix H `[0,2]`, self/o
 and authenticated replacement. Its ordinary variant and provisional negatives use synthetic signed
 statements, not valid proofs.
 
-The qualification command selects all synchronized keyshare cases except the
-[opt-in CLI request benchmark](../../zk/benchmarks/README.md#synchronized-minimum). It includes
-recovery and a complementary durable-log replay test. That test reopens actual commit logs through
-`EventSystem` and production startup sync, preserves aggregate sequence despite decreasing HLC,
-filters stale boot controls and records authenticated replacements without effects until this boot's
-fresh enable signal. Snapshot persistence assertions follow an acknowledged drain; event-log flush
-alone does not drain buffered snapshots.
+The qualification command includes the legacy real-proof worker, recovery and a complementary
+durable-log replay test. It excludes the
+[opt-in CLI request benchmark](../../zk/benchmarks/README.md#synchronized-minimum) and
+`secure_x3_request_worker_real_c6_and_signed_reuse`, whose secure C6 compilation exceeds a 16 GiB
+runner's memory. The durable-log test reopens actual commit logs through `EventSystem` and
+production startup sync, preserves aggregate sequence despite decreasing HLC, filters stale boot
+controls and records authenticated replacements without effects until this boot's fresh enable
+signal. Snapshot persistence assertions follow an acknowledged drain; event-log flush alone does not
+drain buffered snapshots.
 
 To select secure Minimum for the signed rehearsal and rebuild both candidate manifests, use the
 [guarded `--signed` runner](../../../scripts/circuits/README.md#synchronized-decryption-candidates).

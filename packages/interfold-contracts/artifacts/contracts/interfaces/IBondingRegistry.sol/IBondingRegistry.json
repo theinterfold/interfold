@@ -2491,5 +2491,5 @@
   "deployedLinkReferences": {},
   "immutableReferences": {},
   "inputSourceName": "project/contracts/interfaces/IBondingRegistry.sol",
-  "buildInfoId": "solc-0_8_28-8effebf368e86093b0e2aa7fc3dd78e8c4b911ff"
+  "buildInfoId": "solc-0_8_28-20ec140153c9aaa2a2f661b8137aa4f366a58aee"
 }

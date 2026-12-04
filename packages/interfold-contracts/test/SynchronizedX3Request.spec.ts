@@ -37,7 +37,7 @@ const field = (value: number) => ethers.toBeHex(value, 32);
 const profile = BFV_PROFILES["sync-x3-secure-8192"];
 
 describe("Secure x3 request definitions below admission", function () {
-  it("rejects x3 at the public quote and request entry points", async function () {
+  it("quotes the committee fee but rejects an inactive x3 ID at request admission", async function () {
     const sizes = ["minimum", "micro", "small"] as const;
     const { interfold, request } = await deployInterfoldSystem({
       committeeThresholds: sizes.map((size) => {
@@ -59,15 +59,13 @@ describe("Secure x3 request definitions below admission", function () {
           committeeSize,
         ).configId,
       };
-      expect(await interfold.getE3Quote(quote)).to.be.greaterThan(0n);
+      const fee = await interfold.getE3Quote(quote);
+      expect(fee).to.be.greaterThan(0n);
       const x3 = {
         ...quote,
         expectedCryptoConfigId: pinsFor(size).cryptoConfigId,
       };
-      await expect(interfold.getE3Quote(x3)).to.be.revertedWithCustomError(
-        interfold,
-        "UnsupportedCryptoConfig",
-      );
+      expect(await interfold.getE3Quote(x3)).to.equal(fee);
       await expect(
         interfold.request.staticCall(x3),
       ).to.be.revertedWithCustomError(interfold, "CryptoConfigChanged");
