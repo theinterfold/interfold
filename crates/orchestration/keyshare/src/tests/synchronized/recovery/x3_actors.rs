@@ -20,7 +20,6 @@ use std::{
 };
 
 const PROFILE: BfvProfile = BfvProfile::SyncDecX3Secure8192;
-const PROOF_TIMEOUT: Duration = Duration::from_secs(900);
 
 pub(in super::super::super) async fn x3_actor_request(
     committee: CiphernodesCommitteeSize,
@@ -31,6 +30,7 @@ pub(in super::super::super) async fn x3_actor_request(
         CiphernodesCommitteeSize::Minimum | CiphernodesCommitteeSize::Micro
     ));
     ensure!(!PROFILE.admission_enabled());
+    let plaintext_timeout = benchmark::plaintext_flow_timeout()?;
     let mut timings = Timings::default();
     let build = Instant::now();
     let (_work, prover) = request_prover(
@@ -119,7 +119,14 @@ pub(in super::super::super) async fn x3_actor_request(
         "DKG consents and key confirmation",
         consents_start.elapsed(),
     );
-    let checked = decrypt_sum(committee, &nodes, &id, keys, &rt, &pk, &mut timings).await?;
+    let checked = actix::clock::timeout(
+        plaintext_timeout,
+        decrypt_sum(committee, &nodes, &id, keys, &rt, &pk, &mut timings),
+    )
+    .await
+    .with_context(|| {
+        format!("{committee} plaintext flow timed out after {plaintext_timeout:?}")
+    })??;
     let actor_count = nodes.len();
     for node in nodes {
         node.stop().await?;
@@ -147,9 +154,16 @@ async fn signed_dkg(
     ensure!(available.len() == setup.config.committee.values().h);
     let inputs = dealer_artifacts(&mut setup, Some(&rt.prover), &available)?;
     let roster = signed_roster(&setup, &available)?;
-    let mut nodes = Vec::new();
+    let calculations = calculations(&setup, &available)?;
+    // Completing a calculation starts a wall-clock C4 collector. Finish all C4 proofs before
+    // starting even the first collector; the actors still check the jobs against their own state.
     let mut local_c4 = Vec::new();
-    for (owner, calculation) in calculations(&setup, &available)?.into_iter().enumerate() {
+    for (owner, job) in calculations.iter().enumerate() {
+        local_c4
+            .push(signed_c4(&setup, owner, &job.request, &job.material, Some(&rt.prover)).await?);
+    }
+    let mut nodes = Vec::new();
+    for (owner, calculation) in calculations.into_iter().enumerate() {
         let (bus, history) = test_bus();
         let db = DataStore::from_in_mem(&InMemStore::new(false).start());
         let node = Node::from_store(
@@ -162,8 +176,10 @@ async fn signed_dkg(
             Some((keys, rt)),
         )
         .await?;
-        node.actor
-            .send(CompleteQualifiedCalculation {
+        complete_c4_job(
+            &node,
+            &setup.config,
+            CompleteQualifiedCalculation {
                 calculation,
                 roster: roster.clone(),
                 shares: roster
@@ -172,26 +188,10 @@ async fn signed_dkg(
                     .filter(|d| d.party_id != owner as u64)
                     .map(|d| inputs.messages[&(d.party_id as usize, owner)].clone())
                     .collect(),
-            })
-            .await??;
-        let root = node.root(&id).await?;
-        let request = &root
-            .decryption_share_proofs_pending
-            .as_ref()
-            .context("actor lost C4 request")?
-            .sk_request;
-        local_c4.push(
-            signed_c4(
-                &setup,
-                owner,
-                request,
-                root.synchronized
-                    .as_ref()
-                    .context("actor lost DKG material")?,
-                Some(&rt.prover),
-            )
-            .await?,
-        );
+            },
+            &local_c4[owner],
+        )
+        .await?;
         nodes.push(node);
     }
     let mut recovered = Vec::new();
@@ -236,6 +236,84 @@ async fn signed_dkg(
         joins_start.elapsed(),
     );
     Ok((nodes, publication))
+}
+
+async fn complete_c4_job(
+    node: &Node,
+    config: &Configs,
+    job: CompleteQualifiedCalculation,
+    prepared: &DecryptionKeyShared,
+) -> Result<()> {
+    let id = job.roster.e3_id.clone();
+    let request = job.calculation.request.clone();
+    node.actor.send(job).await??;
+    let root = node.root(&id).await?;
+    let pending = root
+        .decryption_share_proofs_pending
+        .as_ref()
+        .context("actor lost C4 request")?;
+    ensure!(
+        pending.sk_request == request
+            && pending.e3_id == id
+            && prepared.e3_id == id
+            && prepared.party_id == pending.party_id,
+        "prepared C4 does not match the stored request for owner {}",
+        pending.party_id
+    );
+    root.synchronized
+        .as_ref()
+        .context("actor lost DKG material")?
+        .validate_c4(
+            config,
+            &id,
+            pending.party_id.try_into()?,
+            &prepared.signed_sk_decryption_proof,
+        )
+}
+
+#[actix::test]
+async fn prepared_c4_must_match_the_actor_anchored_dealer_messages() -> Result<()> {
+    let ciphers = vec![cipher(0).await?, cipher(1).await?, cipher(2).await?];
+    let mut setup = Setup::with_ciphers(ciphers).await?;
+    let dealers = DEALERS.into();
+    let inputs = dealer_artifacts(&mut setup, None, &dealers)?;
+    let roster = signed_roster(&setup, &dealers)?;
+    let owner = 1; // Recipient outside the non-prefix dealer roster.
+    let calculation = calculations(&setup, &dealers)?.remove(owner);
+    let valid = signed_c4(
+        &setup,
+        owner,
+        &calculation.request,
+        &calculation.material,
+        None,
+    )
+    .await?;
+    let substituted = provisional_c4(&setup, owner, &calculation)?;
+    for (proof, expected_match) in [(valid, true), (substituted, false)] {
+        let (bus, history) = test_bus();
+        let db = DataStore::from_in_mem(&InMemStore::new(false).start());
+        let node = Node::from_store(db, bus, history, owner, &setup, Some(&inputs), None).await?;
+        let job = CompleteQualifiedCalculation {
+            calculation: calculation.clone(),
+            shares: roster
+                .dealers
+                .iter()
+                .map(|d| inputs.messages[&(d.party_id as usize, owner)].clone())
+                .collect(),
+            roster: roster.clone(),
+        };
+        let result = complete_c4_job(&node, &setup.config, job, &proof).await;
+        node.stop().await?;
+        if expected_match {
+            result?;
+        } else {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("exact recipient/CRT dealer messages"));
+        }
+    }
+    Ok(())
 }
 
 async fn decrypt_sum(
@@ -285,9 +363,9 @@ async fn decrypt_sum(
         let signed = node.bus.wait_for(EventType::DecryptionshareCreated);
         node.actor.send(opening.clone()).await?;
         node.actor.send(DriveDefinition).await??;
-        let event = actix::clock::timeout(PROOF_TIMEOUT, signed)
+        let event = signed
             .await
-            .with_context(|| format!("timed out waiting for owner {owner} C6"))??;
+            .with_context(|| format!("waiting for owner {owner} C6"))?;
         let InterfoldEventData::DecryptionshareCreated(bundle) = event.into_data() else {
             anyhow::bail!("missing C6 for owner {owner}");
         };
@@ -320,9 +398,9 @@ async fn decrypt_sum(
         true,
     )
     .start();
-    let event = actix::clock::timeout(PROOF_TIMEOUT, output)
+    let event = output
         .await
-        .with_context(|| format!("timed out waiting for {committee} plaintext"))??;
+        .with_context(|| format!("waiting for {committee} plaintext"))?;
     let observed = Instant::now();
     timings.record(
         "Fixed-set aggregation -> PlaintextAggregated",

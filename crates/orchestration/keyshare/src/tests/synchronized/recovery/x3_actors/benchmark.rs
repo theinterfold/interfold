@@ -8,7 +8,20 @@ use anyhow::Context;
 use e3_events::SynchronizedDkgPublicationReady;
 use e3_zk_config::CircuitVariant;
 use serde_json::{json, Value};
-use std::{env, fs::File};
+use std::{env, fs::File, num::NonZeroU64};
+
+pub(super) fn plaintext_flow_timeout() -> Result<Duration> {
+    let Some(value) = env::var_os("BENCHMARK_PLAINTEXT_FLOW_TIMEOUT_SECS") else {
+        return Ok(Duration::from_secs(2 * 60 * 60));
+    };
+    let seconds = value
+        .to_str()
+        .and_then(|value| value.parse::<NonZeroU64>().ok())
+        .context(
+            "BENCHMARK_PLAINTEXT_FLOW_TIMEOUT_SECS must be a positive whole number of seconds",
+        )?;
+    Ok(Duration::from_secs(seconds.get()))
+}
 
 pub(super) struct CheckedPlaintext {
     pub value: u64,

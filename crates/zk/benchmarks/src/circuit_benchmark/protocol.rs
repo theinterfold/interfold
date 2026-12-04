@@ -171,7 +171,7 @@ pub(crate) fn configuration(
     let stored_preset = cfg["bfv_preset_subdir"]
         .as_str()
         .or_else(|| document["preset"].as_str());
-    let stored_mode = cfg["mode"].as_str().or_else(|| match stored_preset {
+    let stored_mode = cfg["mode"].as_str().or(match stored_preset {
         Some("insecure-64") => Some("insecure"),
         Some("secure-8192") => Some("secure"),
         _ => None,

@@ -129,7 +129,10 @@ times private circuit compilation/keying separately from the actor run. Actor ph
 DKG, roster consents, encryption and addition under the confirmed key, signed C6 collection, and
 local plaintext aggregation and verification. The total includes checks and actor shutdown; the
 opening-to-`PlaintextAggregated` span includes C6 collection and aggregation. These overlapping
-times must not be added. Proof jobs run serially.
+times must not be added. Proof jobs run serially. The harness allows two hours for the plaintext
+flow, including all signed C6 contributions and final aggregation. Set
+`BENCHMARK_PLAINTEXT_FLOW_TIMEOUT_SECS` to a positive number of seconds for a slower host. This
+changes only the observer's wait; request deadlines and collector settings are unchanged.
 
 As for SS `protocol`, `folded_artifacts.json` contains both public outer proofs and their public
 inputs. The x3 export identifies the compiled circuits and VKs by SHA-256. `report --input` reads
