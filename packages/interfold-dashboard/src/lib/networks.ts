@@ -53,7 +53,8 @@ export const NETWORKS: Record<NetworkKey, NetworkProfile> = {
     interfold: '0x5611c8aa517FE57D05229Ff94eA37E88b1b8FDDB',
     ciphernodeRegistry: '0x60b55A3cD65A48129F41a20fe09056E895f86785',
     crispProgram: '0x1b3a9c730b3D46Db0f9A57938F84cE3B58E49De4',
-    previousCrispPrograms: [],
+    // The mock data-availability program ran the Sepolia rounds until the Avail switch on 2026-12-04.
+    previousCrispPrograms: ['0xeCA6589a150905E7a52111b18610cb098159bc22'],
     bondingRegistry: '0x776F3F494B9935BFe36F29bc0CC84855cee6c5c1',
     // Test Faucet. It sends 1000 FOLD and 1000 MockUSDC.
     faucet: '0x1B4340A65BB669267BF5DE37385B139987C3F09c',
