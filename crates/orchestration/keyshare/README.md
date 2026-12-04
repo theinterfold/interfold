@@ -138,6 +138,22 @@ durability or repeated-decryption assurance. The local registry campaign seeds i
 committee/controller lifecycle below admission; it does not test the production request/sortition
 path.
 
+### Secure Micro x3 actor test
+
+With the pinned `nargo` and `bb` on `PATH`, run this opt-in test from the workspace:
+
+```sh
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB="$(command -v bb)" cargo test --release --locked -p e3-keyshare --lib micro_syncdec_x3_signed_dkg_to_plaintext -- --ignored --nocapture
+```
+
+The test builds the Micro x3 request circuits in a temporary directory. Nine in-process keyshare
+actors use fresh DKG material. After checking the recursive DKG proof and all five roster consents,
+the fixture supplies registry confirmation and encrypts `19` and `18` under the confirmed key. The
+designated actors contribute signed C6 proofs for the sum; the plaintext actor must emit `37` for
+that request, with a final proof binding those five contributions. The test ends at the local
+`PlaintextAggregated` event. It needs no Anvil or installed node archive and does not enable x3
+request admission.
+
 [`tests.rs`](src/tests.rs) exercises actor histories and restart/cutoff behavior;
 [`tests/admission.rs`](src/tests/admission.rs) covers forged dealer inputs. Collection, roster,
 state-transition, and payload-digest cases sit beside their pure modules. For complete

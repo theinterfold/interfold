@@ -82,31 +82,49 @@ fn hex(bytes: impl AsRef<[u8]>) -> String {
     )
 }
 
-pub(super) async fn qualify(
+pub(super) struct ProvenPublication {
+    pub planned: PlannedPublication,
+    pub recipients: BTreeMap<u32, SynchronizedRecipientProofReady>,
+    pub public_key: PublicKey,
+    outside: Vec<RecipientJoinWork>,
+}
+
+pub(super) async fn prove(
     recovered: &[Recovered],
     pending: &[ThresholdSharePending],
     local_c4: &[DecryptionKeyShared],
     prover: &ZkProver,
-    directory: &Path,
-    chain: &super::chain::Chain,
+    controller: Address,
     signers: &[PrivateKeySigner],
-) -> Result<()> {
+) -> Result<ProvenPublication> {
     let selected = recovered[0]
         .0
         .ciphernode_selected
         .as_ref()
         .context("lost selection")?;
-    let config = Configs::for_profile(selected.params_profile, COMMITTEE)?;
-    let context = proof_context(selected, chain.controller)?;
+    let committee =
+        CiphernodesCommitteeSize::from_threshold(selected.threshold_m, selected.threshold_n)?;
+    let config = Configs::for_profile(selected.params_profile, committee)?;
+    let context = proof_context(selected, controller)?;
     let e3 = &selected.e3_id;
     let binding = setup_binding(&context, e3)?;
-    let ids: Vec<_> = DEALERS.iter().map(|&id| id as u32).collect();
     let roster = recovered[0]
         .0
         .dkg_roster
         .as_ref()
         .context("lost accepted roster")?;
-    ensure!(roster.e3_id == *e3 && roster.interfold_address == chain.controller);
+    ensure!(roster.e3_id == *e3 && roster.interfold_address == controller);
+    let ids = roster
+        .dealers
+        .iter()
+        .map(|d| u32::try_from(d.party_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let dealers = roster
+        .dealers
+        .iter()
+        .map(|d| d.party_id)
+        .collect::<BTreeSet<_>>();
+    ensure!(ids.len() == committee.values().h && recovered.len() == committee.values().n);
     ensure!(
         roster.kind == DkgCoordinationKind::Roster && roster.has_canonical_dealers(recovered.len())
     );
@@ -149,7 +167,7 @@ pub(super) async fn qualify(
         ensure!(selection.committee == selected.committee && selection.e3_id == *e3);
         ensure!(root.dkg_roster.as_ref() == Some(roster));
         let saved = root.synchronized.as_ref().context("lost sealed material")?;
-        ensure!(saved.context == proof_context(selection, chain.controller)?);
+        ensure!(saved.context == proof_context(selection, controller)?);
         let key = root.encryption_keys[&(owner as u64)]
             .key
             .signed_payload
@@ -175,15 +193,15 @@ pub(super) async fn qualify(
         let persisted = recovered
             .iter()
             .find_map(|(root, _)| root.decryption_key_shares.get(&(owner as u64)));
-        ensure!(!DEALERS.contains(&(owner as u64)) || persisted.is_some());
+        ensure!(!dealers.contains(&(owner as u64)) || persisted.is_some());
         let message = persisted
             .map(|message| &**message)
             .unwrap_or(&local_c4[owner]);
         crate::synchronized::validate_c4_message(
             selection,
-            chain.controller,
+            controller,
             message,
-            Some(&DEALERS.into()),
+            Some(&dealers),
             Some(saved),
         )?;
         c4.push(message.signed_sk_decryption_proof.payload.proof.clone());
@@ -201,7 +219,7 @@ pub(super) async fn qualify(
             config.profile,
             binding,
             owner as u32,
-            3,
+            recovered.len(),
             &*cipher(owner).await?,
         )?);
     }
@@ -320,7 +338,7 @@ pub(super) async fn qualify(
         .map(|saved| saved.key_bundle.context("lost bundle"))
         .collect::<Result<Vec<_>>>()?;
     let mut recipients = BTreeMap::new();
-    let mut late = None;
+    let mut outside = Vec::new();
     let dealers = ids
         .iter()
         .zip(&nodes)
@@ -349,7 +367,7 @@ pub(super) async fn qualify(
         )?;
         let inputs = material[owner].recipient_inputs(
             root.ciphernode_selected.as_ref().unwrap(),
-            chain.controller,
+            controller,
             &transport,
             &*cipher(owner).await?,
         )?;
@@ -388,7 +406,7 @@ pub(super) async fn qualify(
             request: bincode::deserialize(&bincode::serialize(&request)?)?,
         };
         if !ids.contains(&(owner as u32)) {
-            ensure!(late.replace(work).is_none());
+            outside.push(work);
             continue;
         }
         let result = work.execute(prover, e3)?;
@@ -435,13 +453,6 @@ pub(super) async fn qualify(
         .collect::<Result<BTreeMap<_, _>>>()?;
     let c5 = prove_c5(prover, &config, &data, "restored-c5")?;
     ensure!(prover.verify_fold_proof(&c5, "restored-c5", 0, &namespace)?);
-    let selected_recipients: Vec<_> = ids.iter().map(|id| recipients[id].proof.clone()).collect();
-    let join = PublicationJoin {
-        dealers: &ids,
-        recipients: &selected_recipients,
-        c5: &c5,
-    };
-    let prepared = prepare_publication(prover, &config, &context, e3, &join)?;
     let selected_sk: Vec<_> = ids.iter().map(|&id| sk[id as usize]).collect();
     let selected_bundles: Vec<_> = ids.iter().map(|&id| bundles[id as usize]).collect();
     let request = plan.publication_request(&native_request, &c5, &recipient_messages)?;
@@ -458,7 +469,7 @@ pub(super) async fn qualify(
         intent: e3_events::SynchronizedDkgPublicationReady {
             e3_id: e3.clone(),
             params_profile: config.profile,
-            committee_size: COMMITTEE,
+            committee_size: committee,
             context: request.context.clone(),
             expected: match &request.job {
                 SynchronizedDkgProofJob::Publication { expected, .. } => expected.clone(),
@@ -487,6 +498,48 @@ pub(super) async fn qualify(
     .context("restored publication rejected")?;
     ensure!(verified.binding() == binding && verified.dealers() == ids);
     ensure!(verified.sk_commitments() == selected_sk && verified.key_bundles() == selected_bundles);
+    Ok(ProvenPublication {
+        planned,
+        recipients,
+        public_key,
+        outside,
+    })
+}
+
+pub(super) async fn qualify(
+    recovered: &[Recovered],
+    pending: &[ThresholdSharePending],
+    local_c4: &[DecryptionKeyShared],
+    prover: &ZkProver,
+    directory: &Path,
+    chain: &super::chain::Chain,
+    signers: &[PrivateKeySigner],
+) -> Result<()> {
+    let ProvenPublication {
+        planned,
+        recipients,
+        public_key,
+        outside,
+    } = prove(
+        recovered,
+        pending,
+        local_c4,
+        prover,
+        chain.controller,
+        signers,
+    )
+    .await?;
+    let selected = recovered[0]
+        .0
+        .ciphernode_selected
+        .as_ref()
+        .context("lost selection")?;
+    let intent = &planned.intent;
+    let config = Configs::for_profile(intent.params_profile, intent.committee_size)?;
+    let namespace = config
+        .profile
+        .artifacts_dir_for_committee(config.committee)?;
+    let publication = &intent.proof;
     let public = PublicSignals::decode(
         &config,
         CircuitName::DkgAggregator,
@@ -500,14 +553,14 @@ pub(super) async fn qualify(
                 .join(CircuitName::DkgAggregator.dir_path()).join("dkg_aggregator.vk"),
             "decryption_vk": prover.circuits_dir(CircuitVariant::Evm, &namespace)
                 .join(CircuitName::DecryptionAggregator.dir_path()).join("decryption_aggregator.vk"),
-            "interfold": context.setup.interfold_address.to_string(),
-            "crypto_config_id": context.setup.crypto_config_id.to_string(),
-            "setup_tree": prepared["expected_tree_hash"],
-            "c5_key_hash": prepared["c5_key_hash"],
-            "e3_id": e3.e3_id(), "committee": selected.committee, "dealers": ids,
-            "dealer_batch": hex(verified.dealer_batch()), "pk_commitment": hex(verified.pk_commitment()),
-            "sk_commitments": selected_sk.iter().map(hex).collect::<Vec<_>>(),
-            "key_bundles": selected_bundles.iter().map(hex).collect::<Vec<_>>(),
+            "interfold": chain.controller.to_string(),
+            "crypto_config_id": intent.context.setup.crypto_config_id.to_string(),
+            "setup_tree": hex(public.tree_hash().context("missing setup tree")?),
+            "c5_key_hash": hex(public.c5_key_hash().context("missing C5 key")?),
+            "e3_id": intent.e3_id.e3_id(), "committee": selected.committee, "dealers": intent.expected.dealers,
+            "dealer_batch": hex(intent.expected.dealer_batch), "pk_commitment": hex(public.pk_commitment().context("missing PK commitment")?),
+            "sk_commitments": intent.expected.sk_commitments.iter().map(hex).collect::<Vec<_>>(),
+            "key_bundles": intent.expected.key_bundles.iter().map(hex).collect::<Vec<_>>(),
             "proof": hex(&*publication.data),
             "public_inputs": public.fields().iter().map(hex).collect::<Vec<_>>(),
         }))?,
@@ -532,14 +585,17 @@ pub(super) async fn qualify(
         let output = run(&mut command)?;
         print!("{}", String::from_utf8_lossy(&output.stdout));
     }
+    let [late] = outside.as_slice() else {
+        anyhow::bail!("expected one outside-H Minimum recipient")
+    };
     chain
         .qualify(
             recovered,
             &recipients,
-            &late.context("missing outside-H work")?,
+            late,
             &planned,
             &public_key,
-            &publication,
+            publication,
             directory,
             signers,
             prover,

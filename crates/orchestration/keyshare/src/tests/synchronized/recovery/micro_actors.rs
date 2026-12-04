@@ -1,0 +1,290 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+
+//! One in-process request. The fixture supplies the registry confirmation and clock; actors
+//! keep their private DKG state and sign their own consents and decryption contributions.
+
+use super::super::publication::DriveSetup;
+use super::*;
+use e3_aggregator::synchronized_plaintext::FixedSetPlaintext;
+use e3_event_system::EventSystem;
+use e3_events::{AggregateConfig, AggregateId, CiphertextOutputPublished, SynchronizedDkgContext};
+use e3_request::canonical_key::SynchronizedDkgSelection;
+use e3_zk_prover::synchronized::fixed_set::verify_saved_result;
+use std::{collections::HashMap, time::Duration};
+
+const PROFILE: BfvProfile = BfvProfile::SyncDecX3Secure8192;
+const MICRO: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Micro;
+const PROOF_TIMEOUT: Duration = Duration::from_secs(900);
+
+pub(in super::super::super) async fn micro_actor_request() -> Result<()> {
+    let shape = MICRO.values();
+    ensure!((shape.n, shape.h, shape.threshold) == (9, 5, 4));
+    ensure!(!PROFILE.admission_enabled());
+    let (_work, prover) = request_prover(
+        PROFILE,
+        MICRO,
+        &CircuitName::synchronized_definitions().collect::<Vec<_>>(),
+    )?;
+    let controller = Address::repeat_byte(0x11);
+    let id = E3id::new("2597", 31337);
+    let mut signers: Vec<_> = (0..shape.n).map(|_| PrivateKeySigner::random()).collect();
+    signers.sort_by_key(|s| s.address());
+    let mut ciphers = Vec::new();
+    for owner in 0..shape.n {
+        ciphers.push(cipher(owner).await?);
+    }
+    let selection = SynchronizedDkgSelection {
+        params_profile: PROFILE,
+        committee_size: MICRO,
+        interfold_address: controller,
+        committee: signers.iter().map(|s| s.address()).collect(),
+    };
+    let context = SynchronizedDkgContext {
+        registry: Address::repeat_byte(0x22),
+        verifying_contract: Address::repeat_byte(0x33),
+        crypto_config_id: PROFILE.crypto_config_id(MICRO)?.0,
+    };
+    let keys = CanonicalPublicKeys::default();
+    keys.remember_synchronized_selection(id.clone(), selection.clone())?;
+    keys.remember_synchronized_context(id.clone(), context)?;
+    let rt = DecryptionRuntime {
+        prover,
+        pool: e3_task_pool::TaskPool::new(1, 1),
+        task_scope: "micro-x3".into(),
+        timing: Arc::new(|_| Box::pin(async { Ok((7200, 1)) })),
+    };
+    let setup = Setup::for_request(
+        ciphers,
+        controller,
+        Configs::for_profile(PROFILE, MICRO)?,
+        id.clone(),
+        signers,
+    )?;
+    let (nodes, publication) = signed_dkg(setup, &keys, &rt).await?;
+    let mut intent = publication.planned.intent;
+    for (owner, result) in publication.recipients {
+        let node = &nodes[owner as usize];
+        let consent = node
+            .bus
+            .wait_for(EventType::SynchronizedDkgConsentPublished);
+        node.actor
+            .send(DriveSetup {
+                result: Some(TypedEvent::new(result, test_ec(700))),
+                effects: true,
+            })
+            .await??;
+        let event = actix::clock::timeout(Duration::from_secs(30), consent)
+            .await
+            .with_context(|| format!("timed out waiting for DKG consent from owner {owner}"))??;
+        let InterfoldEventData::SynchronizedDkgConsentPublished(message) = event.into_data() else {
+            anyhow::bail!("missing DKG consent for owner {owner}");
+        };
+        intent.consents.push(message.attestation);
+    }
+    // Model registry confirmation only after cryptographic publication verification and all H
+    // ordered signatures. This checks the emitted public-key bytes against the proof's commitment.
+    ensure!(keys.get(&id).is_none() && intent.e3_id == id);
+    let authority = selection.validate_publication(context, &intent)?;
+    keys.insert_synchronized_dkg_authority(id.clone(), authority)?;
+    keys.remember_dkg_key(&id, intent.expected.public_key)?;
+    let pk = PublicKey::from_bytes(
+        &keys.public_key(&id).context("missing confirmed DKG key")?,
+        &publication.public_key.params,
+    )?;
+    ensure!(pk.to_bytes() == publication.public_key.to_bytes());
+    decrypt_sum(&nodes, &id, keys, rt, &pk).await?;
+    for node in nodes {
+        node.stop().await?;
+    }
+    Ok(())
+}
+
+async fn signed_dkg(
+    mut setup: Setup,
+    keys: &CanonicalPublicKeys,
+    rt: &DecryptionRuntime,
+) -> Result<(Vec<Node>, publication::ProvenPublication)> {
+    let id = setup.selected[0].e3_id.clone();
+    // Non-prefix availability is an input to DKG. Decryption learns its owners only from the
+    // confirmed publication, not this availability schedule.
+    let available = (0..setup.selected.len() as u64)
+        .step_by(2)
+        .collect::<BTreeSet<_>>();
+    let inputs = dealer_artifacts(&mut setup, Some(&rt.prover), &available)?;
+    let roster = signed_roster(&setup, &available)?;
+    let mut nodes = Vec::new();
+    let mut local_c4 = Vec::new();
+    for (owner, calculation) in calculations(&setup, &available)?.into_iter().enumerate() {
+        let (bus, history) = test_bus();
+        let db = DataStore::from_in_mem(&InMemStore::new(false).start());
+        let node = Node::from_store(
+            db,
+            bus,
+            history,
+            owner,
+            &setup,
+            Some(&inputs),
+            Some((keys, rt)),
+        )
+        .await?;
+        node.actor
+            .send(CompleteQualifiedCalculation {
+                calculation,
+                roster: roster.clone(),
+                shares: roster
+                    .dealers
+                    .iter()
+                    .filter(|d| d.party_id != owner as u64)
+                    .map(|d| inputs.messages[&(d.party_id as usize, owner)].clone())
+                    .collect(),
+            })
+            .await??;
+        let root = node.root(&id).await?;
+        let request = &root
+            .decryption_share_proofs_pending
+            .as_ref()
+            .context("actor lost C4 request")?
+            .sk_request;
+        local_c4.push(
+            signed_c4(
+                &setup,
+                owner,
+                request,
+                root.synchronized
+                    .as_ref()
+                    .context("actor lost DKG material")?,
+                Some(&rt.prover),
+            )
+            .await?,
+        );
+        nodes.push(node);
+    }
+    let mut recovered = Vec::new();
+    for (owner, node) in nodes.iter().enumerate() {
+        for dealer in &roster.dealers {
+            if dealer.party_id != owner as u64 {
+                node.actor
+                    .send(keyshare_event(
+                        local_c4[dealer.party_id as usize].clone(),
+                        600 + dealer.party_id,
+                        EventSource::Net,
+                    ))
+                    .await?;
+            }
+        }
+        let root = node.root(&id).await?;
+        let state = node
+            .repositories
+            .threshold_keyshare(&id)
+            .read()
+            .await?
+            .context("missing keyshare")?;
+        ensure!(state.dkg_roster_fixed && state.honest_parties.as_ref() == Some(&available));
+        recovered.push((root, state.try_into()?));
+    }
+    let publication = publication::prove(
+        &recovered,
+        &setup.pending,
+        &local_c4,
+        &rt.prover,
+        setup.interfold,
+        &setup.signers,
+    )
+    .await?;
+    Ok((nodes, publication))
+}
+
+async fn decrypt_sum(
+    nodes: &[Node],
+    id: &E3id,
+    keys: CanonicalPublicKeys,
+    rt: DecryptionRuntime,
+    pk: &PublicKey,
+) -> Result<()> {
+    let ciphertext = encrypted_sum(pk)?;
+    let commitment = e3_bfv_client::compute_ct_commitment_with_params(&ciphertext, &pk.params)?;
+    keys.remember_synchronized_output(id, keccak256(&ciphertext), commitment)?;
+    keys.remember_synchronized_ciphertext_ready(id);
+    let bytes = vec![ArcBytes::from_bytes(&ciphertext)];
+    let opening = keyshare_event(
+        CiphertextOutputPublished {
+            e3_id: id.clone(),
+            ciphertext_output: bytes.clone(),
+            ciphertext_commitment: commitment,
+        },
+        800,
+        EventSource::Local,
+    );
+    keys.remember_synchronized_opening(id, &bytes, opening.get_ctx(), true)?;
+    let plan = keys
+        .synchronized_decryption_definition(id, PROFILE, &bytes)?
+        .context("missing confirmed decryption plan")?;
+    ensure!(plan.committee() == MICRO && plan.designated().len() == MICRO.values().threshold + 1);
+    let journal = EventSystem::new()
+        .with_fresh_bus()
+        .with_aggregate_config(AggregateConfig::new(HashMap::from([(
+            AggregateId::from_chain_id(Some(id.chain_id())),
+            Duration::ZERO,
+        )])));
+    let bus = journal.handle()?.enable("micro-x3-plaintext");
+    let mut bundles = Vec::new();
+    for &owner in plan.designated() {
+        let node = &nodes[owner as usize];
+        let signed = node.bus.wait_for(EventType::DecryptionshareCreated);
+        node.actor.send(opening.clone()).await?;
+        node.actor.send(DriveDefinition).await??;
+        let event = actix::clock::timeout(PROOF_TIMEOUT, signed)
+            .await
+            .with_context(|| format!("timed out waiting for owner {owner} C6"))??;
+        let InterfoldEventData::DecryptionshareCreated(bundle) = event.into_data() else {
+            anyhow::bail!("missing C6 for owner {owner}");
+        };
+        ensure!(bundle.e3_id == *id && bundle.party_id == u64::from(owner));
+        let received = bus.wait_for(EventType::DecryptionshareCreated);
+        bus.publish_from_remote(
+            bundle.clone(),
+            900 + u128::from(owner),
+            None,
+            EventSource::Net,
+        )?;
+        let received = actix::clock::timeout(Duration::from_secs(30), received).await??;
+        keys.note_synchronized_candidate(id, received.seq());
+        bundles.push(bundle);
+    }
+    let output = bus.wait_for(EventType::PlaintextAggregated);
+    let collector = FixedSetPlaintext::new(
+        bus,
+        id.clone(),
+        keys,
+        rt.clone(),
+        journal.eventstore_reader()?.seq(),
+        journal.store()?.scope("micro-x3-plaintext"),
+        true,
+        true,
+    )
+    .start();
+    let event = actix::clock::timeout(PROOF_TIMEOUT, output)
+        .await
+        .context("timed out waiting for Micro plaintext")??;
+    ensure!(event.source() == EventSource::Local);
+    let InterfoldEventData::PlaintextAggregated(result) = event.into_data() else {
+        anyhow::bail!("missing plaintext result");
+    };
+    ensure!(result.e3_id == *id);
+    ensure!(
+        verify_saved_result(&rt.prover, &plan, &bundles, &result, "micro-x3-result")?,
+        "final proof does not bind this request's five signed C6 rows"
+    );
+    let [output] = result.decrypted_output.as_slice() else {
+        anyhow::bail!("expected exactly one plaintext")
+    };
+    ensure!(output[..8] == 37_u64.to_le_bytes() && output[8..].iter().all(|&b| b == 0));
+    eprintln!(
+        "Micro x3 E3 {id}: signed DKG, verified owners {:?}, PlaintextAggregated = 37",
+        plan.designated()
+    );
+    collector
+        .send(keyshare_event(e3_events::Shutdown, 999, EventSource::Local))
+        .await?;
+    Ok(())
+}

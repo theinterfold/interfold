@@ -51,6 +51,13 @@ use std::sync::Arc;
 #[path = "tests/synchronized.rs"]
 mod synchronized;
 
+// Keep this Micro-only workload out of the legacy `synchronized` qualification filter.
+#[actix::test]
+#[ignore = "real secure Micro x3 signed DKG, five C6 proofs and final plaintext proof; requires pinned nargo/bb"]
+async fn micro_syncdec_x3_signed_dkg_to_plaintext() -> Result<()> {
+    synchronized::micro_actor_request().await
+}
+
 #[actix::test]
 async fn late_selection_does_not_fail_the_shared_e3() -> Result<()> {
     let (bus, history) = test_bus();
