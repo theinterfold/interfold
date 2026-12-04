@@ -139,6 +139,8 @@ pub enum CircuitName {
     /// Chunked C4: CRT limb 2.
     DkgShareDecryptionLimb2,
     /// Dealer-local proof of consecutive non-self C3 rows; never a signed or stored proof role.
+    /// Insert new wire roles **before** this variant. Serde skips it when numbering variants for
+    /// bincode deserialization, but counts it when serializing a later variant.
     #[serde(skip)]
     SynchronizedC3Group,
 }
