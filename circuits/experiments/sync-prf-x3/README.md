@@ -1,7 +1,7 @@
 # Commitment-bound x3 C6
 
-The standalone Minimum leaves and the offline Micro graph use the normal synchronized witness and
-public ABI with the
+The standalone Minimum leaves and the offline Micro and Small graphs use the normal synchronized
+witness and public ABI with the
 [x3 transcript](../../../docs/architecture/proof-statements.md#synchronized-prf-and-experimental-c6).
 Existing requests and saved contributions use the legacy PRF.
 
@@ -41,11 +41,11 @@ With the pinned Nargo and bb, run from the repository root:
 ```bash
 export E3_CUSTOM_BB="$(command -v bb)" E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1
 pnpm test:sync-prf --micro-x3  # compare every owner's entire mask at both degrees
-cargo build --locked --release -p e3-zk-benchmarks --example micro_x3
+cargo build --locked --release -p e3-zk-benchmarks --example sync_x3
 export E3_SYNC_CANDIDATE_PROFILE=sync-insecure-64  # or sync-secure-8192
 export E3_MICRO_X3_EXPORT="$PWD/micro-x3-$E3_SYNC_CANDIDATE_PROFILE"  # must be new
 for action in prove verify; do
-  python3 scripts/circuits/guard-proof-rss.py target/release/examples/micro_x3 \
+  python3 scripts/circuits/guard-proof-rss.py target/release/examples/sync_x3 \
     "$action" "$E3_SYNC_CANDIDATE_PROFILE" "$E3_MICRO_X3_EXPORT"
 done
 ```
@@ -59,8 +59,50 @@ To replay the public outer proof on an in-process EVM with solc 0.8.28:
 ```bash
 pnpm exec tsx scripts/circuits/render-sync-honk.ts "$E3_MICRO_X3_EXPORT"
 pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts \
-  test mocha --no-compile test/SynchronizedMicroX3.spec.ts
+  test mocha --no-compile test/SynchronizedX3Decryption.spec.ts
 ```
 
 The generated outer verifier is identical to the historical Micro outer. The x3 C6 pin is a
 different **public input**. This standalone call does not authorize that pin for any request.
+
+## Offline Small graph
+
+Small uses 19 committee slots. All 14 dealers `[0,6,…,18]` contribute to the key for one
+`Enc(19) + Enc(18)` ciphertext. A C6 opens that entire roster but evaluates masks only over the
+designated ten `[0,6,…,14]`. C7 consumes ten 24-field rows and 50 plaintext coefficients; the outer
+prepends two child VK hashes. The four remaining dealers do not produce decryption proofs.
+
+```bash
+export E3_CUSTOM_BB="$(command -v bb)" E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1
+pnpm test:sync-prf --small-x3
+cargo build --locked --release -p e3-zk-benchmarks --example sync_x3
+export E3_SYNC_CANDIDATE_COMMITTEE=small E3_SYNC_CANDIDATE_PROFILE=sync-insecure-64  # or sync-secure-8192
+export E3_X3_EXPORT="$PWD/small-x3-$E3_SYNC_CANDIDATE_PROFILE"  # must be new
+if [[ "$E3_SYNC_CANDIDATE_PROFILE" == sync-secure-8192 ]]; then
+  export BB_MSM_LEGACY=1
+fi
+for action in prove verify; do
+  python3 scripts/circuits/guard-proof-rss.py target/release/examples/sync_x3 \
+    --committee small "$action" "$E3_SYNC_CANDIDATE_PROFILE" "$E3_X3_EXPORT"
+done
+pnpm exec tsx scripts/circuits/render-sync-honk.ts "$E3_X3_EXPORT"
+pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts \
+  test mocha --no-compile test/SynchronizedX3Decryption.spec.ts
+```
+
+For secure Small, the default MSM in bb 6.0.0 hit an internal allocation bound while writing the C6
+key. `BB_MSM_LEGACY=1` selects the
+[alternate multi-scalar multiplication implementation in that binary](https://github.com/AztecProtocol/aztec-packages/blob/0219f11d8133970df3974fe5ae65e006bf8c193a/barretenberg/cpp/src/barretenberg/ecc/scalar_multiplication/README.md).
+The C6 transcript and native shares still use x3.
+
+`verify` independently rebuilds the x3 C6 and canonical C7 and outer, then replays all twelve
+proofs. The
+[historical degree-64 Small manifest](../../qualification/sync-insecure-64/small/manifest.json) pins
+the legacy C6 used for rejection and the generic Small outer used at both degrees. Secure Small's
+[legacy C6](https://github.com/theinterfold/interfold/pull/2598) needed 26 rounds; bb 6.0.0
+supports 25. There is no same-profile legacy key or secure Small legacy decryption manifest. On a
+secure replay the degree-64 Small legacy C6 is a **cross-profile** rejection control; the secure C7
+pin comes from rebuilding the secure source.
+
+The mask probe also checks that the pinned **same-profile** legacy mask differs from x3 for every
+designated owner, holding the keys, set and ciphertext fixed.

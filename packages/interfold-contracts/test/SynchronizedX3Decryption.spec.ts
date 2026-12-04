@@ -12,17 +12,23 @@ import {
   deployCompiled,
 } from "./fixtures/synchronizedSolidity";
 
-const fixture = process.env.E3_MICRO_X3_EXPORT;
+const fixture = process.env.E3_X3_EXPORT ?? process.env.E3_MICRO_X3_EXPORT;
+const committee = process.env.E3_SYNC_CANDIDATE_COMMITTEE ?? "micro";
 (fixture ? describe : describe.skip)(
-  "Offline Micro x3 decryption",
+  `Offline ${committee} x3 decryption`,
   function () {
     it("verifies the sum and rejects a substituted legacy C6 pin or plaintext", async () => {
       const profile = process.env.E3_SYNC_CANDIDATE_PROFILE;
       if (profile !== "sync-insecure-64" && profile !== "sync-secure-8192")
         throw new Error("Select the expected synchronized profile");
+      if (committee !== "micro" && committee !== "small")
+        throw new Error("Select Micro or Small");
+      // Secure Small has no legacy C6 key. The degree-64 Small key has the same public layout.
+      const legacyProfile =
+        committee === "small" ? "sync-insecure-64" : profile;
       const manifest = JSON.parse(
         readFileSync(
-          `../../circuits/qualification/${profile}/micro/manifest.json`,
+          `../../circuits/qualification/${legacyProfile}/${committee}/manifest.json`,
           "utf8",
         ),
       );
@@ -53,7 +59,7 @@ const fixture = process.env.E3_MICRO_X3_EXPORT;
         saved.data,
         saved.public_signals,
       );
-      const { h, t } = COMMITTEES.micro;
+      const { h, t } = COMMITTEES[committee];
       const messageStart = 2 + (t + 1) * (10 + h);
       const width = CIRCUIT_DIMENSIONS.messageCoeffsCount;
       expect(fields).to.have.length(messageStart + width);
@@ -62,10 +68,14 @@ const fixture = process.env.E3_MICRO_X3_EXPORT;
         ...Array(width - 1).fill(0n),
       ]);
       expect(fields[0]).not.to.equal(legacyC6.vkHash);
-      expect(fields[1]).to.equal(c7.vkHash);
       const verify = (inputs: string[]) =>
         verifier.getFunction("verify").staticCall(proof, inputs);
       expect(await verify(fields)).to.equal(true);
+      if (profile === legacyProfile) {
+        expect(fields[1]).to.equal(c7.vkHash);
+      } else {
+        await expect(verify(fields.with(1, c7.vkHash))).to.be.revert(ethers);
+      }
       await expect(verify(fields.with(0, legacyC6.vkHash))).to.be.revert(
         ethers,
       );
