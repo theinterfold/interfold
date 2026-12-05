@@ -50,8 +50,8 @@ build, `sync-sources` normalizes unselected preset declarations while retaining 
 it does not change compiled artifacts or their stamps.
 
 `PresetSelection::Single` carries a `BfvProfile`; the CLI retains `--preset` and the existing SS
-artifact names. Only the eight SS pairs can be built or hydrated as release artifacts. Secure
-[x3 request keys](../../../circuits/experiments/sync-prf-x3/README.md#disabled-secure-request-definitions)
+artifact names. Only the eight SS pairs can be built or hydrated as release artifacts. Both tiers'
+[x3 request keys](../../../circuits/experiments/sync-prf-x3/README.md#disabled-x3-request-definitions)
 are staged privately for their specific profile and committee. `sync-sources` maintains the shared
 Noir sources without installing a synchronized pair.
 

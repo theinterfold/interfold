@@ -199,8 +199,7 @@ export const requestCommittee = task(
   })
   .addOption({
     name: "profile",
-    description:
-      "BFV request profile (SS only until secure SyncDec x3 is admitted)",
+    description: "Public BFV request profile: ss-insecure-64 or ss-secure-8192",
     defaultValue: BFV_PRESETS[ACTIVE_BFV_PRESET].profile,
     type: ArgumentType.STRING,
   })

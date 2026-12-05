@@ -727,6 +727,7 @@ async fn verification_execution_preserves_correlations_and_error_classification(
     for profile in [
         BfvProfile::SyncDecSecure8192,
         BfvProfile::SyncDecX3Secure8192,
+        BfvProfile::SyncDecX3Insecure64,
     ] {
         let request = c4_request(profile, vec![]);
         let error = execute_zk_request(&prover, &cipher, request.clone(), &mut |_| {}).unwrap_err();

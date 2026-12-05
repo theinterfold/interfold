@@ -504,9 +504,9 @@ on-chain `paramSet` index registered in the Interfold contract:
 | Ethereum mainnet  | `'SECURE_THRESHOLD_8192'` only                          |
 
 New requests select `profile` together with `committeeSize`. The SDK can quote and submit
-`ss-insecure-64` and `ss-secure-8192`. For new work, `sync-secure-8192` selects the distinct x3
-definition for Minimum, Micro or Small. Synchronized requests fail before the SDK contacts RPC;
-there is no insecure or Large x3 request definition.
+`ss-insecure-64` and `ss-secure-8192`. For new work, `sync-insecure-64` and `sync-secure-8192`
+select their respective x3 definition at Minimum, Micro, Small and Large. Degree 64 is for private
+rehearsal. All synchronized requests fail before the SDK contacts RPC.
 
 Use the preset that the target E3 selects. This package includes proof artifacts only for
 `'INSECURE_THRESHOLD_64'`. For secure proof generation, use matching application artifacts such as

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::BfvProfile;
 use e3_trbfv::{
@@ -135,10 +135,12 @@ fn only_the_x3_identity_can_select_a_request_mask() {
     use e3_trbfv::synchronized::request_prf;
     use fhe::trbfv::SynchronizedPrf;
 
-    assert_eq!(
-        request_prf(BfvProfile::SyncDecX3Secure8192).unwrap(),
-        SynchronizedPrf::CommitmentX3
-    );
+    for profile in [
+        BfvProfile::SyncDecX3Insecure64,
+        BfvProfile::SyncDecX3Secure8192,
+    ] {
+        assert_eq!(request_prf(profile).unwrap(), SynchronizedPrf::CommitmentX3);
+    }
     for profile in [
         BfvProfile::SyncDecSecure8192,
         BfvProfile::SyncDecInsecure64,
@@ -147,4 +149,53 @@ fn only_the_x3_identity_can_select_a_request_mask() {
     ] {
         assert!(request_prf(profile).is_err(), "{profile}");
     }
+}
+
+#[test]
+fn large_x3_noise_and_packed_transport_fit_each_request_profile() -> Result<()> {
+    use e3_trbfv::synchronized::unpack_key;
+    use e3_zk_config::synchronized::Configs;
+    use fhe::trbfv::{SmudgingBoundCalculatorConfig, SmudgingNoiseGenerator};
+
+    let mut rng = ChaCha8Rng::seed_from_u64(2456);
+    for profile in [
+        BfvProfile::SyncDecX3Insecure64,
+        BfvProfile::SyncDecX3Secure8192,
+    ] {
+        let cfg = Configs::for_profile(profile, CiphernodesCommitteeSize::Large)?;
+        let preset = profile.threshold_preset();
+        let search = preset
+            .search_defaults()
+            .context("missing search defaults")?;
+        let noise = SmudgingNoiseGenerator::new(SmudgingBoundCalculatorConfig::new(
+            cfg.threshold.clone(),
+            cfg.committee.values().n,
+            search.z.try_into()?,
+            preset.lambda()?,
+        )?)?;
+        let bound = noise.smudging_bound();
+        assert_eq!(bound, &cfg.pk_generation.bounds.e_sm_bound);
+        if profile == BfvProfile::SyncDecX3Secure8192 {
+            assert!(bound.bits() <= 145);
+        } else {
+            assert!(u64::try_from(bound << 1_u32).is_ok());
+        }
+        let share = ShamirShare::new(Array2::from_shape_fn(
+            (cfg.threshold.moduli().len(), cfg.threshold.degree()),
+            |(limb, _)| cfg.threshold.moduli()[limb] - 1,
+        ));
+        let mut bytes = [0; 32];
+        bytes[..cfg.key_bits / 8].fill(0xff);
+        let key = PrfKey::from_bytes(profile, bytes)?;
+        let packed = pack_key(profile, &share, &key)?;
+        let sk = SecretKey::random(&cfg.transport, &mut rng);
+        let pk = PublicKey::new(&sk, &mut rng);
+        let (ciphertext, _) =
+            BfvEncryptedShare::encrypt_extended(&packed, &pk, &cfg.transport, &mut rng)?;
+        let opened = ciphertext.decrypt(&sk, &cfg.transport, cfg.threshold.degree())?;
+        let (recovered, recovered_key) = unpack_key(profile, &opened)?;
+        assert_eq!(recovered, share);
+        assert_eq!(recovered_key.as_bytes(), key.as_bytes());
+    }
+    Ok(())
 }

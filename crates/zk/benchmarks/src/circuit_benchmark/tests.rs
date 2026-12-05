@@ -30,7 +30,7 @@ fn configured_leaf_selection_rejects_unknown_or_restricted_cases() {
 }
 
 #[test]
-fn retired_insecure_syncdec_cannot_start_a_new_benchmark() {
+fn insecure_syncdec_selects_the_x3_actor_protocol() {
     let options = Options::parse_from([
         "bench",
         "protocol",
@@ -38,10 +38,7 @@ fn retired_insecure_syncdec_cannot_start_a_new_benchmark() {
         "sync-insecure-64",
         "--dry-run",
     ]);
-    assert!(execute(&root(), &options)
-        .unwrap_err()
-        .to_string()
-        .contains("disabled"));
+    execute(&root(), &options).unwrap();
 }
 
 #[test]
@@ -52,6 +49,7 @@ fn x3_only_selects_complete_minimum_and_micro_actor_protocols() {
         ("protocol", "micro", vec![], true),
         ("protocol", "minimum", vec![], true),
         ("protocol", "small", vec![], false),
+        ("protocol", "large", vec![], false),
         ("request", "minimum", vec![], false),
         ("request", "micro", vec![], false),
         ("gas", "micro", vec![], false),
@@ -70,7 +68,7 @@ fn x3_only_selects_complete_minimum_and_micro_actor_protocols() {
                 "bench",
                 operation,
                 "--mode",
-                x3_actors::PROFILE.name(),
+                "sync-x3-secure-8192",
                 "--committee",
                 committee,
                 "--dry-run",
@@ -88,17 +86,19 @@ fn x3_only_selects_complete_minimum_and_micro_actor_protocols() {
 }
 
 #[test]
-fn ordinary_secure_syncdec_selects_the_x3_actor_protocol_without_a_legacy_export() {
-    let options = Options::parse_from([
-        "bench",
-        "protocol",
-        "--mode",
-        "sync-secure-8192",
-        "--committee",
-        "micro",
-        "--dry-run",
-    ]);
-    execute(&root(), &options).unwrap();
+fn ordinary_syncdec_selects_the_x3_actor_protocol_without_a_legacy_export() {
+    for mode in ["sync-secure-8192", "sync-insecure-64"] {
+        let options = Options::parse_from([
+            "bench",
+            "protocol",
+            "--mode",
+            mode,
+            "--committee",
+            "micro",
+            "--dry-run",
+        ]);
+        execute(&root(), &options).unwrap();
+    }
 }
 
 #[test]
@@ -514,7 +514,7 @@ fn replay_rejects_bad_proofs_and_wrong_configuration_before_evm_execution() {
     assert!(protocol::configuration(&doc, Some("secure"), None, 1).is_err());
     assert!(protocol::configuration(&doc, None, Some("micro"), 1).is_err());
     // The standalone folded file carries its pair at the top level, outside the summary.
-    let x3 = serde_json::json!({"preset": x3_actors::PROFILE.name(), "committee": "micro"});
+    let x3 = serde_json::json!({"preset": "sync-x3-secure-8192", "committee": "micro"});
     assert!(protocol::configuration(&x3, Some("secure"), Some("micro"), 1).is_err());
     assert!(protocol::folded(&doc).is_err());
     let temp = tempfile::tempdir().unwrap();

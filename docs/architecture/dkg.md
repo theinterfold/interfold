@@ -39,20 +39,20 @@ distinction for both presets.
 Both insecure-64 and secure-8192 use three threshold Shamir rows. Each recipient bundle therefore
 contains one C2a, one C2b, three C3a, and three C3b proofs.
 
-Both synchronized Minimum profiles pack the directed PRF key into the native SK share. Secure
-Minimum uses all 256 bits of the little-endian key; insecure Minimum uses the low 64 bits and
-requires every higher bit to be zero. For native ascending coefficient j in threshold limb zero, the
-transport plaintext is `share[0][j] + key_bit[j] * q_0`. Other limbs are unchanged. All original
-residues must be canonical under their own threshold modulus. The synchronized DKG plaintext modulus
-is twice `q_0`, the packing limb's modulus; these parameters are not interchangeable with the SS DKG
-pair. Unpacking rejects out-of-range packed coefficients and restores SK residues before
-aggregation. Native round trips exercise the existing encrypted SK-share transport, not a new
-key-bearing wire field or signature. The isolated
-[C0–C4 leaves](proof-statements.md#synchronized-dkg-leaves) bind packed-message openings and
-directed-key roots/bundles. Native generation, encrypted proof-request preparation and keyshare
-planning now carry those keys without an SS smudging lane: synchronized recipient bundles have one
-C2a and three C3a proofs; C4 has one SK proof. Keys stay in the existing encrypted share plaintext,
-not a new public wire field. All synchronized profiles remain below public admission.
+Both synchronized tiers pack the directed PRF key into the native SK share. Degree 8192 uses all 256
+bits of the little-endian key; rehearsal degree 64 uses the low 64 bits and requires every higher
+bit to be zero. For native ascending coefficient j in threshold limb zero, the transport plaintext
+is `share[0][j] + key_bit[j] * q_0`. Other limbs are unchanged. All original residues must be
+canonical under their own threshold modulus. The synchronized DKG plaintext modulus is twice `q_0`,
+the packing limb's modulus; these parameters are not interchangeable with the SS DKG pair. Unpacking
+rejects out-of-range packed coefficients and restores SK residues before aggregation. Native round
+trips exercise the existing encrypted SK-share transport, not a new key-bearing wire field or
+signature. The isolated [C0–C4 leaves](proof-statements.md#synchronized-dkg-leaves) bind
+packed-message openings and directed-key roots/bundles. Native generation, encrypted proof-request
+preparation and keyshare planning now carry those keys without an SS smudging lane: synchronized
+recipient bundles have one C2a and three C3a proofs; C4 has one SK proof. Keys stay in the existing
+encrypted share plaintext, not a new public wire field. All synchronized profiles remain below
+public admission.
 
 The draft setup context is
 `keccak256(abi.encode(keccak256("interfold:sync-dkg-setup:v1"), uint256(chainId), interfold, fullE3Id, committeeHash, cryptoConfigId))`,

@@ -100,7 +100,8 @@ release matrix is a separate required subset. The Rust builder calls `e3-zk-conf
 configuration; files on disk are derived artifacts, not hand-tuned data.
 
 The `--preset` spelling selects an SS artifact namespace. The release builder and verifier generator
-reject synchronized pairs. New secure SyncDec work uses the private x3 request definitions below.
+reject synchronized pairs. New SyncDec work at either degree uses the private x3 request definitions
+below.
 
 ### Local release candidate
 
@@ -151,10 +152,10 @@ of the published archive for the same version.
 ### Synchronized decryption candidates
 
 For Minimum or Micro, the
-[secure SyncDec actor benchmark](../../crates/zk/benchmarks/README.md#secure-micro-x3-actors) builds
-the x3 graph in a private directory. The
-[request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-secure-request-definitions)
-bind each of Minimum, Micro and Small to its own configuration and source digest.
+[SyncDec actor benchmark](../../crates/zk/benchmarks/README.md#secure-micro-x3-actors) builds the x3
+graph in a private directory. The
+[request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-x3-request-definitions)
+bind the exact secure or rehearsal profile and committee to its configuration and source digest.
 `pnpm check:crypto-bindings` checks those records without compiling keys. The secure C6 exceeds the
 16 GiB proof-runner budget.
 

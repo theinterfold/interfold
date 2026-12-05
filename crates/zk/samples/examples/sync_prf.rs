@@ -6,7 +6,7 @@
 
 //! Standalone differential/size probe, outside circuit discovery. All keys are synthetic.
 
-use e3_committee::CiphernodesCommitteeSize::{self, Micro, Minimum, Small};
+use e3_committee::CiphernodesCommitteeSize::{self, Large, Micro, Minimum, Small};
 use e3_fhe_params::{
     utils::{compute_modulus_bit, compute_native_crt_coeff_bit},
     BfvPreset,
@@ -57,13 +57,21 @@ fn main() -> Result<()> {
             (5, 2),
         ),
         // Exercise all production CRT widths against fhe.rs without an 8192-coefficient CI circuit.
-        "vector-secure-moduli" => (
+        "vector-secure-moduli" | "vector-secure-large-moduli" => (
             BfvParametersBuilder::new()
                 .set_degree(8)
                 .set_plaintext_modulus(17)
                 .set_moduli(BfvPreset::SecureThreshold8192.build_pair()?.0.moduli())
                 .build_arc()?,
-            dimensions(Minimum),
+            dimensions(if case == "vector-secure-moduli" {
+                Minimum
+            } else {
+                Large
+            }),
+        ),
+        "vector-insecure-large" => (
+            BfvPreset::InsecureThreshold64.build_pair()?.0,
+            dimensions(Large),
         ),
         "vector-insecure-small" => (
             BfvPreset::InsecureThreshold64.build_pair()?.0,
@@ -143,6 +151,7 @@ fn main() -> Result<()> {
         let roster = match case {
             "vector-insecure-micro" | "vector-secure-micro" => Some(Micro),
             "vector-insecure-small" | "vector-secure-small" => Some(Small),
+            "vector-insecure-large" | "vector-secure-large-moduli" => Some(Large),
             _ => None,
         };
         let ids: Vec<_> = match roster {
@@ -191,7 +200,10 @@ fn main() -> Result<()> {
                     seed
                 } else if matches!(
                     case,
-                    "insecure-minimum" | "vector-insecure-micro" | "vector-insecure-small"
+                    "insecure-minimum"
+                        | "vector-insecure-micro"
+                        | "vector-insecure-small"
+                        | "vector-insecure-large"
                 ) && b >= 8
                 {
                     0 // only the insecure DKG transport is width-limited

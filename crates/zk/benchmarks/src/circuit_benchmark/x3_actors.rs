@@ -14,9 +14,7 @@ use e3_zk_config::{synchronized::verifier::X3RequestPins, CircuitVariant};
 use serde_json::Value;
 use std::{path::Path, process::Command};
 
-pub(super) const PROFILE: BfvProfile = BfvProfile::SyncDecX3Secure8192;
-
-pub(super) fn execute(root: &Path, options: &Options) -> Result<()> {
+pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Result<()> {
     let committee: CiphernodesCommitteeSize =
         options.committee.as_deref().unwrap_or("minimum").parse()?;
     ensure!(
@@ -25,7 +23,7 @@ pub(super) fn execute(root: &Path, options: &Options) -> Result<()> {
                 committee,
                 CiphernodesCommitteeSize::Minimum | CiphernodesCommitteeSize::Micro
             ),
-        "{PROFILE} supports protocol --committee minimum or micro (local actors)"
+        "{profile} supports protocol --committee minimum or micro (local actors)"
     );
     ensure!(
         options.input.is_none()
@@ -51,20 +49,16 @@ pub(super) fn execute(root: &Path, options: &Options) -> Result<()> {
         "actors::threshold_keyshare::tests::{committee}_syncdec_x3_signed_dkg_to_plaintext"
     );
     if options.dry_run {
-        println!("{PROFILE}/{committee}: e3-keyshare --lib {test} (ignored, exact, release)");
+        println!("{profile}/{committee}: e3-keyshare --lib {test} (ignored, exact, release)");
         return Ok(());
     }
 
-    let request_pins = protocol::read_json(&root.join(format!(
-        "circuits/experiments/sync-prf-x3/request-pins/{committee}.json"
-    )))?;
-    let (_, embedded) = X3RequestPins::RECORDS
-        .into_iter()
-        .find(|(size, _)| *size == committee)
-        .with_context(|| format!("missing {committee} request pins"))?;
-    let provenance = e3_zk_build::x3_request_provenance(root, committee)?;
+    let source = X3RequestPins::record(profile, committee)
+        .with_context(|| format!("missing {profile}/{committee} request pins"))?;
+    let request_pins = protocol::read_json(&root.join(source.path))?;
+    let provenance = e3_zk_build::x3_request_provenance(root, profile, committee)?;
     ensure!(
-        request_pins == serde_json::from_str::<Value>(embedded)?
+        request_pins == serde_json::from_str::<Value>(source.json)?
             && request_pins["provenance"] == provenance,
         "{committee} x3 sources or tool pins differ from the request definition"
     );
@@ -79,8 +73,8 @@ pub(super) fn execute(root: &Path, options: &Options) -> Result<()> {
     let output = new_output(root, options)?;
     let metadata = RunMetadata::new(
         root,
-        PROFILE.name(),
-        PROFILE.name(),
+        profile.name(),
+        profile.name(),
         committee,
         CircuitVariant::Recursive,
         request_pins,
@@ -94,8 +88,8 @@ pub(super) fn execute(root: &Path, options: &Options) -> Result<()> {
     )?;
     write_json(&output.join("benchmark_run_meta.json"), &metadata)?;
     let cfg = protocol::Configuration {
-        mode: PROFILE.name().into(),
-        preset: PROFILE.name().into(),
+        mode: profile.name().into(),
+        preset: profile.name().into(),
         committee,
         jobs: 1,
         bb_binary: Some(bb),
@@ -106,6 +100,7 @@ pub(super) fn execute(root: &Path, options: &Options) -> Result<()> {
         &cfg,
         false,
         protocol::Input::X3Actors {
+            profile,
             request_pins: &metadata.artifact_stamp,
             test: &test,
         },
@@ -117,6 +112,7 @@ pub(super) fn execute(root: &Path, options: &Options) -> Result<()> {
 
 pub(super) fn validate_export(
     document: &Value,
+    profile: BfvProfile,
     committee: CiphernodesCommitteeSize,
     test: &str,
 ) -> Result<()> {
@@ -124,9 +120,9 @@ pub(super) fn validate_export(
     let shape = committee.values();
     ensure!(
         document["integration_test"] == test.rsplit("::").next().unwrap()
-            && cfg["mode"] == PROFILE.name()
+            && cfg["mode"] == profile.name()
             && cfg["committee"] == committee.as_str()
-            && cfg["crypto_config_id"] == PROFILE.crypto_config_id(committee)?.to_string()
+            && cfg["crypto_config_id"] == profile.crypto_config_id(committee)?.to_string()
             && cfg["committee_n"] == shape.n
             && cfg["committee_h"] == shape.h
             && cfg["committee_t"] == shape.threshold
@@ -135,13 +131,14 @@ pub(super) fn validate_export(
     );
     let checked = &document["actor_result"];
     let owners: Vec<u32> = serde_json::from_value(checked["owners"].clone())?;
+    let dealers: Vec<u32> = serde_json::from_value(checked["dealers"].clone())?;
     ensure!(
         checked["plaintext"] == 37
             && checked["consents"] == shape.h
-            && owners.len() == shape.threshold + 1
-            && owners.windows(2).all(|pair| pair[0] < pair[1])
-            && owners.iter().all(|&owner| (owner as usize) < shape.n)
-            && checked["dealers"] == checked["owners"],
+            && dealers.len() == shape.h
+            && dealers.windows(2).all(|pair| pair[0] < pair[1])
+            && dealers.iter().all(|&dealer| (dealer as usize) < shape.n)
+            && owners == dealers[..=shape.threshold],
         "missing {committee} plaintext or confirmed roster contributions"
     );
     let is_digest = |value: &Value| {

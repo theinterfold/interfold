@@ -116,7 +116,10 @@ refuses to reuse a non-empty directory.
 [ignored Micro actor test](../../orchestration/keyshare/README.md#secure-micro-x3-actor-test) once.
 Its two folded proofs and timings come from the same checked request. Use `--dry-run` to inspect the
 selection. `--committee minimum` runs the same scenario with three actors, two roster consents and
-two signed C6 contributions. Select one committee per run with the pinned Nargo and bb:
+two signed C6 contributions. `--mode sync-insecure-64` selects the same private scenario with the
+degree-64 x3 identity, key width and verifier pins. The saved actor measurements are secure Minimum
+and Micro only. Small and Large have request definitions but no ordinary actor benchmark. Select one
+committee per run with the pinned Nargo and bb:
 
 ```bash
 size=minimum  # or micro

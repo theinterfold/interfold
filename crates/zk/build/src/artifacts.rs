@@ -1061,6 +1061,7 @@ mod tests {
             BfvProfile::SyncDecInsecure64,
             BfvProfile::SyncDecSecure8192,
             BfvProfile::SyncDecX3Secure8192,
+            BfvProfile::SyncDecX3Insecure64,
         ] {
             let preset = profile.artifacts_namespace();
             let pair = root.join("dist/circuits").join(preset).join("minimum");

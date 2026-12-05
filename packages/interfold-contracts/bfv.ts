@@ -57,6 +57,7 @@ export const BFV_PROFILES = {
   "sync-insecure-64": profile("sync-insecure-64"),
   "sync-secure-8192": profile("sync-secure-8192"),
   "sync-x3-secure-8192": profile("sync-x3-secure-8192"),
+  "sync-x3-insecure-64": profile("sync-x3-insecure-64"),
 };
 export type BfvProfile = keyof typeof BFV_PROFILES;
 
@@ -118,10 +119,12 @@ export function bfvRequestDefinition(
   selection: BfvProfile,
   committeeSize: number,
 ) {
-  if (selection === "sync-insecure-64")
-    throw new Error(`BFV profile ${selection} is disabled in this release`);
   const profile =
-    selection === "sync-secure-8192" ? "sync-x3-secure-8192" : selection;
+    selection === "sync-insecure-64"
+      ? "sync-x3-insecure-64"
+      : selection === "sync-secure-8192"
+        ? "sync-x3-secure-8192"
+        : selection;
   const selected = BFV_PROFILES[profile];
   if (!selected) throw new Error(`Unsupported BFV profile: ${profile}`);
   const committee = Object.values(COMMITTEES).find(

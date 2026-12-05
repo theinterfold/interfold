@@ -224,8 +224,9 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
     let config: selection::Config = serde_json::from_slice(&fs::read(config_path)?)?;
     let mode = options.mode.as_deref().unwrap_or(&config.mode);
     if let Ok(profile) = mode.parse::<e3_fhe_params::BfvProfile>() {
-        if profile.for_new_request()? == x3_actors::PROFILE {
-            return x3_actors::execute(root, options);
+        let selected = profile.for_new_request()?;
+        if selected.is_sync_x3() {
+            return x3_actors::execute(root, options, selected);
         }
     }
     if options.candidate.is_some() {
@@ -234,7 +235,7 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
     let preset = match mode {
         "insecure" => BfvPreset::InsecureThreshold64,
         "secure" => BfvPreset::SecureThreshold8192,
-        _ => bail!("Unknown benchmark mode {mode}; use insecure, secure, or sync-secure-8192 (x3 Minimum/Micro protocol)"),
+        _ => bail!("Unknown benchmark mode {mode}; use insecure, secure, sync-insecure-64 or sync-secure-8192"),
     };
     let active_path = root.join("circuits/bin/.active-preset.json");
     let active: serde_json::Value = match fs::read(active_path) {

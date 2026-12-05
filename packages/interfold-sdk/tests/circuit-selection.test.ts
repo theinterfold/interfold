@@ -38,7 +38,7 @@ describe('SDK circuit selection', () => {
       const profile = vector.profile as BfvProfile
       for (const configuration of vector.configurations) {
         const committee = COMMITTEES[configuration.committee as keyof typeof COMMITTEES].committeeSize
-        if (profile === 'sync-insecure-64' || profile === 'sync-secure-8192' || profile === 'sync-x3-secure-8192') {
+        if (vector.protocol === 'synchronized') {
           expect(() => bfvConfigForRequest(profile, committee)).toThrow('disabled')
         } else {
           const selected = bfvConfigForRequest(profile, committee)
@@ -51,21 +51,18 @@ describe('SDK circuit selection', () => {
       expect.objectContaining({ code: 'UNSUPPORTED_CRYPTO_CONFIG' }),
     )
     expect(() => bfvConfigForRequest('ss-insecure-64', 255 as CommitteeSize)).toThrow('Unsupported BFV profile/committee')
-    for (const [committee, name] of [
-      [CommitteeSize.Minimum, 'minimum'],
-      [CommitteeSize.Micro, 'micro'],
-      [CommitteeSize.Small, 'small'],
-    ] as const) {
-      const current = fixture.profiles.find((p: { profile: string }) => p.profile === 'sync-x3-secure-8192')
-      const expected = current.configurations.find((c: { committee: string }) => c.committee === name).cryptoConfigId
-      expect(bfvRequestDefinition('sync-secure-8192', committee)).toMatchObject({
-        profile: current.profile,
-        configId: expected,
-        admissionEnabled: false,
-      })
-      expect(() => bfvConfigForRequest('sync-secure-8192', committee)).toThrow('sync-x3-secure-8192 is disabled')
+    for (const preset of ['insecure-64', 'secure-8192'] as const) {
+      const current = fixture.profiles.find((p: { profile: string }) => p.profile === `sync-x3-${preset}`)
+      for (const committee of Object.values(COMMITTEES)) {
+        const expected = current.configurations.find((c: { committee: string }) => c.committee === committee.name).cryptoConfigId
+        expect(bfvRequestDefinition(`sync-${preset}`, committee.committeeSize)).toMatchObject({
+          profile: current.profile,
+          configId: expected,
+          admissionEnabled: false,
+        })
+        expect(() => bfvConfigForRequest(`sync-${preset}`, committee.committeeSize)).toThrow(`${current.profile} is disabled`)
+      }
     }
-    expect(() => bfvConfigForRequest('sync-secure-8192', CommitteeSize.Large)).toThrow('Unsupported BFV profile/committee')
   })
 
   beforeEach(() => {
@@ -117,6 +114,9 @@ describe('SDK circuit selection', () => {
       ['sync-x3-secure-8192', CommitteeSize.Minimum],
       ['sync-x3-secure-8192', CommitteeSize.Micro],
       ['sync-x3-secure-8192', CommitteeSize.Small],
+      ['sync-secure-8192', CommitteeSize.Large],
+      ['sync-insecure-64', CommitteeSize.Large],
+      ['sync-x3-insecure-64', CommitteeSize.Large],
     ] as const) {
       const disabled = { ...request, profile, committeeSize }
       await expect(client.getE3Quote(disabled)).rejects.toThrow('disabled')

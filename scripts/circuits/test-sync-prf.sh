@@ -8,13 +8,15 @@ if [[ $# == 0 ]]; then
   python3 circuits/experiments/sync-prf-x3/stage.py lib "$scratch/x3-lib"
   (cd "$scratch/x3-lib" && nargo fmt --check && nargo test core::synchronized::prf::x3)
   shapes=(x3-vector x3-vector-tail-one x3-vector-tail-two x3-vector-micro x3-vector-secure-moduli
-          x3-vector-insecure-micro x3-vector-insecure-small)
+          x3-vector-insecure-micro x3-vector-insecure-small x3-vector-insecure-large x3-vector-secure-large-moduli)
 elif [[ $# == 1 && $1 == --micro-x3 ]]; then
   shapes=(x3-vector-insecure-micro x3-vector-secure-micro)
 elif [[ $# == 1 && $1 == --small-x3 ]]; then
   shapes=(x3-vector-insecure-small x3-vector-secure-small)
+elif [[ $# == 1 && $1 == --large-x3 ]]; then
+  shapes=(x3-vector-insecure-large x3-vector-secure-large-moduli)
 else
-  echo "Usage: $0 [--micro-x3|--small-x3]" >&2
+  echo "Usage: $0 [--micro-x3|--small-x3|--large-x3]" >&2
   exit 2
 fi
 for shape in "${shapes[@]}"; do

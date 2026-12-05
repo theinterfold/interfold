@@ -326,17 +326,18 @@ fn release_pairs_exclude_retired_and_unqualified_synchronized_artifacts() {
     assert!(secure.validate(&repo).is_err());
     assert!(!BfvProfile::SyncDecSecure8192.admission_enabled());
     assert!(!BfvProfile::SyncDecInsecure64.admission_enabled());
-    secure.preset = PresetSelection::Single(BfvProfile::SyncDecX3Secure8192);
-    for size in [
-        CiphernodesCommitteeSize::Minimum,
-        CiphernodesCommitteeSize::Micro,
-        CiphernodesCommitteeSize::Small,
+    for profile in [
+        BfvProfile::SyncDecX3Insecure64,
+        BfvProfile::SyncDecX3Secure8192,
     ] {
-        secure.committee = CommitteeSelection::Single(size);
-        assert!(
-            secure.validate(&repo).is_err(),
-            "no x3 release pair for {size}"
-        );
+        secure.preset = PresetSelection::Single(profile);
+        for size in CiphernodesCommitteeSize::ALL {
+            secure.committee = CommitteeSelection::Single(size);
+            assert!(
+                secure.validate(&repo).is_err(),
+                "no x3 release pair for {profile}/{size}"
+            );
+        }
     }
 }
 
@@ -348,6 +349,7 @@ fn release_policy_rejects_synchronized_namespaces_and_aliases() {
         "sync-insecure-64",
         "sync-secure-8192",
         "sync-x3-secure-8192",
+        "sync-x3-insecure-64",
     ] {
         write(
             root,
@@ -509,25 +511,36 @@ fn synchronized_source_identity_binds_selected_packages_workspaces_and_projected
 }
 
 #[test]
-fn x3_group_and_dealer_sources_are_bound_only_to_small_request_pins() {
-    use CiphernodesCommitteeSize::{Micro, Minimum, Small};
+fn x3_group_and_dealer_sources_are_bound_to_their_own_committee() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     seed_sync_sources(&repo, root);
-    let provenance =
-        || [Minimum, Micro, Small].map(|size| x3_request_provenance(root, size).unwrap());
+    let provenance = || {
+        CiphernodesCommitteeSize::ALL
+            .map(|size| x3_request_provenance(root, BfvProfile::SyncDecX3Secure8192, size).unwrap())
+    };
     let original = provenance();
-    for role in ["c3_group", "node_fold"] {
-        let path = root.join(format!(
-            "circuits/bin/synchronized/small/recursive_aggregation/{role}/src/main.nr"
-        ));
-        let bytes = fs::read(&path).unwrap();
-        fs::write(&path, "fn main() {}").unwrap();
-        let changed = provenance();
-        assert_eq!(changed[..2], original[..2], "{role} affected a direct tree");
-        assert_ne!(changed[2], original[2], "Small pins omit {role}");
-        fs::write(path, bytes).unwrap();
+    for committee in [
+        CiphernodesCommitteeSize::Small,
+        CiphernodesCommitteeSize::Large,
+    ] {
+        for role in ["c3_group", "node_fold"] {
+            let path = root.join(format!(
+                "circuits/bin/synchronized/{committee}/recursive_aggregation/{role}/src/main.nr"
+            ));
+            let bytes = fs::read(&path).unwrap();
+            fs::write(&path, "fn main() {}").unwrap();
+            let changed = provenance();
+            for (index, size) in CiphernodesCommitteeSize::ALL.into_iter().enumerate() {
+                assert_eq!(
+                    changed[index] != original[index],
+                    size == committee,
+                    "{role} for {size}"
+                );
+            }
+            fs::write(path, bytes).unwrap();
+        }
     }
 }
 

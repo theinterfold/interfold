@@ -116,9 +116,10 @@ at level zero. Keys map from all 32 little-endian bytes modulo the BN254 scalar 
 squeezes one full field element per output coefficient, reduced as a canonical integer under that
 CRT modulus; it does not extract three residues from each field.
 
-New secure SyncDec work uses [`CommitmentX3`](https://github.com/gnosisguild/fhe.rs/pull/298).
-`pnpm test:sync-prf` compares individual owners' x3 masks to the pinned native implementation. Both
-implementations must select the correct incoming/outgoing keys from the authenticated bundle. In the
+New secure and rehearsal SyncDec work uses
+[`CommitmentX3`](https://github.com/gnosisguild/fhe.rs/pull/298). `pnpm test:sync-prf` compares
+individual owners' x3 masks to the pinned native implementation. Both implementations must select
+the correct incoming/outgoing keys from the authenticated bundle. In the
 [x3 transcript](../../circuits/experiments/sync-prf-x3/README.md), `ctx-cmt` absorbs
 `[|S|, S..., 0, 2, L, N, ciphertext_commitment]` after C6 opens the commitment to both components.
 `eval-x3` squeezes `ceil(N/3)` fields per CRT limb and writes their low base-q digits in ascending
@@ -128,15 +129,15 @@ accepting the field equality. Each tail digit uses canonical division. Directed 
 before one bounded reduction per coefficient.
 
 This changes each owner's mask and the C6 VK, while preserving the public ABI. The disabled
-`sync-x3-secure-8192` definitions select x3 by the request's full profile and committee ID. Their
-C6/C7 pins are derived with that ID in the compiled configuration. Archived proofs keep their
-original suite and pins; retired profiles cannot generate new shares. Activation requires review of
-the mapping bias across all outputs and queries: for a full group, `m = q³`, `r = p mod m`, and the
-distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed field. The review budget assumes
-**one ciphertext decrypted per DKG key**, including across restart or takeover. Replaying a saved
-contribution for the same ciphertext and designated owners is not a new query. Changing the
-decryptor set is a new query, as is changing the ciphertext; either requires a separate bound.
-Cancellation of final shares cannot establish individual-mask parity.
+`sync-x3-secure-8192` and `sync-x3-insecure-64` definitions select x3 by the request's full
+configuration ID. A keyed pair's C6/C7 pins are derived with that ID in the compiled configuration.
+Archived proofs keep their original suite and pins; retired profiles cannot generate new shares.
+Activation requires review of the mapping bias across all outputs and queries: for a full group,
+`m = q³`, `r = p mod m`, and the distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed
+field. The review budget assumes **one ciphertext decrypted per DKG key**, including across restart
+or takeover. Replaying a saved contribution for the same ciphertext and designated owners is not a
+new query. Changing the decryptor set is a new query, as is changing the ciphertext; either requires
+a separate bound. Cancellation of final shares cannot establish individual-mask parity.
 
 Full-field quotient hints must reconstruct an integer in `[0, p-1]`, not just the same scalar-field
 value. At the maximal quotient, the remainder must also be at most `(p-1) % q`; ordinary quotient
@@ -298,7 +299,9 @@ dealer-local group proofs each verify six non-self recipients' complete CRT rows
 the C3 VK hash and the ordered triples of recipient-key, message and ciphertext commitments. The
 dealer verifies those exact triples and supplies them to the same C1/C2/C3 join. The grouped dealer
 tree is `VK_HASH(C1,C2,C3Group,C3)`; both intermediate and leaf keys are anchored. The group has no
-serialized role. `NodeFold` remains the signed dealer join.
+serialized role. Large uses eleven groups of four non-self recipients: `11 × 4 × 3` verifies all 132
+C3 rows per dealer without padding. A group or dealer VK from Small cannot replace the Large entry
+in the tree. `NodeFold` remains the signed dealer join.
 
 The synchronized `NodesFold` is a **per-recipient setup join**, not an SS sequential accumulator or
 the C5/publication wrapper. It verifies H dealer joins plus that recipient's C0, C2 and C4. Its

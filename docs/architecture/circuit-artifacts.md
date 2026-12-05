@@ -97,20 +97,24 @@ builds the selected request's keys; it never uses the SS namespace or a legacy M
 fallback.
 
 The
-[secure x3 request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-secure-request-definitions)
-are key-only records. Rust and the Solidity bindings select the same C6/C7, signed-DKG tree and C5
-for each request identity. The records include the Nargo and bb versions and a SHA-256 over the x3
-staging inputs, shared Noir code, rendered committee profiles, entry points and verifier targets.
-The bindings check rejects stale records without generating keys. For Small, the digest includes
-both the C3 group and the dealer circuit that verifies it. An independent ten-role build reproduced
-the verifier used for its signed publication; the EVM replay checked the proof and all fourteen
+[x3 request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-x3-request-definitions)
+are key-only records. Rust and the Solidity bindings select C6/C7, the signed-DKG tree and C5 by
+exact profile and committee. All four degree-64 committees and the first three secure committees
+have records. The
+[secure Large C6 compile](../../circuits/experiments/sync-prf-x3/README.md#large-one-keyed-rehearsal-pair)
+reached the memory guard before key generation; both verifier registrations reject that ID. The
+records include the Nargo and bb versions and a SHA-256 over the x3 staging inputs, shared Noir
+code, rendered committee profiles, entry points and verifier targets. The bindings check rejects
+stale records without generating keys. For a grouped dealer the digest includes both the C3 group
+and the dealer circuit that verifies it. An independent secure Small ten-role build reproduced the
+verifier used for its signed publication; the EVM replay checked the proof and all fourteen
 consents. This is off-chain DKG evidence only. The release and install matrices do not include x3.
 
-The reserved secure profile and transport append enum variants. The layout fixtures add rows only
-for those variants: prior persisted and wire encodings remain unchanged. The indexer rejects a
-disabled profile before request delivery; no old peer is expected to decode a new-profile request or
-recover new-profile work. No `protocol_version`, `node_generation` or schema bump, deployment or
-archive replacement is part of the historical proof rehearsal. Deployment requires an explicit
+The x3 profiles append enum variants, reusing their respective synchronized transports. The layout
+fixtures retain prior persisted and wire encodings. The indexer rejects a disabled profile before
+request delivery; no old peer is expected to decode a new-profile request or recover new-profile
+work. No `protocol_version`, `node_generation` or schema bump, deployment or archive replacement is
+part of the historical proof rehearsal. Deployment requires an explicit
 [compatibility and rollback decision](upgrades.md#synchronized-minimum-rollout-proposal-v1-pending-review).
 
 The keyshare [recovery qualification](../../crates/orchestration/keyshare/README.md#tests) stages

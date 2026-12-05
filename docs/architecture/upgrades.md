@@ -541,17 +541,18 @@ activation, mixed-version policy and rollback.
 
 ### Synchronized Minimum rollout proposal (v1, pending review)
 
-1. **Candidate scope.** SS remains the sole admitted protocol. For new work, `sync-secure-8192`
-   selects the secure x3 Minimum, Micro or Small definition. The pre-x3 secure and x3 profiles keep
-   serialized indices 3 and 4 and their distinct verifier pins and configuration IDs. There is no
-   conversion of saved state: finished contexts validate their original ID; active or
-   retained-failure legacy contexts block startup. One ciphertext and one designated set per DKG
-   key, including after takeover, is a review assumption. [Late outside-H setup](dkg.md) changes
-   when a node can finish its existing records. The candidate adds no encoded field, peer message or
-   contract storage slot. It retains schema 9, gossip/sync 7/6 and 10/2 for local staging. An older
-   binary can discard an unfinished join at `KeyPublished`; keep each qualification store with its
-   matching binary. No admitted synchronized requests need migration. Do not relabel an older
-   allocation or resume it with a fresh draw
+1. **Candidate scope.** SS remains the sole admitted protocol. Both synchronized selections resolve
+   new work to the matching x3 definition at Minimum, Micro, Small and Large. Insecure x3 is
+   rehearsal-only and appends serialized index 5. Pre-x3 secure and secure x3 keep indices 3 and 4.
+   Old binaries cannot decode index 5; do not share an insecure x3 rehearsal store or send its
+   profile to an older peer. There is no conversion of saved state: finished contexts validate their
+   original ID; active or retained-failure legacy contexts block startup. One ciphertext and one
+   designated set per DKG key, including after takeover, is a review assumption.
+   [Late outside-H setup](dkg.md) changes when a node can finish its existing records. The candidate
+   adds no encoded field, peer message or contract storage slot. It retains schema 9, gossip/sync
+   7/6 and 10/2 for local staging. An older binary can discard an unfinished join at `KeyPublished`;
+   keep each qualification store with its matching binary. No admitted synchronized requests need
+   migration. Do not relabel an older allocation or resume it with a fresh draw
    ([#2460 decision](https://github.com/theinterfold/interfold/issues/2460#issuecomment-7161813363)).
 2. **Qualify the release candidate.** The
    [Minimum coexistence rehearsal](../../circuits/qualification/minimum-coexistence.md) records the
@@ -566,10 +567,11 @@ activation, mixed-version policy and rollback.
    [secure signed registry route](https://github.com/theinterfold/interfold/issues/2549),
    substitutions, fixed-set failover and reopen. The archived Minimum receipts predate x3. The
    [x3 Minimum and Micro actor tests](https://github.com/theinterfold/interfold/pull/2608) checked
-   local plaintext `37`; [#2597](https://github.com/theinterfold/interfold/issues/2597) still
-   requires release-node evidence. [#2588](https://github.com/theinterfold/interfold/issues/2588)
-   depends on completing [#2456](https://github.com/theinterfold/interfold/issues/2456), including
-   Large.
+   local plaintext `37` at degree 8192;
+   [#2597](https://github.com/theinterfold/interfold/issues/2597) still requires release-node
+   evidence. [#2588](https://github.com/theinterfold/interfold/issues/2588) depends on completing
+   [#2456](https://github.com/theinterfold/interfold/issues/2456), including the unkeyed secure
+   Large definition. The degree-64 Large key build did not exercise a release node.
    [Independent crypto review](https://github.com/theinterfold/interfold/issues/2050#issuecomment-7015286864)
    of DKG provenance, PRF equivalence, noise bounds and retry policy, and protocol-owner review of
    [late setup](https://github.com/theinterfold/interfold/issues/2459#issuecomment-6982354376) are

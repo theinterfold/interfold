@@ -16,13 +16,38 @@ use std::{
     time::Instant,
 };
 
-/// A library with a fixed committee and secure profile ID. Historical offline comparisons
+/// A library with a fixed committee and profile IDs. Historical offline comparisons
 /// deliberately compile the x3 C6 with a legacy ID; this is separate from request compilation.
 pub struct StagedSources {
     root: PathBuf,
     directory: tempfile::TempDir,
     committee: CiphernodesCommitteeSize,
-    secure: BfvProfile,
+    profile: BfvProfile,
+}
+
+/// Render both modules: several recursive entry points import the degree-64 dimensions even for
+/// secure proofs. Preserve the measured secure graphs' historical companion module byte for byte.
+pub(super) fn library_configs(
+    profile: BfvProfile,
+    committee: CiphernodesCommitteeSize,
+) -> Result<[Configs; 2]> {
+    use BfvProfile::*;
+    let profiles = match (profile, committee) {
+        (SyncDecX3Insecure64, _) | (SyncDecX3Secure8192, CiphernodesCommitteeSize::Large) => {
+            [SyncDecX3Insecure64, SyncDecX3Secure8192]
+        }
+        (SyncDecX3Secure8192, _) => [SyncDecInsecure64, SyncDecX3Secure8192],
+        (SyncDecSecure8192 | SyncDecInsecure64, _) => [SyncDecInsecure64, SyncDecSecure8192],
+        _ => anyhow::bail!("expected a synchronized profile, got {profile}"),
+    };
+    let config = |profile: BfvProfile| {
+        if profile.supports_committee(committee) {
+            Configs::for_profile(profile, committee)
+        } else {
+            Configs::for_offline_candidate(profile, committee)
+        }
+    };
+    Ok([config(profiles[0])?, config(profiles[1])?])
 }
 
 impl StagedSources {
@@ -34,29 +59,14 @@ impl StagedSources {
     pub fn new(
         root: &Path,
         committee: CiphernodesCommitteeSize,
-        secure: BfvProfile,
+        profile: BfvProfile,
         use_x3: bool,
     ) -> Result<Self> {
         ensure!(
-            matches!(
-                secure,
-                BfvProfile::SyncDecSecure8192 | BfvProfile::SyncDecX3Secure8192
-            ),
-            "expected a secure synchronized profile"
-        );
-        ensure!(
-            use_x3 || secure != BfvProfile::SyncDecX3Secure8192,
+            use_x3 || !profile.is_sync_x3(),
             "cannot stage legacy C6 for an x3 request"
         );
-        // The grouped dealer and outer import the degree-64 module for shared dimensions.
-        let config = |profile: BfvProfile| {
-            if profile.supports_committee(committee) {
-                Configs::for_profile(profile, committee)
-            } else {
-                Configs::for_offline_candidate(profile, committee)
-            }
-        };
-        let configs = [config(BfvProfile::SyncDecInsecure64)?, config(secure)?];
+        let configs = library_configs(profile, committee)?;
         let directory = tempfile::tempdir()?;
         let lib = directory.path().join("circuits/lib");
         fs::create_dir(lib.parent().unwrap())?;
@@ -75,7 +85,7 @@ impl StagedSources {
             root: root.into(),
             directory,
             committee,
-            secure,
+            profile,
         })
     }
 
@@ -87,8 +97,12 @@ impl StagedSources {
         profile: BfvProfile,
         role: CircuitName,
     ) -> Result<PathBuf> {
+        // Historical comparisons stage both pre-x3 modules together. An x3 request must
+        // never compile under another request's staged companion module.
         ensure!(
-            profile == self.secure || profile == BfvProfile::SyncDecInsecure64,
+            profile == self.profile
+                || (self.profile == BfvProfile::SyncDecSecure8192
+                    && profile == BfvProfile::SyncDecInsecure64),
             "profile {profile} differs from the staged synchronized parameters"
         );
         let variant = role
@@ -138,10 +152,7 @@ impl StagedSources {
 /// Compile the whole graph for its exact request. Publish the directory only after deriving
 /// the recursive tree from the built key bytes and rendering Solidity from the EVM key.
 pub fn build_request_dkg(root: &Path, cfg: &Configs, bb: &Path, output: &Path) -> Result<()> {
-    ensure!(
-        cfg.profile == BfvProfile::SyncDecX3Secure8192,
-        "expected the x3 request profile"
-    );
+    ensure!(cfg.profile.is_sync_x3(), "expected the x3 request profile");
     let namespace = cfg.profile.artifacts_dir_for_committee(cfg.committee)?;
     ensure!(!output.exists(), "request-dkg requires a new directory");
     let (noir, bb_pin) = identity::toolchain(root)?;

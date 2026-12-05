@@ -42,9 +42,10 @@ not installation of matching Noir circuits or deployed verifiers.
 Protocol-specific profiles in [`profiles.rs`](src/profiles.rs) select the protocol and paired
 parameters together. A threshold tuple alone cannot identify the protocol: each synchronized profile
 reuses its SS threshold parameters but has a distinct DKG tuple. For new work, `sync-secure-8192`
-selects the x3 definition for Minimum, Micro or Small. Only SS is admitted. Frozen synchronized IDs
-still resolve to their original definitions for replay. Native packing and decryption tests do not
-establish DKG proof provenance, circuit/verifier compatibility, or actor execution.
+and rehearsal-only `sync-insecure-64` select their own x3 definitions at all four committee sizes.
+Only SS is admitted. Frozen synchronized IDs still resolve to their original definitions for replay.
+Native packing and decryption tests do not establish DKG proof provenance, circuit/verifier
+compatibility, or actor execution.
 
 For repository code generation, `pnpm build:circuits export-config` exports current parameter pairs,
 search recipes, and protocol hashes alongside committee and circuit metadata. The additional profile

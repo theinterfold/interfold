@@ -16,7 +16,9 @@ use zeroize::Zeroizing;
 /// Select the suite from the request profile. A raw share polynomial carries no suite tag.
 pub fn request_prf(profile: BfvProfile) -> Result<SynchronizedPrf> {
     match profile {
-        BfvProfile::SyncDecX3Secure8192 => Ok(SynchronizedPrf::CommitmentX3),
+        BfvProfile::SyncDecX3Insecure64 | BfvProfile::SyncDecX3Secure8192 => {
+            Ok(SynchronizedPrf::CommitmentX3)
+        }
         BfvProfile::SyncDecInsecure64 | BfvProfile::SyncDecSecure8192 => {
             anyhow::bail!("retired synchronized configuration: {profile}")
         }

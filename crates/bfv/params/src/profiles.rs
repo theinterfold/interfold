@@ -42,6 +42,8 @@ pub enum BfvProfile {
     SyncDecSecure8192,
     #[serde(rename = "sync-x3-secure-8192")]
     SyncDecX3Secure8192,
+    #[serde(rename = "sync-x3-insecure-64")]
+    SyncDecX3Insecure64,
 }
 
 #[derive(Debug, Error)]
@@ -66,24 +68,29 @@ pub enum BfvProfileError {
 }
 
 impl BfvProfile {
-    /// Suite for newly authored secure synchronized work. Never use a selection alias when
+    /// Suite for newly authored synchronized work. Never use a selection alias when
     /// decoding a stored profile, a proof export, or an exact configuration ID.
     pub fn for_new_request(self) -> Result<Self, BfvProfileError> {
         match self {
-            Self::SyncDecInsecure64 => Err(BfvProfileError::AdmissionDisabled(self.name())),
+            Self::SyncDecInsecure64 => Ok(Self::SyncDecX3Insecure64),
             Self::SyncDecSecure8192 => Ok(Self::SyncDecX3Secure8192),
             profile => Ok(profile),
         }
     }
 
     /// Definition order is also the deterministic metadata export order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::SsInsecure64,
         Self::SsSecure8192,
         Self::SyncDecInsecure64,
         Self::SyncDecSecure8192,
         Self::SyncDecX3Secure8192,
+        Self::SyncDecX3Insecure64,
     ];
+
+    pub fn is_sync_x3(self) -> bool {
+        matches!(self, Self::SyncDecX3Insecure64 | Self::SyncDecX3Secure8192)
+    }
 
     pub fn name(self) -> &'static str {
         match self {
@@ -92,21 +99,25 @@ impl BfvProfile {
             Self::SyncDecInsecure64 => "sync-insecure-64",
             Self::SyncDecSecure8192 => "sync-secure-8192",
             Self::SyncDecX3Secure8192 => "sync-x3-secure-8192",
+            Self::SyncDecX3Insecure64 => "sync-x3-insecure-64",
         }
     }
 
     pub fn protocol(self) -> BfvDecryptionProtocol {
         match self {
             Self::SsInsecure64 | Self::SsSecure8192 => BfvDecryptionProtocol::SecretShared,
-            Self::SyncDecInsecure64 | Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
-                BfvDecryptionProtocol::Synchronized
-            }
+            Self::SyncDecInsecure64
+            | Self::SyncDecSecure8192
+            | Self::SyncDecX3Secure8192
+            | Self::SyncDecX3Insecure64 => BfvDecryptionProtocol::Synchronized,
         }
     }
 
     pub fn threshold_preset(self) -> BfvPreset {
         match self {
-            Self::SsInsecure64 | Self::SyncDecInsecure64 => BfvPreset::InsecureThreshold64,
+            Self::SsInsecure64 | Self::SyncDecInsecure64 | Self::SyncDecX3Insecure64 => {
+                BfvPreset::InsecureThreshold64
+            }
             Self::SsSecure8192 | Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
                 BfvPreset::SecureThreshold8192
             }
@@ -124,7 +135,9 @@ impl BfvProfile {
         match self {
             Self::SsInsecure64 => BfvPreset::InsecureDkg64.name(),
             Self::SsSecure8192 => BfvPreset::SecureDkg8192.name(),
-            Self::SyncDecInsecure64 => BfvPreset::InsecureSyncDkg64.name(),
+            Self::SyncDecInsecure64 | Self::SyncDecX3Insecure64 => {
+                BfvPreset::InsecureSyncDkg64.name()
+            }
             Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
                 BfvPreset::SecureSyncDkg8192.name()
             }
@@ -135,7 +148,9 @@ impl BfvProfile {
         match self {
             Self::SsInsecure64 => BfvPreset::InsecureDkg64.into(),
             Self::SsSecure8192 => BfvPreset::SecureDkg8192.into(),
-            Self::SyncDecInsecure64 => BfvPreset::InsecureSyncDkg64.into(),
+            Self::SyncDecInsecure64 | Self::SyncDecX3Insecure64 => {
+                BfvPreset::InsecureSyncDkg64.into()
+            }
             Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
                 BfvPreset::SecureSyncDkg8192.into()
             }
@@ -149,7 +164,7 @@ impl BfvProfile {
                 .threshold_preset()
                 .dkg_counterpart()
                 .ok_or(BfvProfileError::UnsupportedDkgPreset(self.name())),
-            Self::SyncDecInsecure64 => Ok(BfvPreset::InsecureSyncDkg64),
+            Self::SyncDecInsecure64 | Self::SyncDecX3Insecure64 => Ok(BfvPreset::InsecureSyncDkg64),
             Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => Ok(BfvPreset::SecureSyncDkg8192),
         }
     }
@@ -172,7 +187,9 @@ impl BfvProfile {
     /// Entropy carried in limb zero of synchronized SK-share plaintexts. Degree 64 is test-only.
     pub fn prf_key_bits(self) -> Option<usize> {
         match self {
-            Self::SyncDecInsecure64 => Some(insecure_64::DEGREE.min(256)),
+            Self::SyncDecInsecure64 | Self::SyncDecX3Insecure64 => {
+                Some(insecure_64::DEGREE.min(256))
+            }
             Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => Some(256),
             Self::SsInsecure64 | Self::SsSecure8192 => None,
         }
@@ -180,7 +197,9 @@ impl BfvProfile {
 
     pub fn statement_version(self) -> &'static str {
         match self {
-            Self::SyncDecX3Secure8192 => "interfold-bfv-v5-sync-prf-commitment-x3-v1",
+            Self::SyncDecX3Insecure64 | Self::SyncDecX3Secure8192 => {
+                "interfold-bfv-v5-sync-prf-commitment-x3-v1"
+            }
             _ => INTERFOLD_BFV_VERSION,
         }
     }
@@ -189,7 +208,10 @@ impl BfvProfile {
         matches!(
             (self, committee),
             (
-                Self::SsInsecure64 | Self::SsSecure8192,
+                Self::SsInsecure64
+                    | Self::SsSecure8192
+                    | Self::SyncDecX3Insecure64
+                    | Self::SyncDecX3Secure8192,
                 CiphernodesCommitteeSize::Minimum
                     | CiphernodesCommitteeSize::Micro
                     | CiphernodesCommitteeSize::Small
@@ -197,11 +219,6 @@ impl BfvProfile {
             ) | (
                 Self::SyncDecInsecure64 | Self::SyncDecSecure8192,
                 CiphernodesCommitteeSize::Minimum
-            ) | (
-                Self::SyncDecX3Secure8192,
-                CiphernodesCommitteeSize::Minimum
-                    | CiphernodesCommitteeSize::Micro
-                    | CiphernodesCommitteeSize::Small
             )
         )
     }
@@ -243,9 +260,7 @@ impl BfvProfile {
         match self {
             Self::SsInsecure64 => "insecure-64",
             Self::SsSecure8192 => "secure-8192",
-            Self::SyncDecInsecure64 => "sync-insecure-64",
-            Self::SyncDecSecure8192 => "sync-secure-8192",
-            Self::SyncDecX3Secure8192 => "sync-x3-secure-8192",
+            profile => profile.name(),
         }
     }
 

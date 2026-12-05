@@ -59,9 +59,10 @@ before compiling contracts. See the
 [local release candidate](../../scripts/circuits/README.md#local-release-candidate).
 
 The owner cannot register either pre-x3 Minimum route, including on chain ID
-`31337`. Private x3 verifier tests on `31337` use the full x3 configuration ID;
-installing those wrappers does not admit a request. Production activation is a
-separate
+`31337`. Private x3 verifier tests on `31337` use the full x3 configuration ID.
+Both wrapper registrations fail if that pair lacks a complete request pin
+record; installing the wrappers for a keyed pair does not admit a request.
+Production activation is a separate
 [governance cutover](../../docs/architecture/upgrades.md#synchronized-minimum-rollout-proposal-v1-pending-review).
 
 Registry implementations now link `DkgPublicationLib` as well as the existing

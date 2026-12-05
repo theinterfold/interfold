@@ -85,10 +85,10 @@ H-roster** for one ciphertext, before producing any shares. Aggregator failover 
 the rule in the
 [synchronized C6 and final verifier](proof-statements.md#synchronized-prf-and-experimental-c6). The
 C6 witness contains private openings and noise; it is not a log, transport payload or recovery
-record. Its range checks do not prove sampling freshness. For the disabled secure x3 definitions,
-the request selects `CommitmentX3` at share production, import and reconstruction. A serialized
-polynomial alone identifies neither the PRF nor its ciphertext. Its signed C6, the request's child
-VK and the confirmed ciphertext and setup bind it to that request.
+record. Its range checks do not prove sampling freshness. For both disabled x3 profiles, the request
+selects `CommitmentX3` at share production, import and reconstruction. A serialized polynomial alone
+identifies neither the PRF nor its ciphertext. Its signed C6, the request's child VK and the
+confirmed ciphertext and setup bind it to that request.
 
 The signing-context/selection check also applies to legacy synchronized Minimum. Whichever arrives
 second must match the first one's profile and committee. On C6 preparation the serialized ciphertext

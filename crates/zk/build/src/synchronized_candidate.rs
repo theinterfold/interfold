@@ -4,7 +4,7 @@
 use alloy_primitives::{B256, U256};
 use anyhow::{ensure, Context, Result};
 use ark_ff::PrimeField;
-use e3_committee::CiphernodesCommitteeSize::{self, Minimum, Small};
+use e3_committee::CiphernodesCommitteeSize::{self, Minimum};
 use e3_fhe_params::BfvProfile;
 use e3_zk_config::CircuitName;
 use serde_json::Value;
@@ -62,13 +62,10 @@ pub fn publication_keys(
 ) -> Result<e3_zk_witness::synchronized::publication::VerificationKeys<'_>> {
     use e3_zk_witness::synchronized::{provenance, publication};
     use CircuitName::*;
-    ensure!(
-        committee != CiphernodesCommitteeSize::Large,
-        "no signed-DKG candidate for Large"
-    );
+    let roles = CircuitName::synchronized_dkg(committee);
     // The publication verifier itself is external to the descendant tree.
     ensure!(
-        keys.len() == CircuitName::synchronized_dkg(committee).len() - 1,
+        keys.len() == roles.len() - 1,
         "wrong number of signed-DKG descendant keys for {committee}"
     );
     let key = |role| -> Result<provenance::VerificationKey<'_>> {
@@ -87,7 +84,8 @@ pub fn publication_keys(
         c1: key(PkGeneration)?,
         c2: key(SkShareComputation)?,
         c3: key(ShareEncryption)?,
-        c3_group: (committee == Small)
+        c3_group: roles
+            .contains(&SynchronizedC3Group)
             .then(|| key(SynchronizedC3Group))
             .transpose()?,
         c4: key(DkgShareDecryption)?,
@@ -114,6 +112,7 @@ mod tests {
     #[test]
     fn publication_pins_require_exactly_the_selected_descendants() {
         use ark_ff::BigInteger;
+        use CiphernodesCommitteeSize::{Large, Small};
         use CircuitName::{DecryptionAggregator, DkgAggregator, SynchronizedC3Group};
 
         let hash = e3_safe::bb_poseidon2_hash(&[ark_bn254::Fr::from(0u8); 115]);
@@ -127,6 +126,7 @@ mod tests {
             .map(|role| (role, key.clone()))
             .collect();
         assert!(publication_keys(Small, &keys).is_ok());
+        assert!(publication_keys(Large, &keys).is_ok());
         assert!(publication_keys(Minimum, &keys).is_err());
         keys.insert(DecryptionAggregator, key);
         assert!(publication_keys(Small, &keys).is_err());
@@ -134,5 +134,6 @@ mod tests {
         keys.remove(&SynchronizedC3Group);
         assert!(publication_keys(Small, &keys).is_err());
         assert!(publication_keys(Minimum, &keys).is_ok());
+        assert!(publication_keys(Large, &keys).is_err());
     }
 }

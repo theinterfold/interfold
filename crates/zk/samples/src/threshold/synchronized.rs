@@ -30,12 +30,21 @@ use zeroize::Zeroizing;
 pub const OWNERS: [u32; 2] = [0, 2];
 /// The five non-prefix owners used by the recorded legacy Micro decryption benchmark.
 pub const MICRO_OWNERS: [u32; 5] = [0, 5, 6, 7, 8];
-/// Historical non-prefix H-rosters. Only the lowest T+1 entries are designated to decrypt.
+/// Non-prefix H-rosters, retaining the exact historical Micro and Small samples.
 pub fn candidate_roster(committee: CiphernodesCommitteeSize) -> Result<&'static [u32]> {
     match committee {
+        CiphernodesCommitteeSize::Minimum => anyhow::bail!("use the Minimum request fixture"),
         CiphernodesCommitteeSize::Micro => Ok(&MICRO_OWNERS),
         CiphernodesCommitteeSize::Small => Ok(&[0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]),
-        _ => anyhow::bail!("no offline x3 roster for {committee}"),
+        CiphernodesCommitteeSize::Large => {
+            static ROSTER: std::sync::LazyLock<Vec<u32>> = std::sync::LazyLock::new(|| {
+                let shape = CiphernodesCommitteeSize::Large.values();
+                std::iter::once(0)
+                    .chain((shape.n - shape.h + 1) as u32..shape.n as u32)
+                    .collect()
+            });
+            Ok(&ROSTER)
+        }
     }
 }
 
@@ -382,6 +391,23 @@ mod tests {
         }
         assert!(sample.c6_inputs(&cfg, 10).is_err());
         assert_eq!(sample.plaintext[0], 37);
+        Ok(())
+    }
+
+    #[test]
+    fn large_x3_reconstructs_with_the_lowest_twenty_three_of_thirty_four_dealers() -> Result<()> {
+        use CiphernodesCommitteeSize::Large;
+        let cfg = Configs::for_profile(BfvProfile::SyncDecX3Insecure64, Large)?;
+        let sample = Sample::candidate_x3(&cfg)?;
+        let designated = &sample.roster[..=Large.values().threshold];
+        assert_eq!((sample.roster.len(), designated.len()), (34, 23));
+        assert_eq!(sample.plaintext[0], 37);
+        for (slot, &owner) in designated.iter().enumerate() {
+            let opening = sample.c6_inputs(&cfg, slot)?;
+            assert_eq!(opening["owner"], owner);
+            assert_eq!(opening["roster"], serde_json::json!(sample.roster));
+        }
+        assert!(sample.c6_inputs(&cfg, designated.len()).is_err());
         Ok(())
     }
 

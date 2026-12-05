@@ -488,7 +488,8 @@ impl CircuitJob {
 
     fn for_profile(root: &Path, role: CircuitName, profile: BfvProfile) -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let library = (profile == BfvProfile::SyncDecX3Secure8192)
+        let library = profile
+            .is_sync_x3()
             .then(|| {
                 e3_zk_build::synchronized_x3::StagedSources::new(
                     root,

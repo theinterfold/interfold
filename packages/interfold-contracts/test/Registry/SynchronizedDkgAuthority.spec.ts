@@ -8,7 +8,12 @@ import type {
 } from "ethers";
 import { readFileSync } from "node:fs";
 
-import { bfvConfiguration } from "../../bfv";
+import {
+  CIRCUIT_DIMENSIONS,
+  COMMITTEES,
+  bfvConfiguration,
+  bfvRequestDefinition,
+} from "../../bfv";
 import {
   BFV_PARAMS_SECURE,
   buildRequestParams,
@@ -43,6 +48,20 @@ const pins = (m: typeof insecure) =>
   ["share_decryption", "decrypted_shares_aggregation"].map(
     (role) => m.circuits.find((c) => c.role === role)!.vkHash,
   );
+
+function x3Pins(name: string) {
+  return JSON.parse(
+    readFileSync(
+      `../../circuits/experiments/sync-prf-x3/request-pins/${name}.json`,
+      "utf8",
+    ),
+  ) as {
+    cryptoConfigId: string;
+    c6: string;
+    c7: string;
+    dkg: { tree: string; c5: string };
+  };
+}
 
 describe("Synchronized DKG registry authority", function () {
   async function setup() {
@@ -291,6 +310,155 @@ describe("Synchronized DKG registry authority", function () {
         "InvalidConfiguration",
       );
     }
+  });
+
+  it("binds the rehearsal x3 wrappers to the exact degree and committee", async () => {
+    const { interfold, ciphernodeRegistry, mocks } =
+      await deployInterfoldSystem({ deployCircuitVerifier: true });
+    const circuit = await mocks.circuitVerifier!.getAddress();
+    const controller = await interfold.getAddress();
+    const registry = await ciphernodeRegistry.getAddress();
+    const wrapper = await ethers.getContractFactory(
+      "SynchronizedDkgPublicationVerifier",
+    );
+    for (const size of ["minimum", "micro", "small", "large"] as const) {
+      const { committeeSize, n, h, t } = COMMITTEES[size];
+      const cfg = bfvRequestDefinition("sync-insecure-64", committeeSize);
+      const local = x3Pins(`insecure-64/${size}`);
+      expect(cfg.configId).to.equal(local.cryptoConfigId);
+      const deploy = (tree: string, c5: string) =>
+        wrapper.deploy(circuit, controller, cfg.configId, tree, c5, n, h);
+      const dkg = await deploy(local.dkg.tree, local.dkg.c5);
+      expect(await dkg.CRYPTO_CONFIG_ID()).to.equal(cfg.configId);
+      const dec = await ethers.deployContract(
+        "SynchronizedDecryptionVerifier",
+        [circuit, registry, cfg.configId],
+      );
+      expect(await dec.C6_KEY_HASH()).to.equal(local.c6);
+      expect(await dec.C7_KEY_HASH()).to.equal(local.c7);
+      const pkAddress = await dkg.getAddress();
+      const decAddress = await dec.getAddress();
+      await interfold.setPkVerifier(cfg.configId, pkAddress);
+      await interfold.setDecryptionVerifier(cfg.configId, decAddress);
+      expect(await interfold.getPkVerifier(cfg.configId)).to.equal(pkAddress);
+      expect(await interfold.getDecryptionVerifier(cfg.configId)).to.equal(
+        decAddress,
+      );
+      const rows = Array<string>(
+        (t + 1) * (10 + h) + CIRCUIT_DIMENSIONS.messageCoeffsCount,
+      ).fill(ethers.ZeroHash);
+      const verify = (c6: string, c7: string) =>
+        dec.verify(
+          1,
+          field(0),
+          field(0),
+          field(0),
+          field(0),
+          coder.encode(["bytes", "bytes32[]"], ["0x", [c6, c7, ...rows]]),
+        );
+      for (const other of [
+        x3Pins(size === "large" ? "small" : size),
+        x3Pins(`insecure-64/${size === "micro" ? "small" : "micro"}`),
+      ]) {
+        await expect(
+          deploy(other.dkg.tree, local.dkg.c5),
+        ).to.be.revertedWithCustomError(wrapper, "InvalidConfiguration");
+        await expect(
+          deploy(local.dkg.tree, other.dkg.c5),
+        ).to.be.revertedWithCustomError(wrapper, "InvalidConfiguration");
+        await expect(verify(other.c6, local.c7)).to.be.revertedWithCustomError(
+          dec,
+          "VkHashMismatch",
+        );
+        await expect(verify(local.c6, other.c7)).to.be.revertedWithCustomError(
+          dec,
+          "VkHashMismatch",
+        );
+      }
+    }
+  });
+
+  it("rejects x3 at request admission for both parameter slots at every size", async () => {
+    const sizes = Object.values(COMMITTEES);
+    const { interfold, request } = await deployInterfoldSystem({
+      committeeThresholds: sizes.map(({ committeeSize, h, n }) => [
+        committeeSize,
+        [h, n],
+      ]),
+    });
+    await interfold.setParamSet(3, BFV_PARAMS_SECURE);
+    const now = await networkHelpers.time.latest();
+    for (const { committeeSize } of sizes) {
+      for (const tier of ["insecure-64", "secure-8192"] as const) {
+        const x3 = bfvRequestDefinition(`sync-${tier}`, committeeSize);
+        const params = {
+          ...request,
+          committeeSize,
+          paramSet: x3.paramSet,
+          expectedCryptoConfigId: x3.configId,
+          inputWindow: [now + 300, now + 600] as [number, number],
+        };
+        const ss = bfvConfiguration(`ss-${tier}`, committeeSize);
+        expect(await interfold.getE3Quote(params)).to.equal(
+          await interfold.getE3Quote({
+            ...params,
+            expectedCryptoConfigId: ss.configId,
+          }),
+        );
+        await expect(
+          interfold.request.staticCall(params),
+        ).to.be.revertedWithCustomError(interfold, "CryptoConfigChanged");
+      }
+    }
+  });
+
+  it("refuses both verifier registrations for the unkeyed secure Large definition", async () => {
+    const { interfold, ciphernodeRegistry, mocks } =
+      await deployInterfoldSystem({ deployCircuitVerifier: true });
+    const pk = await mocks.pkVerifier.getAddress();
+    const dec = await mocks.decryptionVerifier.getAddress();
+    const honk = await mocks.circuitVerifier!.getAddress();
+    const { committeeSize, n, h } = COMMITTEES.large;
+    const { configId } = bfvRequestDefinition(
+      "sync-secure-8192",
+      committeeSize,
+    );
+    const { dkg } = x3Pins("insecure-64/large");
+    const publication = await ethers.getContractFactory(
+      "SynchronizedDkgPublicationVerifier",
+    );
+    await expect(
+      publication.deploy(
+        honk,
+        await interfold.getAddress(),
+        configId,
+        dkg.tree,
+        dkg.c5,
+        n,
+        h,
+      ),
+    ).to.be.revertedWithCustomError(publication, "InvalidConfiguration");
+    const decryption = await ethers.getContractFactory(
+      "SynchronizedDecryptionVerifier",
+    );
+    await expect(
+      decryption.deploy(honk, await ciphernodeRegistry.getAddress(), configId),
+    ).to.be.revertedWithCustomError(decryption, "InvalidConfiguration");
+    await expect(
+      interfold.setPkVerifier(configId, pk),
+    ).to.be.revertedWithCustomError(
+      ciphernodeRegistry,
+      "InvalidSynchronizedDkgPublication",
+    );
+    await expect(
+      interfold.setDecryptionVerifier(configId, dec),
+    ).to.be.revertedWithCustomError(interfold, "UnsupportedCryptoConfig");
+    expect(await interfold.getPkVerifier(configId)).to.equal(
+      ethers.ZeroAddress,
+    );
+    expect(await interfold.getDecryptionVerifier(configId)).to.equal(
+      ethers.ZeroAddress,
+    );
   });
 
   it("selects both qualified keys from the frozen Minimum identity", async () => {
