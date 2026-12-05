@@ -324,7 +324,7 @@ describe("Synchronized DKG registry authority", function () {
     for (const size of ["minimum", "micro", "small", "large"] as const) {
       const { committeeSize, n, h, t } = COMMITTEES[size];
       const cfg = bfvRequestDefinition("sync-insecure-64", committeeSize);
-      const local = x3Pins(`insecure-64/${size}`);
+      const local = x3Pins(`insecure-64-${size}`);
       expect(cfg.configId).to.equal(local.cryptoConfigId);
       const deploy = (tree: string, c5: string) =>
         wrapper.deploy(circuit, controller, cfg.configId, tree, c5, n, h);
@@ -358,7 +358,7 @@ describe("Synchronized DKG registry authority", function () {
         );
       for (const other of [
         x3Pins(size === "large" ? "small" : size),
-        x3Pins(`insecure-64/${size === "micro" ? "small" : "micro"}`),
+        x3Pins(`insecure-64-${size === "micro" ? "small" : "micro"}`),
       ]) {
         await expect(
           deploy(other.dkg.tree, local.dkg.c5),
@@ -423,7 +423,7 @@ describe("Synchronized DKG registry authority", function () {
       "sync-secure-8192",
       committeeSize,
     );
-    const { dkg } = x3Pins("insecure-64/large");
+    const { dkg } = x3Pins("insecure-64-large");
     const publication = await ethers.getContractFactory(
       "SynchronizedDkgPublicationVerifier",
     );

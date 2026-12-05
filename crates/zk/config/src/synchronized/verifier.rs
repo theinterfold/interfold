@@ -56,14 +56,15 @@ macro_rules! record {
 }
 
 impl X3RequestPins {
+    /// These files are compiled into node binaries; their Docker context includes `request-pins/*.json`.
     pub const RECORDS: &'static [X3PinRecord] = &[
         record!(SyncDecX3Secure8192, Minimum, "minimum.json"),
         record!(SyncDecX3Secure8192, Micro, "micro.json"),
         record!(SyncDecX3Secure8192, Small, "small.json"),
-        record!(SyncDecX3Insecure64, Minimum, "insecure-64/minimum.json"),
-        record!(SyncDecX3Insecure64, Micro, "insecure-64/micro.json"),
-        record!(SyncDecX3Insecure64, Small, "insecure-64/small.json"),
-        record!(SyncDecX3Insecure64, Large, "insecure-64/large.json"),
+        record!(SyncDecX3Insecure64, Minimum, "insecure-64-minimum.json"),
+        record!(SyncDecX3Insecure64, Micro, "insecure-64-micro.json"),
+        record!(SyncDecX3Insecure64, Small, "insecure-64-small.json"),
+        record!(SyncDecX3Insecure64, Large, "insecure-64-large.json"),
     ];
 
     pub fn record(

@@ -32,7 +32,7 @@ size=micro
 profile=sync-x3-insecure-64
 python3 scripts/circuits/guard-proof-rss.py target/debug/examples/sync_x3 \
   --committee "$size" request-pins "$profile" "$size.json"
-diff "circuits/experiments/sync-prf-x3/request-pins/insecure-64/$size.json" "$size.json"
+diff "circuits/experiments/sync-prf-x3/request-pins/insecure-64-$size.json" "$size.json"
 ```
 
 The original secure records remain at `request-pins/{minimum,micro,small}.json`. Use
@@ -48,7 +48,7 @@ takeover and reopen.
 Large has 45 parties, 34 confirmed dealers and 23 designated owners. Each dealer joins all 132
 non-self C3 rows as eleven four-recipient groups. Native degree-64 reconstruction recovered `37`
 from the lowest 23 owners of a non-prefix roster. The
-[degree-64 Large record](request-pins/insecure-64/large.json) was derived at 31.99 GiB peak sampled
+[degree-64 Large record](request-pins/insecure-64-large.json) was derived at 31.99 GiB peak sampled
 RSS. With Nargo `1.0.0-rc.3` and bb `6.0.0`, C6 measured 335,924 gates; the recipient join measured
 28,158,576. The signed-publication and decryption EVM outers measured 26,041,369 and 18,373,512
 gates, respectively. Both VKs have `logN = 25`, the bb 6.0.0 limit. These are key builds; no Large
