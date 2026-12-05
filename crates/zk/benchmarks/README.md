@@ -112,16 +112,19 @@ refuses to reuse a non-empty directory.
 
 ### Secure Micro x3 actors
 
-`protocol --mode sync-x3-secure-8192 --committee micro` runs the
+`protocol --mode sync-secure-8192 --committee micro` selects `sync-x3-secure-8192` and runs the
 [ignored Micro actor test](../../orchestration/keyshare/README.md#secure-micro-x3-actor-test) once.
 Its two folded proofs and timings come from the same checked request. Use `--dry-run` to inspect the
 selection. `--committee minimum` runs the same scenario with three actors, two roster consents and
-two signed C6 contributions. Select one committee per run with the pinned Nargo and bb:
+two signed C6 contributions. `--mode sync-insecure-64` selects the same private scenario with the
+degree-64 x3 identity, key width and verifier pins. The saved actor measurements are secure Minimum
+and Micro only. Small and Large have request definitions but no ordinary actor benchmark. Select one
+committee per run with the pinned Nargo and bb:
 
 ```bash
 size=minimum  # or micro
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 python3 scripts/circuits/guard-proof-rss.py \
-  pnpm bench:circuits protocol --mode sync-x3-secure-8192 --committee "$size" --output "$runs/$size-x3"
+  pnpm bench:circuits protocol --mode sync-secure-8192 --committee "$size" --output "$runs/$size-x3"
 ```
 
 The guard prints command wall time and sampled process-tree peak RSS. `integration_summary.json`
@@ -141,48 +144,16 @@ the saved run. Both sizes supply registry confirmation and chain time in-process
 
 ## Synchronized Minimum
 
-Use a source-built
-[candidate export](../../../scripts/circuits/README.md#synchronized-decryption-candidates) and the
-matching committed manifest. `run` needs its `candidate/` directory; the local request also needs
-`dkg-candidate/` in the same export. The runner stages verified bytes privately and does not
-activate a preset. Install the workspace dependencies, compile the contract package, and use pinned
-bb, solc 0.8.28 and Anvil. For example, with `profile=sync-secure-8192` or `sync-insecure-64`:
+For an archived pre-x3 Minimum measurement, `replay` reads the saved mode verbatim and checks its
+`candidate/` files against the matching
+[qualification manifest](../../../circuits/qualification/README.md). An explicit mode that disagrees
+with the export fails. Replay verifies the saved proof with the original Solidity verifier; it does
+not generate shares or submit a request.
 
 ```bash
 pnpm -C packages/interfold-contracts exec hardhat compile
-python3 scripts/circuits/guard-proof-rss.py pnpm bench:circuits run \
-  --mode "$profile" --committee minimum --candidate "$export" --output "$runs/graph"
 pnpm bench:circuits replay --input "$runs/graph" --candidate "$export" --output "$runs/replay"
-python3 scripts/circuits/guard-proof-rss.py pnpm bench:circuits request \
-  --mode "$profile" --committee minimum --candidate "$export" --output "$runs/request"
 ```
-
-- **`run` / `gas`:** one native `19 + 18` ciphertext; recursive C6 for each of `[0,2]`, recursive C7
-  over those two verified rows, then the EVM outer. The standalone contract call checks the saved
-  proof against the selected child pins and public sample expectations. `--circuit` includes its
-  prerequisites; `--leaf-only` stops after C7; `--witness-only` stops at the two C6 witnesses and
-  excludes `--bench-vk`. A saved graph outcome distinguishes a failed join from a successful partial
-  run even when both contain verified leaf records.
-- **`request` / `protocol`:** the regular `committee:new` task submits to a private, temporary Anvil
-  Prague deployment. The production `Interfold` implementation is linked to a benchmark-only
-  lifecycle adapter: it checks the candidate quote and both deployed verifier addresses before
-  charging the fee, and forwards other calls to the normal library. The mined request freezes the
-  DKG and decryption wrappers before ticket submission; the decryption default then rotates. The
-  signed recovery scenario uses that E3, its registry and finalized committee through key chunks,
-  ciphertext publication, aggregator failover and the mined plaintext. Production admission stays
-  disabled. The application compute verifier and HTTP DA object service are test fixtures.
-- **Timing:** `request_receipt.json` records the host monotonic time from the CLI's `request(...)`
-  dispatch to the observed plaintext receipt. Incomparable or missing dispatch readings leave those
-  durations `null`; the mined transactions and gas remain available. The longer interval from CLI
-  invocation includes capacity and fee preflights. Local deployment and circuit builds precede both
-  intervals. Anvil advances past the ticket and input windows. Disk reopen, late setup and failover
-  are part of the timed workload; this is not a measurement of a fault-free production network.
-- **Gas and memory:** the standalone verifier estimate includes transaction intrinsic gas. The
-  request records full receipt gas for request, signed DKG publication (excluding key chunks),
-  ciphertext and plaintext separately. The guard prints sampled process-tree peak RSS and command
-  wall time; run the profiles serially. `report --input <run>` uses saved data only. New request
-  runs save the child exit and receipt-validation outcomes separately in `request_outcome.json`; a
-  failed run can still have a valid mined receipt.
 
 For the
 [SS comparison](../../../circuits/benchmarks/synchronized-decryption.md#optimized-minimum-comparison--2026-11-26),
@@ -206,7 +177,7 @@ nodes submit tickets, sign and prove DKG, publish the key, fetch one encrypted `
 HTTP, and submit the decryption proof. The request freezes the real SS verifiers before the future
 decryption default rotates. The host observes the last key-chunk and plaintext receipts over RPC. It
 saves the matching mined plaintext before the final state reads; `owners` appears only after the
-route and registry checks pass. All SS nodes remain online; the timed SyncDec request includes
+route and registry checks pass. All SS nodes remain online; the archived pre-x3 request included
 failover and reopen. Standalone verifier estimates replay the mined calls after the timing interval.
 
 ## Focused checks

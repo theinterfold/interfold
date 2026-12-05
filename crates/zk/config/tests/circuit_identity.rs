@@ -4,15 +4,18 @@ use e3_fhe_params::BfvProfile;
 use e3_zk_config::{CircuitName, CircuitVariant};
 
 #[test]
-fn admitted_secure_minimum_binds_its_setup_and_decryption_definitions() {
-    use e3_committee::CiphernodesCommitteeSize::{Micro, Minimum};
+fn secure_minimum_binds_its_x3_setup_and_decryption_definitions() {
+    use e3_committee::CiphernodesCommitteeSize::{Large, Minimum};
     use e3_zk_config::synchronized::Configs;
-    let secure = BfvProfile::SyncDecSecure8192;
-    secure.ensure_admission_enabled().unwrap();
-    assert!(secure.artifacts_dir_for_committee(Micro).is_err());
+    let secure = BfvProfile::SyncDecSecure8192.for_new_request().unwrap();
+    assert!(secure.ensure_admission_enabled().is_err());
+    assert_eq!(
+        secure.artifacts_dir_for_committee(Large).unwrap(),
+        "sync-x3-secure-8192/large"
+    );
     assert_eq!(
         secure.artifacts_dir_for_committee(Minimum).unwrap(),
-        "sync-secure-8192/minimum"
+        "sync-x3-secure-8192/minimum"
     );
     let cfg = Configs::for_profile(secure, Minimum).unwrap();
     assert_eq!(cfg.key_bits, 256);
@@ -45,8 +48,8 @@ fn admitted_secure_minimum_binds_its_setup_and_decryption_definitions() {
 }
 
 #[test]
-fn small_c3_groups_cannot_be_serialized_or_accepted_as_peer_proof_roles() {
-    use e3_committee::CiphernodesCommitteeSize::{Micro, Minimum, Small};
+fn grouped_dealers_cover_their_committee_without_a_new_peer_role() {
+    use e3_committee::CiphernodesCommitteeSize::{Large, Micro, Minimum, Small};
     use e3_zk_config::synchronized::Configs;
     let group = CircuitName::SynchronizedC3Group;
     assert!(bincode::serialize(&group).is_err());
@@ -56,6 +59,18 @@ fn small_c3_groups_cannot_be_serialized_or_accepted_as_peer_proof_roles() {
     let config = Configs::for_profile(profile, Small).unwrap();
     assert_eq!(config.public_inputs(group), Some(55));
     assert_eq!(config.public_outputs(group), Some(0));
+    let large = Configs::for_profile(profile, Large).unwrap();
+    assert_eq!(large.public_inputs(group), Some(37));
+    assert_eq!(
+        11 * large.c3_group_rows().unwrap(),
+        (Large.values().n - 1) * large.threshold.moduli().len()
+    );
+    assert_eq!(large.c6_public_fields(), 44);
+    assert_eq!(
+        large.public_inputs(CircuitName::DecryptionAggregator),
+        Some(1064)
+    );
+    assert!(CircuitName::synchronized_dkg(Large).contains(&group));
     assert!(group.source_path_for_committee(profile, Minimum).is_none());
     assert!(group.source_path_for_committee(profile, Micro).is_none());
     assert!(group

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -16,17 +15,11 @@ test('verifier generation rejects a requested circuit it cannot find', async (t)
   await assert.rejects(generator.generate(), /Cannot find requested circuits: no_such_circuit/)
 })
 
-test('synchronized verifiers require the Minimum archive sources, independently of the active SS pair', async (t) => {
+test('release verifier generation refuses both synchronized namespaces before compilation', async (t) => {
   const root = fixture(t)
-  const preset = 'sync-secure-8192'
-  const options = { preset, circuits: ['dkg_aggregator'], compile: false }
-  await assert.rejects(new VerifierGenerator(root, { ...options, committee: 'micro' }).generate(), /Minimum only/)
-  const pair = join(root, 'dist/circuits', preset, 'minimum')
-  const directory = join(pair, 'evm/recursive_aggregation/dkg_aggregator')
-  mkdirSync(directory, { recursive: true })
-  writeFileSync(join(pair, '.build-stamp.json'), JSON.stringify({ preset, committee: 'minimum' }))
-  writeFileSync(join(directory, 'SynchronizedHonk.sol'), 'wrong verifier')
-  await assert.rejects(new VerifierGenerator(root, options).generate(), /does not match.*dkg_aggregator/)
+  for (const preset of ['sync-secure-8192', 'sync-x3-secure-8192']) {
+    await assert.rejects(new VerifierGenerator(root, { preset, dryRun: true }).generate(), /Unsupported verifier preset/)
+  }
 })
 
 // Exercise the existing public generation boundary with synthetic bb output, never real keys/proofs.
@@ -179,34 +172,4 @@ else {
   }
   writeFileSync(input, '{invalid')
   assert.throws(() => verifySynchronizedPublication(root, input), SyntaxError)
-})
-
-test('signed secure qualification requires its control and stops on a failed rehearsal', (t) => {
-  const root = fixture(t)
-  const control = 'insecure export'
-  mkdirSync(join(root, control))
-  writeFileSync(join(root, 'bin/solc'), '#!/bin/sh\necho "Version: 0.8.28+fixture"\n', { mode: 0o755 })
-  writeFileSync(
-    join(root, 'bin/python3'),
-    '#!/bin/sh\nprintf "%s\\n" "$E3_SYNC_SECURE_QUALIFICATION" "$E3_SYNC_OTHER_PROFILE_EXPORT" "$E3_SYNC_DECRYPTION_EXPORT" "$1" "$2"\nexit 23\n',
-    { mode: 0o755 },
-  )
-  const run = (otherProfileExport: string) =>
-    spawnSync('bash', [resolve(__dirname, 'qualify-sync-decryption.sh'), 'sync-secure-8192', 'new export', '--signed'], {
-      cwd: root,
-      env: { ...process.env, E3_SYNC_OTHER_PROFILE_EXPORT: otherProfileExport },
-      encoding: 'utf8',
-    })
-  const missing = run('')
-  assert.notEqual(missing.status, 0)
-  assert.equal(missing.stdout, '')
-  const failed = run(control)
-  assert.equal(failed.status, 23)
-  assert.deepEqual(failed.stdout.trimEnd().split('\n'), [
-    '1',
-    realpathSync(join(root, control)),
-    join(realpathSync(root), 'new export'),
-    'scripts/circuits/guard-proof-rss.py',
-    'cargo',
-  ])
 })

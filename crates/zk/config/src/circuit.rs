@@ -183,7 +183,7 @@ impl CircuitName {
 
     pub fn synchronized_dkg(committee: CiphernodesCommitteeSize) -> Vec<Self> {
         let mut roles = Self::SYNCHRONIZED_DKG.to_vec();
-        if committee == CiphernodesCommitteeSize::Small {
+        if crate::synchronized::c3_group_recipients(committee).is_some() {
             roles.insert(
                 Self::SYNCHRONIZED_DKG_LEAVES.len(),
                 Self::SynchronizedC3Group,
@@ -228,17 +228,17 @@ impl CircuitName {
         }
     }
 
-    /// The grouped Small dealer verifies recursive C3 groups instead of individual C3 proofs.
+    /// Grouped dealer entry points depend on the exact number of non-self recipients.
     pub fn source_path_for_committee(
         &self,
         profile: BfvProfile,
         committee: CiphernodesCommitteeSize,
     ) -> Option<String> {
         if profile.protocol() == BfvDecryptionProtocol::Synchronized
-            && committee == CiphernodesCommitteeSize::Small
+            && crate::synchronized::c3_group_recipients(committee).is_some()
             && matches!(self, Self::SynchronizedC3Group | Self::NodeFold)
         {
-            return Some(format!("synchronized/small/{}", self.dir_path()));
+            return Some(format!("synchronized/{committee}/{}", self.dir_path()));
         }
         self.source_path(profile)
     }

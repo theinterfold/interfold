@@ -6,7 +6,7 @@
 
 //! Standalone differential/size probe, outside circuit discovery. All keys are synthetic.
 
-use e3_committee::CiphernodesCommitteeSize::{self, Micro, Minimum, Small};
+use e3_committee::CiphernodesCommitteeSize::{self, Large, Micro, Minimum, Small};
 use e3_fhe_params::{
     utils::{compute_modulus_bit, compute_native_crt_coeff_bit},
     BfvPreset,
@@ -27,10 +27,7 @@ fn main() -> Result<()> {
         .collect::<Vec<_>>()
         .try_into()
         .map_err(|_| "usage: sync_prf CASE NEW_DIRECTORY")?;
-    let (case, prf) = match case.strip_prefix("x3-") {
-        Some(shape) => (shape, SynchronizedPrf::CommitmentX3),
-        None => (case.as_str(), SynchronizedPrf::Legacy),
-    };
+    let case = case.strip_prefix("x3-").unwrap_or(&case);
     let vector = case.starts_with("vector");
     let historical = matches!(case, "vector-tail-one" | "vector-tail-two");
     let dimensions = |size: CiphernodesCommitteeSize| {
@@ -60,13 +57,21 @@ fn main() -> Result<()> {
             (5, 2),
         ),
         // Exercise all production CRT widths against fhe.rs without an 8192-coefficient CI circuit.
-        "vector-secure-moduli" => (
+        "vector-secure-moduli" | "vector-secure-large-moduli" => (
             BfvParametersBuilder::new()
                 .set_degree(8)
                 .set_plaintext_modulus(17)
                 .set_moduli(BfvPreset::SecureThreshold8192.build_pair()?.0.moduli())
                 .build_arc()?,
-            dimensions(Minimum),
+            dimensions(if case == "vector-secure-moduli" {
+                Minimum
+            } else {
+                Large
+            }),
+        ),
+        "vector-insecure-large" => (
+            BfvPreset::InsecureThreshold64.build_pair()?.0,
+            dimensions(Large),
         ),
         "vector-insecure-small" => (
             BfvPreset::InsecureThreshold64.build_pair()?.0,
@@ -103,21 +108,15 @@ fn main() -> Result<()> {
     let circuits = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../circuits")
         .canonicalize()?;
-    let lib = match prf {
-        SynchronizedPrf::Legacy => circuits.join("lib"),
-        SynchronizedPrf::CommitmentX3 => {
-            let lib = dir.canonicalize()?.join("lib");
-            let status = Command::new("python3")
-                .arg(circuits.join("experiments/sync-prf-x3/stage.py"))
-                .arg("lib")
-                .arg(&lib)
-                .status()?;
-            if !status.success() {
-                return Err("failed to stage the experimental x3 library".into());
-            }
-            lib
-        }
-    };
+    let lib = dir.canonicalize()?.join("lib");
+    let status = Command::new("python3")
+        .arg(circuits.join("experiments/sync-prf-x3/stage.py"))
+        .arg("lib")
+        .arg(&lib)
+        .status()?;
+    if !status.success() {
+        return Err("failed to stage the experimental x3 library".into());
+    }
     fs::write(
         dir.join("Nargo.toml"),
         format!(
@@ -125,23 +124,16 @@ fn main() -> Result<()> {
              [dependencies]\nlib = {{ path = {lib:?} }}\n"
         ),
     )?;
-    let check = match prf {
-        SynchronizedPrf::Legacy => format!(
-            "assert(lib::core::synchronized::prf::mask(ids, ct, {qis:?}, outgoing, incoming) == expected);"
-        ),
-        SynchronizedPrf::CommitmentX3 => {
-            let bit = compute_modulus_bit(&params);
-            let min_bits = compute_native_crt_coeff_bit(&[*qis.iter().min().ok_or("no CRT moduli")?]);
-            let max_bits = compute_native_crt_coeff_bit(qis);
-            format!(
-                "let qis: [Field; {l}] = {qis:?};\n\
-                 let c0 = lib::core::synchronized::threshold_decryption::centered_for(ct[0], qis);\n\
-                 let c1 = lib::core::synchronized::threshold_decryption::centered_for(ct[1], qis);\n\
-                 let commitment = lib::math::commitments::compute_ciphertext_commitment_checked::<{d}, {l}, {bit}>(c0, c1);\n\
-                 assert(lib::core::synchronized::prf::x3::mask::<{d}, {l}, {peers}, {min_bits}, {max_bits}>(ids, commitment, {qis:?}, outgoing, incoming) == expected);"
-            )
-        }
-    };
+    let bit = compute_modulus_bit(&params);
+    let min_bits = compute_native_crt_coeff_bit(&[*qis.iter().min().ok_or("no CRT moduli")?]);
+    let max_bits = compute_native_crt_coeff_bit(qis);
+    let check = format!(
+        "let qis: [Field; {l}] = {qis:?};\n\
+         let c0 = lib::core::synchronized::threshold_decryption::centered_for(ct[0], qis);\n\
+         let c1 = lib::core::synchronized::threshold_decryption::centered_for(ct[1], qis);\n\
+         let commitment = lib::math::commitments::compute_ciphertext_commitment_checked::<{d}, {l}, {bit}>(c0, c1);\n\
+         assert(lib::core::synchronized::prf::x3::mask::<{d}, {l}, {peers}, {min_bits}, {max_bits}>(ids, commitment, {qis:?}, outgoing, incoming) == expected);"
+    );
     fs::write(
         dir.join("src/main.nr"),
         format!(
@@ -159,6 +151,7 @@ fn main() -> Result<()> {
         let roster = match case {
             "vector-insecure-micro" | "vector-secure-micro" => Some(Micro),
             "vector-insecure-small" | "vector-secure-small" => Some(Small),
+            "vector-insecure-large" | "vector-secure-large-moduli" => Some(Large),
             _ => None,
         };
         let ids: Vec<_> = match roster {
@@ -207,7 +200,10 @@ fn main() -> Result<()> {
                     seed
                 } else if matches!(
                     case,
-                    "insecure-minimum" | "vector-insecure-micro" | "vector-insecure-small"
+                    "insecure-minimum"
+                        | "vector-insecure-micro"
+                        | "vector-insecure-small"
+                        | "vector-insecure-large"
                 ) && b >= 8
                 {
                     0 // only the insecure DKG transport is width-limited
@@ -224,12 +220,10 @@ fn main() -> Result<()> {
                 (1..=parties).map(|j| key(owner, j)).collect(),
                 (1..=parties).map(|j| key(j, owner)).collect(),
             )?)?;
-            let mask = keys.mask_with_prf(&ids, &ct, prf)?;
+            let mask = keys.mask_with_prf(&ids, &ct, SynchronizedPrf::CommitmentX3)?;
             // Secure Small has no legacy C6 VK. Keep a same-profile transcript control for
             // every Small vector, holding the ciphertext, owner, set and directed keys fixed.
-            if roster == Some(Small)
-                && prf == SynchronizedPrf::CommitmentX3
-                && keys.mask(&ids, &ct)?.coefficients() == mask.coefficients()
+            if roster == Some(Small) && keys.mask(&ids, &ct)?.coefficients() == mask.coefficients()
             {
                 return Err(
                     format!("Small owner {owner} did not distinguish legacy from x3").into(),

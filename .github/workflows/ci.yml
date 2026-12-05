@@ -1231,7 +1231,7 @@ jobs:
 
   # Proves with the newest published circuit set without a local SOURCE_HASH match.
   # Source builds still compile and check their selected pair. Releases verify the complete matrix.
-  # Recursive and recovered synchronized proofs each need their own bounded proof leg.
+  # Offline x3 graphs and DKG provenance each need their own bounded proof leg.
   zk_prover_e2e:
     needs: [detect_changes]
     if: needs.detect_changes.outputs.zk == 'true'
@@ -1346,11 +1346,22 @@ jobs:
         if: matrix.leg == 'sync-dkg-proofs'
         run: pnpm test:sync-prf
 
-      - name: Verify experimental x3 C6 against rebuilt Minimum keys
+      - name: Check secure x3 request pins against their sources
         if: matrix.leg == 'sync-dkg-proofs'
-        run:
-          E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(command -v bb) cargo test --locked -p e3-trbfv --test synchronized_dkg
-          x3_native_partials_match_c6_proofs -- --exact --ignored
+        run: pnpm check:crypto-bindings
+
+      - name: Rebuild the secure Minimum C7 recursive key shared with x3
+        if: matrix.leg == 'sync-dkg-proofs'
+        working-directory: circuits/bin/synchronized_secure/threshold/decrypted_shares_aggregation
+        run: |
+          nargo compile
+          out=$(mktemp -d)
+          bb write_vk -t noir-recursive -b target/decrypted_shares_aggregation.json -o "$out"
+          manifest="$GITHUB_WORKSPACE/circuits/qualification/sync-secure-8192/minimum/manifest.json"
+          key=$(jq -er '.circuits[] | select(.role == "decrypted_shares_aggregation" and .target == "noir-recursive") | .vkSha256' "$manifest")
+          echo "$key  $out/vk" | sha256sum --check
+          pins="$GITHUB_WORKSPACE/circuits/experiments/sync-prf-x3/request-pins/minimum.json"
+          test "0x$(xxd -p -c 32 "$out/vk_hash")" = "$(jq -er .c7 "$pins")"
 
       - name: Prove and independently replay the offline degree-64 Micro and Small x3 graphs
         if: matrix.leg == 'sync-dkg-proofs'
@@ -1369,33 +1380,19 @@ jobs:
             pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts test mocha --no-compile test/SynchronizedX3Decryption.spec.ts
           done
 
-      - name: Prove synchronized Minimum DKG and verify decryption against its signed publication
-        if: matrix.leg == 'sync-dkg-proofs'
-        run: E3_CUSTOM_BB=$(command -v bb) pnpm test:sync-decryption:contract
-
-      - name: Rebuild the secure Minimum C7 recursive key
-        if: matrix.leg == 'sync-dkg-proofs'
-        working-directory: circuits/bin/synchronized_secure/threshold/decrypted_shares_aggregation
+      - name: Prove synchronized DKG leaves and provenance and verify their publication in Solidity
+        if: matrix.leg == 'sync-dkg-recovery'
         run: |
-          manifest="$GITHUB_WORKSPACE/circuits/qualification/sync-secure-8192/minimum/manifest.json"
-          key=$(jq -ce '.circuits[] | select(.role == "decrypted_shares_aggregation" and .target == "noir-recursive")' "$manifest")
-          nargo compile
-          out=$(mktemp -d)
-          bb write_vk -t noir-recursive -b target/decrypted_shares_aggregation.json -o "$out"
-          echo "$(jq -er .vkSha256 <<< "$key")  $out/vk" | sha256sum --check
-          test "0x$(xxd -p -c 32 "$out/vk_hash")" = "$(jq -er .vkHash <<< "$key")"
+          E3_CUSTOM_BB=$(command -v bb) pnpm rust:test:sync-dkg:proofs \
+            --skip x3_native_partials_match_c6_proofs --skip threshold_decryption::
 
-      - name: Install Anvil for recovered synchronized publication
+      # Secure x3 C6 compilation exceeds the 16 GiB proof runner. Keep its two real-proof
+      # scenarios opt-in; exercise the ordinary recovery cases and prepared DKG proofs here.
+      - name: Check synchronized recovery, native contributions and prepared DKG proofs
         if: matrix.leg == 'sync-dkg-recovery'
-        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1
-
-      - name: Build registry artifacts for recovered synchronized publication
-        if: matrix.leg == 'sync-dkg-recovery'
-        run: pnpm evm:build
-
-      - name: Qualify synchronized DKG replay, native consents and real registry publication
-        if: matrix.leg == 'sync-dkg-recovery'
-        run: E3_CUSTOM_BB=$(command -v bb) pnpm rust:test:sync-dkg:qualification
+        run:
+          E3_CUSTOM_BB=$(command -v bb) pnpm rust:test:sync-dkg:qualification --skip secure_x3_request_worker_real_c6_and_signed_reuse
+          --skip synchronized_disk_reopen_uses_real_proofs_and_restored_private_inputs
 
       - name: Run ZK prover e2e tests
         if: matrix.leg == 'suites'

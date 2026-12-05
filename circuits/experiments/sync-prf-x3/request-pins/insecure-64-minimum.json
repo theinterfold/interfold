@@ -1,0 +1,16 @@
+{
+  "c6": "0x2e3b2f2df8d9dab750890625bd6e1420b256fb2c023a46acc5e9a8a8eff12089",
+  "c7": "0x256cc15a481c10fe45827039b8f7aaea4f91ee6f0a5c99e5d80e1fce6dfd963d",
+  "committee": "minimum",
+  "cryptoConfigId": "0xbd301718e2bc48594c7d731e6b6410de4039ed88477743e16828a445b3a9c09b",
+  "dkg": {
+    "c5": "0x070c5fad1cb98d7173666aeabf80e970be5480864e5e2a5fa0e186d6b0ef64e0",
+    "tree": "0x0cc5390e2b06c9ff84619948aeebd54d638db90a21ec8e4433b9da434d4a4313"
+  },
+  "profile": "sync-x3-insecure-64",
+  "provenance": {
+    "bb": "6.0.0",
+    "nargo": "1.0.0-rc.3",
+    "sourceSha256": "afff0b769a5a322e6dd81ef7bf14b013e3aeead7adde107e4f95d76ac3f04a3d"
+  }
+}

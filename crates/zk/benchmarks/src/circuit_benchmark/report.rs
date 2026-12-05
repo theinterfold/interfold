@@ -403,7 +403,7 @@ pub(crate) fn render(data: &Data) -> Result<String> {
     let mode = data.metadata["benchmark_mode"]
         .as_str()
         .or_else(|| data.integration["benchmark_config"]["mode"].as_str());
-    if mode == Some(super::x3_actors::PROFILE.name()) {
+    if is_x3_actor_mode(mode) {
         settings(
             &mut out,
             "Request pin provenance",
@@ -516,10 +516,14 @@ fn ude_totals(out: &mut String, leaves: &[Leaf]) {
     }
 }
 
+fn is_x3_actor_mode(mode: Option<&str>) -> bool {
+    mode.and_then(|name| name.parse::<e3_fhe_params::BfvProfile>().ok())
+        .is_some_and(|profile| profile.is_sync_x3())
+}
+
 fn artifact_table(out: &mut String, data: &Data) -> Result<()> {
     let decryption_only = data.gas["scope"] == "synchronized-decryption";
-    let actor_only =
-        data.integration["benchmark_config"]["mode"] == super::x3_actors::PROFILE.name();
+    let actor_only = is_x3_actor_mode(data.integration["benchmark_config"]["mode"].as_str());
     *out += if actor_only {
         "\n## Local folded proofs\n"
     } else {

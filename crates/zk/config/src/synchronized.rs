@@ -147,6 +147,7 @@ impl Configs {
     /// Path imported by the circuit entry points. Render x3 only into a privately staged library.
     pub fn source_path(&self) -> String {
         let module = match self.profile {
+            BfvProfile::SyncDecX3Insecure64 => BfvProfile::SyncDecInsecure64,
             BfvProfile::SyncDecX3Secure8192 => BfvProfile::SyncDecSecure8192,
             profile => profile,
         };
@@ -161,10 +162,9 @@ impl Configs {
         10 + self.committee.values().h
     }
 
-    /// A Small dealer proves six consecutive non-self recipients, with every threshold CRT limb.
+    /// Dealer-local groups contain complete recipients, never a partial set of CRT limbs.
     pub fn c3_group_rows(&self) -> Option<usize> {
-        (self.committee == CiphernodesCommitteeSize::Small)
-            .then(|| 6 * self.threshold.moduli().len())
+        c3_group_recipients(self.committee).map(|width| width * self.threshold.moduli().len())
     }
 
     pub fn public_inputs(&self, circuit: CircuitName) -> Option<usize> {
@@ -284,6 +284,14 @@ impl Configs {
             generation.bounds.eek_bound,
             crp.replace("[Polynomial<N>; L]", "[Polynomial<N>; L_THRESHOLD]"),
         ))
+    }
+}
+
+pub(crate) fn c3_group_recipients(committee: CiphernodesCommitteeSize) -> Option<usize> {
+    match committee {
+        CiphernodesCommitteeSize::Small => Some(6),
+        CiphernodesCommitteeSize::Large => Some(4),
+        _ => None,
     }
 }
 

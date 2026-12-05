@@ -73,55 +73,63 @@ pub fn solidity(params: &OperationParams) -> Result<String> {
         })
         .collect();
     text.push_str("\n    function synchronizedDimensions(\n        bytes32 id\n    ) internal pure returns (uint32 n, uint32 h, uint32 t) {\n");
-    for &(profile, size) in &pairs {
+    for size in CiphernodesCommitteeSize::ALL {
+        let comparisons: Vec<_> = pairs
+            .iter()
+            .filter(|&&(_, committee)| committee == size)
+            .map(|&(profile, _)| format!("id == {}", config_label(profile, size)))
+            .collect();
+        if comparisons.is_empty() {
+            continue;
+        }
         let label = size.as_str().to_uppercase();
-        let id = config_label(profile, size);
+        let condition = comparisons.join(" ||\n            ");
         text.push_str(&format!(
-            "        if (id == {id})\n            return ({label}_N, {label}_H, {label}_T);\n"
+            "        if (\n            {condition}\n        ) return ({label}_N, {label}_H, {label}_T);\n"
         ));
     }
     text.push_str("        return (0, 0, 0);\n    }\n\n    function isSynchronized(bytes32 id) internal pure returns (bool) {\n        (uint32 n, , ) = synchronizedDimensions(id);\n        return n != 0;\n    }\n");
-    synchronized_keys(&mut text, "synchronizedDkgKeys", &pairs, |profile, size| {
-        if profile == BfvProfile::SyncDecX3Secure8192 {
-            Ok(X3RequestPins::for_committee(size)?
-                .dkg
-                .map(|pins| (pins.tree, pins.c5)))
+    // An identity can exist before its complete verifier graph fits the pinned backend.
+    // The contract rejects an unpinned ID at both verifier-registration boundaries.
+    let keyed: Vec<_> = pairs
+        .into_iter()
+        .filter(|&(profile, size)| {
+            !profile.is_sync_x3() || X3RequestPins::record(profile, size).is_some()
+        })
+        .collect();
+    synchronized_keys(&mut text, "DkgKeys", &keyed, |profile, size| {
+        if profile.is_sync_x3() {
+            let pins = X3RequestPins::for_profile(profile, size)?.dkg;
+            Ok((pins.tree, pins.c5))
         } else {
-            Ok(Some(crate::synchronized_candidate::recorded_dkg_pins(
-                profile,
-            )?))
+            crate::synchronized_candidate::recorded_dkg_pins(profile)
         }
     })?;
-    synchronized_keys(
-        &mut text,
-        "synchronizedChildKeys",
-        &pairs,
-        |profile, size| {
-            let pins = SynchronizedChildPins::for_profile(profile, size)?;
-            Ok(Some((pins.c6, pins.c7)))
-        },
-    )?;
+    synchronized_keys(&mut text, "ChildKeys", &keyed, |profile, size| {
+        let pins = SynchronizedChildPins::for_profile(profile, size)?;
+        Ok((pins.c6, pins.c7))
+    })?;
     text.push_str("}\n");
     Ok(text)
 }
 
 fn synchronized_keys(
     text: &mut String,
-    name: &str,
+    kind: &str,
     pairs: &[(BfvProfile, CiphernodesCommitteeSize)],
-    keys: impl Fn(BfvProfile, CiphernodesCommitteeSize) -> Result<Option<(B256, B256)>>,
+    keys: impl Fn(BfvProfile, CiphernodesCommitteeSize) -> Result<(B256, B256)>,
 ) -> Result<()> {
-    text.push_str(&format!(
-        "\n    function {name}(
-        bytes32 id
-    ) internal pure returns (bytes32, bytes32) {{\n"
-    ));
+    let mut secure = String::new();
+    let mut rehearsal = String::new();
     for &(profile, size) in pairs {
-        let Some((first, second)) = keys(profile, size)? else {
-            continue;
-        };
+        let (first, second) = keys(profile, size)?;
         let label = config_label(profile, size);
-        text.push_str(&format!(
+        let cases = if profile.threshold_preset() == BfvPreset::InsecureThreshold64 {
+            &mut rehearsal
+        } else {
+            &mut secure
+        };
+        cases.push_str(&format!(
             "        if (id == {label})
             return (
                 {first:#x},
@@ -129,7 +137,19 @@ fn synchronized_keys(
             );\n"
         ));
     }
-    text.push_str("        return (bytes32(0), bytes32(0));\n    }\n");
+    text.push_str(&format!(
+        "\n    function synchronized{kind}(
+        bytes32 id
+    ) internal pure returns (bytes32, bytes32) {{
+{secure}        return _rehearsal{kind}(id);
+    }}
+
+    function _rehearsal{kind}(
+        bytes32 id
+    ) private pure returns (bytes32, bytes32) {{
+{rehearsal}        return (bytes32(0), bytes32(0));
+    }}\n"
+    ));
     Ok(())
 }
 
@@ -170,22 +190,27 @@ pub fn sync(root: &Path, check: bool) -> Result<()> {
         }
         changes.push((path, expected));
     }
-    for (committee, embedded) in X3RequestPins::RECORDS {
-        let path = root.join(format!(
-            "circuits/experiments/sync-prf-x3/request-pins/{committee}.json"
-        ));
+    for source in X3RequestPins::RECORDS {
+        let committee = source.committee;
+        let path = root.join(source.path);
         let record = fs::read_to_string(&path)
             .with_context(|| format!("Read x3 request pins {}", path.display()))?;
         anyhow::ensure!(
-            record == embedded,
-            "x3 request pins for {committee} differ from this builder"
+            record == source.json,
+            "x3 request pins for {}/{committee} differ from this builder",
+            source.profile
         );
-        let json: serde_json::Value = serde_json::from_str(embedded)?;
-        let expected =
-            crate::identity::x3_request_provenance_with_updates(root, committee, &changes)?;
+        let json: serde_json::Value = serde_json::from_str(source.json)?;
+        let expected = crate::identity::x3_request_provenance_with_updates(
+            root,
+            source.profile,
+            committee,
+            &changes,
+        )?;
         anyhow::ensure!(
             json["provenance"] == expected,
-            "stale x3 request pins for {committee}; rederive the keys with request-pins"
+            "stale x3 request pins for {}/{committee}; rederive the keys with request-pins",
+            source.profile
         );
     }
     crate::configuration::publish_changes(changes)
@@ -269,12 +294,22 @@ mod tests {
             fs::write(&path, replacement).unwrap();
             let error = sync(root, false).unwrap_err().to_string();
             assert!(
-                error.contains("stale x3 request pins for minimum"),
+                error.contains("stale x3 request pins for sync-x3-secure-8192/minimum"),
                 "{input}: {error}"
             );
             assert!(!root.join(SOLIDITY_PATH).exists());
             fs::write(path, original).unwrap();
         }
+        let insecure_leaf =
+            root.join("circuits/bin/synchronized/threshold/share_decryption/src/main.nr");
+        let original = fs::read(&insecure_leaf).unwrap();
+        fs::write(&insecure_leaf, "fn main() {}").unwrap();
+        assert!(sync(root, false)
+            .unwrap_err()
+            .to_string()
+            .contains("sync-x3-insecure-64/minimum"));
+        assert!(!root.join(SOLIDITY_PATH).exists());
+        fs::write(insecure_leaf, original).unwrap();
         sync(root, false).unwrap();
         // A builder compiled against different records cannot validate or publish these bindings.
         fs::write(
@@ -284,7 +319,7 @@ mod tests {
         .unwrap();
         let error = sync(root, true).unwrap_err().to_string();
         assert!(
-            error.contains("pins for micro differ from this builder"),
+            error.contains("pins for sync-x3-secure-8192/micro differ from this builder"),
             "{error}"
         );
     }

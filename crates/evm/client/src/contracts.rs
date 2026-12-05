@@ -32,8 +32,10 @@ fn crypto_config_id_for_profile(
 ) -> Result<B256> {
     let committee = CiphernodesCommitteeSize::try_from(u8::from(committee_size))
         .map_err(|error| eyre::eyre!("{error:#}"))?;
+    let profile = profile.for_new_request()?;
+    let id = profile.crypto_config_id(committee)?;
     profile.ensure_admission_enabled()?;
-    Ok(profile.crypto_config_id(committee)?)
+    Ok(id)
 }
 
 #[cfg(test)]
