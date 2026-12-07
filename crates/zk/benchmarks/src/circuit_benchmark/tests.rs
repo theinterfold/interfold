@@ -49,7 +49,7 @@ fn x3_only_selects_complete_minimum_and_micro_actor_protocols() {
         ("protocol", "micro", vec![], true),
         ("protocol", "minimum", vec![], true),
         ("protocol", "small", vec![], false),
-        ("protocol", "large", vec![], false),
+        ("protocol", "medium", vec![], false),
         ("request", "minimum", vec![], false),
         ("request", "micro", vec![], false),
         ("gas", "micro", vec![], false),
@@ -543,6 +543,26 @@ fn actor_report_rejects_mixed_runs_before_writing() -> Result<()> {
     report::command(base, Some(&output), Some(&saved), Some(&gas))?;
     assert!(fs::read_to_string(output)?.contains("| e3_id | first |"));
     Ok(())
+}
+
+#[test]
+fn replay_identifies_historical_medium_by_its_full_shape() {
+    let mut doc = serde_json::json!({"benchmark_config": {
+        "mode": "secure", "committee": "large", "committee_n": 45, "committee_h": 34, "committee_t": 22
+    }});
+    let select = |doc: &serde_json::Value, name| protocol::configuration(doc, None, name, 1);
+    assert_eq!(
+        select(&doc, Some("medium")).unwrap().committee,
+        CiphernodesCommitteeSize::Medium
+    );
+    assert!(select(&doc, Some("large")).is_err());
+    doc["benchmark_config"]["committee_h"] = serde_json::json!(33);
+    assert!(select(&doc, None).is_err());
+    assert!(select(
+        &serde_json::json!({"preset": "secure-8192", "committee": "large"}),
+        None
+    )
+    .is_err());
 }
 
 #[test]

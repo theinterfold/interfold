@@ -152,7 +152,7 @@ fn only_the_x3_identity_can_select_a_request_mask() {
 }
 
 #[test]
-fn large_x3_noise_and_packed_transport_fit_each_request_profile() -> Result<()> {
+fn medium_x3_noise_and_packed_transport_fit_each_request_profile() -> Result<()> {
     use e3_trbfv::synchronized::unpack_key;
     use e3_zk_config::synchronized::Configs;
     use fhe::trbfv::{SmudgingBoundCalculatorConfig, SmudgingNoiseGenerator};
@@ -162,7 +162,7 @@ fn large_x3_noise_and_packed_transport_fit_each_request_profile() -> Result<()> 
         BfvProfile::SyncDecX3Insecure64,
         BfvProfile::SyncDecX3Secure8192,
     ] {
-        let cfg = Configs::for_profile(profile, CiphernodesCommitteeSize::Large)?;
+        let cfg = Configs::for_profile(profile, CiphernodesCommitteeSize::Medium)?;
         let preset = profile.threshold_preset();
         let search = preset
             .search_defaults()

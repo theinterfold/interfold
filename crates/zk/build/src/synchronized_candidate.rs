@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn publication_pins_require_exactly_the_selected_descendants() {
         use ark_ff::BigInteger;
-        use CiphernodesCommitteeSize::{Large, Small};
+        use CiphernodesCommitteeSize::{Medium, Small};
         use CircuitName::{DecryptionAggregator, DkgAggregator, SynchronizedC3Group};
 
         let hash = e3_safe::bb_poseidon2_hash(&[ark_bn254::Fr::from(0u8); 115]);
@@ -126,7 +126,7 @@ mod tests {
             .map(|role| (role, key.clone()))
             .collect();
         assert!(publication_keys(Small, &keys).is_ok());
-        assert!(publication_keys(Large, &keys).is_ok());
+        assert!(publication_keys(Medium, &keys).is_ok());
         assert!(publication_keys(Minimum, &keys).is_err());
         keys.insert(DecryptionAggregator, key);
         assert!(publication_keys(Small, &keys).is_err());
@@ -134,6 +134,6 @@ mod tests {
         keys.remove(&SynchronizedC3Group);
         assert!(publication_keys(Small, &keys).is_err());
         assert!(publication_keys(Minimum, &keys).is_ok());
-        assert!(publication_keys(Large, &keys).is_err());
+        assert!(publication_keys(Medium, &keys).is_err());
     }
 }

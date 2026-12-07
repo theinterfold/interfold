@@ -24,8 +24,8 @@ pub enum CiphernodesCommitteeSize {
     Micro,
     /// Small committee size (higher assurance).
     Small,
-    /// Large committee size (highest assurance).
-    Large,
+    /// Medium committee size.
+    Medium,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,7 +63,7 @@ impl From<CiphernodesCommitteeSize> for CommitteeMetadata {
 
 impl CiphernodesCommitteeSize {
     /// Supported committees in their serialized declaration order.
-    pub const ALL: [Self; 4] = [Self::Minimum, Self::Micro, Self::Small, Self::Large];
+    pub const ALL: [Self; 4] = [Self::Minimum, Self::Micro, Self::Small, Self::Medium];
 
     /// Derives the committee size from threshold values (M, N).
     pub fn from_threshold(threshold_m: usize, threshold_n: usize) -> Result<Self> {
@@ -98,7 +98,7 @@ impl CiphernodesCommitteeSize {
             Self::Minimum => "minimum",
             Self::Micro => "micro",
             Self::Small => "small",
-            Self::Large => "large",
+            Self::Medium => "medium",
         }
     }
 
@@ -120,7 +120,7 @@ impl CiphernodesCommitteeSize {
                 h: 14,
                 threshold: 9,
             },
-            CiphernodesCommitteeSize::Large => CiphernodesCommittee {
+            CiphernodesCommitteeSize::Medium => CiphernodesCommittee {
                 n: 45,
                 h: 34,
                 threshold: 22,
@@ -137,8 +137,8 @@ impl FromStr for CiphernodesCommitteeSize {
             "minimum" => Ok(Self::Minimum),
             "micro" => Ok(Self::Micro),
             "small" => Ok(Self::Small),
-            "large" => Ok(Self::Large),
-            _ => bail!("Unknown committee size '{s}'. Expected minimum|micro|small|large"),
+            "medium" => Ok(Self::Medium),
+            _ => bail!("Unknown committee size '{s}'. Expected minimum|micro|small|medium"),
         }
     }
 }
@@ -165,6 +165,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn medium_names_slot_three_and_reserves_large_for_a_different_committee() {
+        let size = CiphernodesCommitteeSize::try_from(3).unwrap();
+        assert_eq!("medium".parse::<CiphernodesCommitteeSize>().unwrap(), size);
+        assert_eq!(size.to_string(), "medium");
+        assert_eq!(CommitteeMetadata::from(size).name, "medium");
+        assert!("large".parse::<CiphernodesCommitteeSize>().is_err());
+    }
+
+    #[test]
     fn committee_configuration_preserves_wire_variants_and_numeric_values() {
         for (size, name, bytes, (n, h, threshold)) in [
             (
@@ -186,8 +195,8 @@ mod tests {
                 (19, 14, 9),
             ),
             (
-                CiphernodesCommitteeSize::Large,
-                "Large",
+                CiphernodesCommitteeSize::Medium,
+                "Medium",
                 [3, 0, 0, 0],
                 (45, 34, 22),
             ),

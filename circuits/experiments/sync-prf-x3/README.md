@@ -16,7 +16,7 @@ with its historical configuration ID. Use the request-pins command below for the
 
 `sync-x3-secure-8192` and rehearsal-only `sync-x3-insecure-64` use statement version
 `interfold-bfv-v5-sync-prf-commitment-x3-v1`. Each has a separate ID for Minimum, Micro, Small and
-Large. A [request pin record](request-pins/) binds one exact ID to both verifier graphs. C6 and the
+Medium. A [request pin record](request-pins/) binds one exact ID to both verifier graphs. C6 and the
 signed-DKG key commitments compile in the request ID. A proof made with an offline definition cannot
 be moved into the request namespace, even when it uses x3 and the same BFV tuple.
 `pnpm check:crypto-bindings` compares each record's source digest and tool versions without
@@ -43,21 +43,22 @@ from its own confirmed H-roster. [#2597](https://github.com/theinterfold/interfo
 tracks decryption under the same published key and reuse of the designated contributions across
 takeover and reopen.
 
-### Large: one keyed rehearsal pair
+### Medium: one keyed rehearsal pair
 
-Large has 45 parties, 34 confirmed dealers and 23 designated owners. Each dealer joins all 132
+Medium has 45 parties, 34 confirmed dealers and 23 designated owners. Each dealer joins all 132
 non-self C3 rows as eleven four-recipient groups. Native degree-64 reconstruction recovered `37`
 from the lowest 23 owners of a non-prefix roster. The
-[degree-64 Large record](request-pins/insecure-64-large.json) was derived at 31.99 GiB peak sampled
-RSS. With Nargo `1.0.0-rc.3` and bb `6.0.0`, C6 measured 335,924 gates; the recipient join measured
-28,158,576. The signed-publication and decryption EVM outers measured 26,041,369 and 18,373,512
-gates, respectively. Both VKs have `logN = 25`, the bb 6.0.0 limit. These are key builds; no Large
-proof, actor run or on-chain plaintext was measured.
+[degree-64 Medium record](request-pins/insecure-64-medium.json) reproduces the original four pins
+from the renamed sources. With Nargo `1.0.0-rc.3` and bb `6.0.0`, C6 measured 335,924 gates and the
+recipient join measured 28,158,576. The signed-publication and decryption EVM outers measured
+26,041,369 and 18,373,512 gates, respectively. Both outer VKs have `logN = 25`, the bb 6.0.0 limit.
+No end-to-end request proof, actor run or on-chain plaintext was measured for either Medium pair.
 
-Secure Large has its own request ID, 256-bit key transport and a 145-bit C6 noise bound (146 bits
-shifted). The full degree-8192 C6 type-checked, but the guarded Nargo compile stopped after 2,762.4
-seconds at 32.15 GiB sampled RSS, before emitting ACIR. Its bb round count is unknown. It has no
-request pin record; neither verifier can be registered for that ID.
+Secure Medium has its own request ID, 256-bit key transport and a 145-bit C6 noise bound (146 bits
+shifted). The first compile stopped at the 32 GiB guard. A later run at `76fa4138` under a 42 GiB
+guard compiled and keyed the unchunked C6 (`logN = 25`); owner 0's 14,656-byte proof verified with
+all 44 public fields. That leaf alone does not supply the C7 or signed-DKG pins: there is no
+complete request pin record and neither verifier can be registered for this ID.
 
 ### Small signed-DKG publication
 

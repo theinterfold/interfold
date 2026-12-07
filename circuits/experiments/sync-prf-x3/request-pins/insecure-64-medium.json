@@ -1,7 +1,7 @@
 {
   "c6": "0x0e25c659bb0d4cd411c8ee762ecbeae8a544d40d0488082cd182b3f86d7e7cc6",
   "c7": "0x300206bbee5f6301740da118887983bdb65e22f83762f62bda7b89583b09422f",
-  "committee": "large",
+  "committee": "medium",
   "cryptoConfigId": "0xda39e51e124dc1a82156609107c6655ddb8bc847c30054a2ab18a2666d56bf89",
   "dkg": {
     "c5": "0x21ac75169754ebf56c1f2f0ffe5619605462b941d119f87ad21523e4cea4d82c",
@@ -11,6 +11,6 @@
   "provenance": {
     "bb": "6.0.0",
     "nargo": "1.0.0-rc.3",
-    "sourceSha256": "96df6f2de0840b642956c59bd23f187e07d24fce75a5f7d10919efa4016d5ebe"
+    "sourceSha256": "472de4898fab7f09a17a6645865198a56ec10e198e3556b6772f14227a56ff71"
   }
 }

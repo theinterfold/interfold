@@ -523,7 +523,7 @@ fn x3_group_and_dealer_sources_are_bound_to_their_own_committee() {
     let original = provenance();
     for committee in [
         CiphernodesCommitteeSize::Small,
-        CiphernodesCommitteeSize::Large,
+        CiphernodesCommitteeSize::Medium,
     ] {
         for role in ["c3_group", "node_fold"] {
             let path = root.join(format!(

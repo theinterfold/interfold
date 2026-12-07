@@ -109,7 +109,7 @@ enum CommitteeSize {
   Minimum,
   Micro,
   Small,
-  Large
+  Medium
 }
 
 struct E3 {

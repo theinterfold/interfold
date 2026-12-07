@@ -3,7 +3,7 @@
 // The v0.19 cutover. Requests are paused and every E3 and committee is drained. One governance
 // batch then upgrades Interfold (new libraries, because `ActiveCryptoConfig` changed) and
 // CiphernodeRegistryOwnable (its linked `DkgPublicationLib` decodes the `E3` struct, whose
-// `CommitteeSize` gained `Large`), registers the BFV parameter sets, installs the BFV verifier
+// `CommitteeSize` gained `Medium`), registers the BFV parameter sets, installs the BFV verifier
 // routers, wires the OpenVM CRISP program, retires the earlier programs and raises the node-release
 // policy. Requests stay paused until `resume` builds the unpause batch.
 //
@@ -217,8 +217,8 @@ export interface V19CutoverDecisions {
 /**
  * The cutover batch in execution order. The Interfold upgrade comes first, because the new
  * implementation checks the parameter set and the verifiers against its own `ActiveCryptoConfig`.
- * The registry upgrade follows it and comes before every Large threshold: a registry that predates
- * `Large` rejects a size-3 E3 when it decodes the `E3` struct. CRISP is registered before it is
+ * The registry upgrade follows it and comes before every Medium threshold: a registry that predates
+ * `Medium` rejects a size-3 E3 when it decodes the `E3` struct. CRISP is registered before it is
  * bound, and the release policy, which needs paused requests, comes last.
  */
 export function buildV19CutoverTransactions(
@@ -941,7 +941,7 @@ v0.19 cutover prepared
   return plan;
 }
 
-/** `CommitteeSize` values this release appends: `Large` (3). */
+/** `CommitteeSize` values this release appends: `Medium` (3). */
 export const SIZES_ADDED_BY_RELEASE: readonly bigint[] = [3n];
 
 /**
@@ -968,7 +968,7 @@ export async function readCommitteeThreshold(
 /**
  * Require the live E3 windows to equal the configured ones. The cutover batch does not set them, so
  * a chain whose governance skipped the manual `setTimeoutConfig` (Sepolia: `dkgWindow` 1800 s, where
- * a Large committee needs 7200 s) must not resume.
+ * a Medium committee needs 7200 s) must not resume.
  */
 export function requireTimeoutConfig(
   live: { dkgWindow: bigint; computeWindow: bigint; decryptionWindow: bigint },
@@ -990,7 +990,7 @@ export function requireTimeoutConfig(
 
 /**
  * Require the live registry proxy to run the planned implementation, and that implementation to
- * link the planned `DkgPublicationLib`. A registry that predates `Large` reverts in `publishCommittee`
+ * link the planned `DkgPublicationLib`. A registry that predates `Medium` reverts in `publishCommittee`
  * for every size-3 E3, so `validate` and `resume` must fail while it is in place.
  */
 export async function requireV19RegistryUpgrade(

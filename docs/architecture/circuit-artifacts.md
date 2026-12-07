@@ -12,7 +12,7 @@ Owners: [Rust circuit builder](../../crates/zk/build/),
 Use `pnpm build:circuits --committee <name> [--preset <preset>]` and `pnpm check:committee`. Do not
 hand-edit generated default/active selectors, C1/C2 bounds, generated TS/Solidity constants,
 verifier output, local `.active-preset.json`, or prepared OpenVM identity artifacts. Canonical
-committees `(N,T,H)` are minimum `(3,1,2)`, micro `(9,4,5)`, small `(19,9,14)`, large `(45,22,34)`.
+committees `(N,T,H)` are minimum `(3,1,2)`, micro `(9,4,5)`, small `(19,9,14)`, medium `(45,22,34)`.
 Every preset/committee pair has its own H-shaped PK and T-shaped decryption public-input layout.
 
 `pnpm check:committee` compares owner metadata with Noir/BfvProtocol, complete threshold BFV tuples,
@@ -101,9 +101,9 @@ The
 are key-only records. Rust and the Solidity bindings select C6/C7, the signed-DKG tree and C5 by
 exact profile and committee. All four degree-64 committees and the first three secure committees
 have records. The
-[secure Large C6 compile](../../circuits/experiments/sync-prf-x3/README.md#large-one-keyed-rehearsal-pair)
-reached the memory guard before key generation; both verifier registrations reject that ID. The
-records include the Nargo and bb versions and a SHA-256 over the x3 staging inputs, shared Noir
+[secure Medium C6 leaf proof](../../circuits/experiments/sync-prf-x3/README.md#medium-one-keyed-rehearsal-pair)
+verified, but its C7 and signed-DKG pins are missing; both verifier registrations reject that ID.
+The records include the Nargo and bb versions and a SHA-256 over the x3 staging inputs, shared Noir
 code, rendered committee profiles, entry points and verifier targets. The bindings check rejects
 stale records without generating keys. For a grouped dealer the digest includes both the C3 group
 and the dealer circuit that verifies it. An independent secure Small ten-role build reproduced the
@@ -128,13 +128,21 @@ Default `store:circuits pull` selects newest first-parent artifact commit with m
 not necessarily branch tip. Release uses it and `verify-release` checks every pair, stamps,
 manifests, and required artifacts before publication. Non-release CI/full-proof integration can use
 `pull --compatible` without a source match. This selects the latest first-parent artifact commit
-with the checkout's exact VK catalogue and verifies the checksums and every pair's VK genealogy
-before replacing local artifacts. It does not infer compatibility from the branch name or repair a
-bad archive. `--hydrate-bin-only` requires a stamp and every
+with the checkout's exact VK catalogue or the specific historical catalogue below. It checks the
+published checksums and every pair's VK genealogy before replacing local artifacts.
+`--hydrate-bin-only` requires a stamp and every
 [required artifact](../../crates/zk/prover/required-artifacts.json), reports a source mismatch, and
 records the original artifact hash in the active stamp. It never rewrites the archived stamp.
 `--skip-if-built` still requires a source match and every required artifact. These development reuse
 paths do not supply release-level source provenance; retain strict release qualification.
+
+The SS catalogue published before the 45-party rename used `large` for slot 3. For that exact
+catalogue and its exact renamed counterpart, `pull --compatible` verifies the original checksums,
+moves the two SS pairs to `medium` in staging, and checks their commitments against the checkout.
+The local stamps retain `sourceHash` and `builtAt`, and record `large` as `sourceCommittee`. Release
+checks reject relocated development artifacts. The first publication with `medium` needs a complete,
+source-built matrix and `store:circuits push --replace` so the previous directories are not carried
+forward. No selector maps `large` to slot 3.
 
 The expected archive digest ships **with the binary**, never fetched from the archive or endpoint.
 0.18.0's pin is the published GitHub asset digest; other version pins live in versions.json. Release

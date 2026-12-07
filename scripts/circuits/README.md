@@ -92,7 +92,7 @@ Four sizes are supported, mirroring `e3_committee::CiphernodesCommitteeSize`:
 | `minimum` (default) | 3           | 1             | 2          |
 | `micro`             | 9           | 4             | 5          |
 | `small`             | 19          | 9             | 14         |
-| `large`             | 45          | 22            | 34         |
+| `medium`            | 45          | 22            | 34         |
 
 [`build-pairs.json`](build-pairs.json) owns permitted pairs. Both Rust and TypeScript read it.
 Wildcards preserve manifest order; unsupported explicit pairs fail before tools or writes. The
@@ -182,7 +182,7 @@ hand; the check will reject pushes where they drift from what the generator woul
 ### Options
 
 - `--preset <name>` - SS artifact namespace: `insecure-64` (default), `secure-8192`, or `all`
-- `--committee <name>` - Committee size: `minimum` (default), `micro`, `small`, `large`
+- `--committee <name>` - Committee size: `minimum` (default), `micro`, `small`, `medium`
 - `--skip-utils-patch` - Skip selecting deployment preset/committee names in
   `packages/interfold-contracts/scripts/utils.ts`
 - `--group <groups>` - Circuit groups (comma-separated: dkg,threshold,chonk,recursive_aggregation)
@@ -283,10 +283,12 @@ outside those inputs does not need a circuit rebuild.
   branch tip does not replace this match. If no match exists, the command fails before it changes
   local artifacts. `verify-release` still checks every required pair and build stamp. With
   `--latest`, the command takes the branch tip and does not check `SOURCE_HASH`. Non-release proof
-  jobs use `--compatible`: select by the checkout's exact VK catalogue, validate published checksums
-  and recompute the expected VK trees before replacing the local set. An older SS-only build can
-  satisfy this development check, but cannot pass `verify-release`. A corrupt selected build fails;
-  the command does not retry older builds to evade validation.
+  jobs use `--compatible`: select by the checkout's VK catalogue, validate published checksums and
+  recompute the expected VK trees before replacing the local set. The one supported
+  [historical layout](../../docs/architecture/circuit-artifacts.md#archive-bytes-are-not-source-or-application-identity)
+  is imported under `medium`. An older SS-only build can satisfy this development check, but cannot
+  pass `verify-release`. A corrupt selected build fails; the command does not retry older builds to
+  evade validation.
 - **Replace**: `pnpm store:circuits push --replace` rewrites the branch from local `dist/circuits/`;
   use only when intentionally deleting old artifact sets. If the branch still contains `sync-*`
   directories, the first SS-only push requires `--replace`: verify that the local tree contains the
@@ -317,8 +319,8 @@ pnpm store:circuits push
 
 The release archive must include:
 
-- `insecure-64/{minimum,micro,small,large}` for Sepolia and local rehearsals
-- `secure-8192/{minimum,micro,small,large}` for Sepolia secure-parameter tests. Mainnet committees
+- `insecure-64/{minimum,micro,small,medium}` for Sepolia and local rehearsals
+- `secure-8192/{minimum,micro,small,medium}` for Sepolia secure-parameter tests. Mainnet committees
   use only `minimum`, `micro` and `small`
 
 Nodes download one SS archive. The threshold BFV parameters alone do not distinguish SS from

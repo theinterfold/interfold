@@ -32,7 +32,7 @@ Before accepting a paid request it requires:
 
 Mainnet supports secure-8192. The contract accepts any committee size whose threshold governance has
 set; the mainnet configuration sets minimum/micro/small, and launch `minCommitteeSize = 19` admits
-Small only. Sepolia/local also support insecure-64 and set Large. A route being configured does not
+Small only. Sepolia/local also support insecure-64 and set Medium. A route being configured does not
 itself authorize its price-policy committee size. Different tuples, H/N, or verifier thresholds
 require matching artifacts and contracts. Requests and saved contexts must retain the identity bound
 to their selected profile; shared threshold bytes do not authorize profile substitution.

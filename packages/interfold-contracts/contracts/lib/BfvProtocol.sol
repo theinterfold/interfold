@@ -27,7 +27,7 @@ library BfvProtocol {
     bytes32 internal constant SS_INSECURE_64_SMALL_CONFIG_ID =
         0x7fa922a08c5501592d02394205bb600219da3e168e0432f076465569116ccfe3;
 
-    bytes32 internal constant SS_INSECURE_64_LARGE_CONFIG_ID =
+    bytes32 internal constant SS_INSECURE_64_MEDIUM_CONFIG_ID =
         0xf7cd0828ce1f727085f5553ae162547513928ca5dc58d3799a49fa1e4591ce77;
 
     bytes32 internal constant SS_SECURE_8192_MINIMUM_CONFIG_ID =
@@ -39,7 +39,7 @@ library BfvProtocol {
     bytes32 internal constant SS_SECURE_8192_SMALL_CONFIG_ID =
         0x41d2f2a41bfb17dfb292332d8283b3a9238f9fa8fdc4eecf87de4d777f95c891;
 
-    bytes32 internal constant SS_SECURE_8192_LARGE_CONFIG_ID =
+    bytes32 internal constant SS_SECURE_8192_MEDIUM_CONFIG_ID =
         0xf8ddf924e1ef60bf63d14a2bb39c7c259b4b054e75f6e2baf07bb268462d13ed;
 
     bytes32 internal constant SYNC_INSECURE_64_MINIMUM_CONFIG_ID =
@@ -57,7 +57,7 @@ library BfvProtocol {
     bytes32 internal constant SYNC_X3_SECURE_8192_SMALL_CONFIG_ID =
         0xc835ca94333a5a6ccee677940e640c0ae85d4250f2849e553164ee554a4faca6;
 
-    bytes32 internal constant SYNC_X3_SECURE_8192_LARGE_CONFIG_ID =
+    bytes32 internal constant SYNC_X3_SECURE_8192_MEDIUM_CONFIG_ID =
         0x0cc4c2a54f461f5aeebdbef45541c3bcd2d4b7c18a7551a72f19e8a36b38fe57;
 
     bytes32 internal constant SYNC_X3_INSECURE_64_MINIMUM_CONFIG_ID =
@@ -69,7 +69,7 @@ library BfvProtocol {
     bytes32 internal constant SYNC_X3_INSECURE_64_SMALL_CONFIG_ID =
         0x487afbf4c1d43c49223d48a7e87ac5662c1e78a185136c53a83ec42947cbcf96;
 
-    bytes32 internal constant SYNC_X3_INSECURE_64_LARGE_CONFIG_ID =
+    bytes32 internal constant SYNC_X3_INSECURE_64_MEDIUM_CONFIG_ID =
         0xda39e51e124dc1a82156609107c6655ddb8bc847c30054a2ab18a2666d56bf89;
 
     uint8 internal constant MINIMUM_COMMITTEE_SIZE = 0;
@@ -87,10 +87,10 @@ library BfvProtocol {
     uint32 internal constant SMALL_H = 14;
     uint32 internal constant SMALL_N = 19;
 
-    uint8 internal constant LARGE_COMMITTEE_SIZE = 3;
-    uint32 internal constant LARGE_T = 22;
-    uint32 internal constant LARGE_H = 34;
-    uint32 internal constant LARGE_N = 45;
+    uint8 internal constant MEDIUM_COMMITTEE_SIZE = 3;
+    uint32 internal constant MEDIUM_T = 22;
+    uint32 internal constant MEDIUM_H = 34;
+    uint32 internal constant MEDIUM_N = 45;
 
     uint256 internal constant MESSAGE_COEFFS_COUNT = 50;
     uint256 internal constant MESSAGE_COEFF_BYTE_LEN = 8;
@@ -126,9 +126,9 @@ library BfvProtocol {
             id == SYNC_X3_INSECURE_64_SMALL_CONFIG_ID
         ) return (SMALL_N, SMALL_H, SMALL_T);
         if (
-            id == SYNC_X3_SECURE_8192_LARGE_CONFIG_ID ||
-            id == SYNC_X3_INSECURE_64_LARGE_CONFIG_ID
-        ) return (LARGE_N, LARGE_H, LARGE_T);
+            id == SYNC_X3_SECURE_8192_MEDIUM_CONFIG_ID ||
+            id == SYNC_X3_INSECURE_64_MEDIUM_CONFIG_ID
+        ) return (MEDIUM_N, MEDIUM_H, MEDIUM_T);
         return (0, 0, 0);
     }
 
@@ -186,7 +186,7 @@ library BfvProtocol {
                 0x1e9fdae3e8c8cd574f85874e39638d0ccdff78119b3242c9a0cf3c09543bd53e,
                 0x2a1cc527e977397fa9b3723e1bec742555a90eb84d0ee3bfd92d9b3080f50326
             );
-        if (id == SYNC_X3_INSECURE_64_LARGE_CONFIG_ID)
+        if (id == SYNC_X3_INSECURE_64_MEDIUM_CONFIG_ID)
             return (
                 0x138b414b657ac25ca079f624bd4e658084769eed6ff5b8605ae9e2e91afcb601,
                 0x21ac75169754ebf56c1f2f0ffe5619605462b941d119f87ad21523e4cea4d82c
@@ -243,7 +243,7 @@ library BfvProtocol {
                 0x1b9bd3774a23b481002f95f096dca9ff581a498c6ad133ab0e13aab3de15f38d,
                 0x1bca46337efdbf8f91d746008bbea987d15c77f763f239cec57c37a9a6029583
             );
-        if (id == SYNC_X3_INSECURE_64_LARGE_CONFIG_ID)
+        if (id == SYNC_X3_INSECURE_64_MEDIUM_CONFIG_ID)
             return (
                 0x0e25c659bb0d4cd411c8ee762ecbeae8a544d40d0488082cd182b3f86d7e7cc6,
                 0x300206bbee5f6301740da118887983bdb65e22f83762f62bda7b89583b09422f

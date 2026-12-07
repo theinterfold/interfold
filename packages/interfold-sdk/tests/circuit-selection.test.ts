@@ -25,11 +25,13 @@ describe('SDK circuit selection', () => {
       ['minimum', CommitteeSize.Minimum],
       ['micro', CommitteeSize.Micro],
       ['small', CommitteeSize.Small],
-      ['large', CommitteeSize.Large],
+      ['medium', CommitteeSize.Medium],
     ] as const) {
       expect(value).toBe(COMMITTEES[name].committeeSize)
     }
     expect(DEFAULT_E3_CONFIG.committeeSize).toBe(CommitteeSize.Minimum)
+    expect(CommitteeSize[3]).toBe('Medium')
+    expect(COMMITTEES).not.toHaveProperty('large')
   })
 
   it('uses current configuration IDs and the current secure registry entry', () => {
@@ -43,6 +45,7 @@ describe('SDK circuit selection', () => {
         } else {
           const selected = bfvConfigForRequest(profile, committee)
           expect(selected.configId).toBe(configuration.cryptoConfigId)
+          expect(selected.artifactsDir).toBe(`${profile.slice('ss-'.length)}/${configuration.committee}`)
           expect(selected.paramSet).toBe(profile === 'ss-insecure-64' ? ParamSet.Insecure64 : ParamSet.Secure8192)
         }
       }
@@ -58,6 +61,7 @@ describe('SDK circuit selection', () => {
         expect(bfvRequestDefinition(`sync-${preset}`, committee.committeeSize)).toMatchObject({
           profile: current.profile,
           configId: expected,
+          artifactsDir: `${current.profile}/${committee.name}`,
           admissionEnabled: false,
         })
         expect(() => bfvConfigForRequest(`sync-${preset}`, committee.committeeSize)).toThrow(`${current.profile} is disabled`)
@@ -114,9 +118,9 @@ describe('SDK circuit selection', () => {
       ['sync-x3-secure-8192', CommitteeSize.Minimum],
       ['sync-x3-secure-8192', CommitteeSize.Micro],
       ['sync-x3-secure-8192', CommitteeSize.Small],
-      ['sync-secure-8192', CommitteeSize.Large],
-      ['sync-insecure-64', CommitteeSize.Large],
-      ['sync-x3-insecure-64', CommitteeSize.Large],
+      ['sync-secure-8192', CommitteeSize.Medium],
+      ['sync-insecure-64', CommitteeSize.Medium],
+      ['sync-x3-insecure-64', CommitteeSize.Medium],
     ] as const) {
       const disabled = { ...request, profile, committeeSize }
       await expect(client.getE3Quote(disabled)).rejects.toThrow('disabled')
