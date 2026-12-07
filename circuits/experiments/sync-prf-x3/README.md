@@ -58,8 +58,9 @@ To replay the public outer proof on an in-process EVM with solc 0.8.28:
 
 ```bash
 pnpm exec tsx scripts/circuits/render-sync-honk.ts "$E3_MICRO_X3_EXPORT"
-pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts \
-  test mocha --no-compile test/SynchronizedX3Decryption.spec.ts
+E3_X3_EXPORT="$E3_MICRO_X3_EXPORT" E3_SYNC_CANDIDATE_COMMITTEE=micro \
+  pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts \
+    test mocha --no-compile test/SynchronizedX3Decryption.spec.ts
 ```
 
 The generated outer verifier is identical to the historical Micro outer. The x3 C6 pin is a
