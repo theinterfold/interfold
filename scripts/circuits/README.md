@@ -111,6 +111,7 @@ generation and checks above in order. From the repository root, package that mat
 the release node against the exact archive:
 
 ```sh
+set -e
 pnpm store:circuits prepare-release
 pnpm store:circuits verify-release
 version=$(node -p 'require("./package.json").version')
@@ -161,8 +162,8 @@ bind the exact secure or rehearsal profile and committee to its configuration an
 
 The [historical Minimum manifests](../../circuits/qualification/README.md) identify pre-x3 proof
 exports. Use their original revision for the old measurement commands, or
-[replay a saved proof](../../crates/zk/benchmarks/README.md#synchronized-minimum) against its
-recorded verifier.
+[replay the saved decryption proof](../../crates/zk/benchmarks/README.md#synchronized-minimum)
+against its recorded verifier.
 
 The local artifact cache selection is written to `circuits/bin/.active-preset.json`. Source checks
 compare `active.nr` and `utils.ts`; a different hydrated cache is only a note. Switching committee
@@ -287,7 +288,10 @@ outside those inputs does not need a circuit rebuild.
   satisfy this development check, but cannot pass `verify-release`. A corrupt selected build fails;
   the command does not retry older builds to evade validation.
 - **Replace**: `pnpm store:circuits push --replace` rewrites the branch from local `dist/circuits/`;
-  use only when intentionally deleting old artifact sets
+  use only when intentionally deleting old artifact sets. If the branch still contains `sync-*`
+  directories, the first SS-only push requires `--replace`: verify that the local tree contains the
+  complete SS matrix and no synchronized artifacts. A normal push preserves the old directories and
+  fails validation.
 - **Restamp**: `pnpm store:circuits restamp --expect-source-hash <previous hash>` rewrites the build
   stamps when the hash scheme changed but the artifacts did not. Compute the previous hash from the
   same tree with the previous hash implementation. The command refuses a branch that records another

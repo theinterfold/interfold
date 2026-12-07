@@ -130,14 +130,15 @@ before one bounded reduction per coefficient.
 
 This changes each owner's mask and the C6 VK, while preserving the public ABI. The disabled
 `sync-x3-secure-8192` and `sync-x3-insecure-64` definitions select x3 by the request's full
-configuration ID. A keyed pair's C6/C7 pins are derived with that ID in the compiled configuration.
-Archived proofs keep their original suite and pins; retired profiles cannot generate new shares.
-Activation requires review of the mapping bias across all outputs and queries: for a full group,
-`m = q³`, `r = p mod m`, and the distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed
-field. The review budget assumes **one ciphertext decrypted per DKG key**, including across restart
-or takeover. Replaying a saved contribution for the same ciphertext and designated owners is not a
-new query. Changing the decryptor set is a new query, as is changing the ciphertext; either requires
-a separate bound. Cancellation of final shares cannot establish individual-mask parity.
+configuration ID. The decryption wrapper selects both the C6 and C7 pins by that ID. C6 binds the ID
+in its compiled statement; C7 does not use it and can share a VK across configuration IDs. Archived
+proofs keep their original suite and pins; retired profiles cannot generate new shares. Activation
+requires review of the mapping bias across all outputs and queries: for a full group, `m = q³`,
+`r = p mod m`, and the distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed field. The
+review budget assumes **one ciphertext decrypted per DKG key**, including across restart or
+takeover. Replaying a saved contribution for the same ciphertext and designated owners is not a new
+query. Changing the decryptor set is a new query, as is changing the ciphertext; either requires a
+separate bound. Cancellation of final shares cannot establish individual-mask parity.
 
 Full-field quotient hints must reconstruct an integer in `[0, p-1]`, not just the same scalar-field
 value. At the maximal quotient, the remainder must also be at most `(p-1) % q`; ordinary quotient

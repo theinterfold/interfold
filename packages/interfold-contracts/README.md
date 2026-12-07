@@ -467,10 +467,12 @@ cargo run --locked -p e3-tests --bin fake_encrypt -- --input "$out/pubkey.bin" \
   --output "$out/ciphertext.bin" --commitment-output "$out/commitment.bin"
 ```
 
-After the input window closes, publish from the root with `DA_DIR` set to the
-absolute directory served by the staged DA endpoint:
+On a fresh local deployment, wire the mock program to Interfold once so it
+forwards the ciphertext. After the input window closes, publish from the root
+with `DA_DIR` set to the absolute directory served by the staged DA endpoint:
 
 ```sh
+pnpm e3-program:setMockInterfold --network localhost
 pnpm e3-program:publishInput --network localhost --e3-id "$E3_ID" \
   --data-file "$out/ciphertext.bin" --ciphertext-commitment-file "$out/commitment.bin" \
   --mock-data-availability-directory "$DA_DIR"

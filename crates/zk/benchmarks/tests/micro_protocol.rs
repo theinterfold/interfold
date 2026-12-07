@@ -16,6 +16,16 @@ fn executable(path: &Path, script: &str) -> Result<()> {
 
 #[test]
 fn micro_protocol_requires_a_successful_exact_child_and_its_checked_public_export() -> Result<()> {
+    let profile = BfvProfile::SyncDecX3Secure8192;
+    check_micro_protocol(profile.name(), profile)
+}
+
+#[test]
+fn insecure_alias_runs_the_degree_64_x3_child_and_checks_its_export() -> Result<()> {
+    check_micro_protocol("sync-insecure-64", BfvProfile::SyncDecX3Insecure64)
+}
+
+fn check_micro_protocol(mode: &str, profile: BfvProfile) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     let bb = dir.join("selected bb");
@@ -31,6 +41,7 @@ fn micro_protocol_requires_a_successful_exact_child_and_its_checked_public_expor
 set -eu
 [ "$*" = "test --locked --release -p e3-keyshare --lib actors::threshold_keyshare::tests::${EXPECTED_COMMITTEE}_syncdec_x3_signed_dkg_to_plaintext -- --ignored --exact --nocapture --test-threads=1" ]
 [ "$E3_CUSTOM_BB" = "$EXPECTED_BB" ]
+[ "$BENCHMARK_MODE" = "$EXPECTED_MODE" ]
 [ "$E3_ZK_PROVER_SKIP_FIXTURE_BUILD" = 1 ]
 cat "$FIXTURE" > "$BENCHMARK_SUMMARY_OUTPUT"
 exit "$CHILD_EXIT"
@@ -39,7 +50,6 @@ exit "$CHILD_EXIT"
     let paths = env::join_paths(
         std::iter::once(dir.to_path_buf()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
     )?;
-    let profile = BfvProfile::SyncDecX3Secure8192;
     let digest = "ae".repeat(32);
     let proof = json!({"proof_hex":"0x01", "public_inputs_hex":format!("0x{}", "00".repeat(32)),
         "compiled_sha256":digest, "vk_sha256":digest});
@@ -55,18 +65,12 @@ exit "$CHILD_EXIT"
     let fixture = dir.join("summary.json");
     let run = |committee: &str, output: &Path, child_exit: &str| {
         Command::new(env!("CARGO_BIN_EXE_e3-zk-benchmarks"))
-            .args([
-                "protocol",
-                "--mode",
-                profile.name(),
-                "--committee",
-                committee,
-                "--bb",
-            ])
+            .args(["protocol", "--mode", mode, "--committee", committee, "--bb"])
             .arg(&bb)
             .arg("--output")
             .arg(output)
             .env("EXPECTED_BB", bb.canonicalize()?)
+            .env("EXPECTED_MODE", profile.name())
             .env("EXPECTED_COMMITTEE", committee)
             .env("PATH", &paths)
             .env("FIXTURE", &fixture)
@@ -84,6 +88,7 @@ exit "$CHILD_EXIT"
     );
     let read = |path| -> Result<Value> { Ok(serde_json::from_slice(&fs::read(path)?)?) };
     let folded = read(success.join("folded_artifacts.json"))?;
+    assert_eq!(folded["preset"], profile.name());
     assert_eq!(folded["folded_artifacts"], summary["folded_artifacts"]);
     let outcome = read(success.join("protocol_results.json"))?;
     assert_eq!(outcome["complete"], true);

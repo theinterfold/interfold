@@ -148,8 +148,9 @@ outside this actor benchmark.
 For an archived pre-x3 Minimum measurement, `replay` reads the saved mode verbatim and checks its
 `candidate/` files against the matching
 [qualification manifest](../../../circuits/qualification/README.md). An explicit mode that disagrees
-with the export fails. Replay verifies the saved proof with the original Solidity verifier; it does
-not generate shares or submit a request.
+with the export fails. Replay checks only the saved decryption proof against its original Solidity
+verifier. The replay needs standalone `solc` 0.8.28 on `PATH` as well as the compiled Hardhat
+wrappers:
 
 ```bash
 pnpm -C packages/interfold-contracts exec hardhat compile

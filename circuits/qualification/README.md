@@ -14,8 +14,8 @@ The DKG constructor requires the supplied setup-tree and C5 pins to match the ni
 the decryption wrapper uses its recorded C6 and C7 pins. Each manifest records its outer VK and
 generated Solidity checksum.
 
-Use [archived Minimum replay](../../crates/zk/benchmarks/README.md#synchronized-minimum) to check a
-saved proof. To inspect its original builder, use
+[Archived Minimum replay](../../crates/zk/benchmarks/README.md#synchronized-minimum) checks only the
+saved decryption proof. To inspect its original builder, use
 `git log -1 --format=%H -- circuits/qualification/PROFILE/minimum/FILE` (replace `PROFILE` and
 `FILE` with the profile and manifest names) to find that revision, including after a squash merge.
 `sourceHash` identifies the builder's selected inputs, including shared sources; it is neither a Git
