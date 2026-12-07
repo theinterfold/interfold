@@ -509,6 +509,43 @@ fn report_only_uses_saved_data_and_does_not_overwrite_its_input() {
 }
 
 #[test]
+fn actor_report_rejects_mixed_runs_before_writing() -> Result<()> {
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let base = temp.path();
+    let saved = base.join("integration_summary.json");
+    let gas = base.join("crisp_verify_gas.json");
+    let other = base.join("override.json");
+    let output = base.join("report.md");
+    let mode = "sync-x3-secure-8192";
+    let summary = json!({"benchmark_config":{"mode":mode}, "actor_result":{"e3_id":"first"}});
+    write_json(
+        &base.join("benchmark_run_meta.json"),
+        &json!({"benchmark_mode":mode}),
+    )?;
+    write_json(&saved, &summary)?;
+    write_json(&gas, &json!({"complete":true}))?;
+
+    let mut second = summary.clone();
+    second["actor_result"]["e3_id"] = json!("second");
+    write_json(&other, &second)?;
+    assert!(report::command(base, Some(&output), Some(&other), None).is_err());
+    write_json(&other, &json!({"complete":false}))?;
+    assert!(report::command(base, Some(&output), None, Some(&other)).is_err());
+
+    second["benchmark_config"]["mode"] = json!("sync-x3-insecure-64");
+    write_json(&saved, &second)?;
+    let error = report::command(base, Some(&output), None, None).unwrap_err();
+    assert!(error.to_string().contains("sync-x3-insecure-64"));
+    assert!(!output.exists());
+
+    write_json(&saved, &summary)?;
+    report::command(base, Some(&output), Some(&saved), Some(&gas))?;
+    assert!(fs::read_to_string(output)?.contains("| e3_id | first |"));
+    Ok(())
+}
+
+#[test]
 fn replay_rejects_bad_proofs_and_wrong_configuration_before_evm_execution() {
     let doc = serde_json::json!({"benchmark_config":{"mode":"insecure","bfv_preset_subdir":"insecure-64","committee_n":3,"committee_h":2,"committee_t":1},"folded_artifacts":{"dkg_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"},"decryption_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"}}});
     assert!(protocol::configuration(&doc, Some("secure"), None, 1).is_err());

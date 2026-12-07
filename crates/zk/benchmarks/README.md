@@ -139,8 +139,9 @@ changes only the observer's wait; request deadlines and collector settings are u
 
 As for SS `protocol`, `folded_artifacts.json` contains both public outer proofs and their public
 inputs. The x3 export identifies the compiled circuits and VKs by SHA-256. `report --input` reads
-the saved run. Both sizes supply registry confirmation and chain time in-process; x3 `request`,
-`gas` and EVM `replay` are outside this actor benchmark.
+the saved run; an explicit `--summary` or `--gas-json` must match that run's saved data. Both sizes
+supply registry confirmation and chain time in-process; x3 `request`, `gas` and EVM `replay` are
+outside this actor benchmark.
 
 ## Synchronized Minimum
 

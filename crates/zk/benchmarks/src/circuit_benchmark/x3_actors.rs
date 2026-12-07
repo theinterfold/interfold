@@ -14,6 +14,11 @@ use e3_zk_config::{synchronized::verifier::X3RequestPins, CircuitVariant};
 use serde_json::Value;
 use std::{path::Path, process::Command};
 
+pub(super) fn is_actor_mode(mode: Option<&str>) -> bool {
+    mode.and_then(|name| name.parse::<BfvProfile>().ok())
+        .is_some_and(|profile| profile.is_sync_x3())
+}
+
 pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Result<()> {
     let committee: CiphernodesCommitteeSize =
         options.committee.as_deref().unwrap_or("minimum").parse()?;

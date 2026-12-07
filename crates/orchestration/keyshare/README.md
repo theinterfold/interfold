@@ -136,7 +136,7 @@ path.
 
 ### Secure Micro x3 actor test
 
-With the pinned `nargo` and `bb` on `PATH`, run this opt-in test from the workspace:
+With `python3` and the pinned `nargo` and `bb` on `PATH`, run this opt-in test from the workspace:
 
 ```sh
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB="$(command -v bb)" cargo test --release --locked -p e3-keyshare --lib micro_syncdec_x3_signed_dkg_to_plaintext -- --ignored --nocapture
