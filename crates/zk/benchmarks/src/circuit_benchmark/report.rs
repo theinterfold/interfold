@@ -3,6 +3,7 @@
 use super::{
     protocol::{self, ProofArtifact},
     records::Record,
+    x3_actors,
 };
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -252,7 +253,7 @@ pub(crate) struct Data {
     pub request_outcome: Value,
     pub files: Vec<String>,
 }
-pub(crate) fn load(input: &Path, summary: Option<&Path>, gas: Option<&Path>) -> Result<Data> {
+pub(crate) fn load(input: &Path, summary: Option<&Path>, gas_path: Option<&Path>) -> Result<Data> {
     let raw = if input.join("raw").is_dir() {
         input.join("raw")
     } else {
@@ -303,15 +304,17 @@ pub(crate) fn load(input: &Path, summary: Option<&Path>, gas: Option<&Path>) -> 
         }
     }
     let metadata = optional_json(&base.join("benchmark_run_meta.json"))?;
-    let gas = if let Some(path) = gas {
+    let saved_gas = base.join("crisp_verify_gas.json");
+    let saved_summary = base.join("integration_summary.json");
+    let gas = if let Some(path) = gas_path {
         protocol::read_json(path)?
     } else {
-        optional_json(&base.join("crisp_verify_gas.json"))?
+        optional_json(&saved_gas)?
     };
     let mut integration = if let Some(path) = summary {
         protocol::read_json(path)?
     } else {
-        match optional_json(&base.join("integration_summary.json")) {
+        match optional_json(&saved_summary) {
             Err(_) if gas["integration"]["measurement"]["success"] == false => Value::Null,
             result => result?,
         }
@@ -320,6 +323,24 @@ pub(crate) fn load(input: &Path, summary: Option<&Path>, gas: Option<&Path>) -> 
         integration = gas["integration_summary"].clone();
     }
     integration = protocol::summary(&integration).clone();
+    let run_mode = metadata["benchmark_mode"].as_str();
+    let summary_mode = integration["benchmark_config"]["mode"].as_str();
+    if let (Some(run), Some(measured)) = (run_mode, summary_mode) {
+        anyhow::ensure!(
+            run == measured,
+            "Saved run mode {run} disagrees with summary mode {measured}"
+        );
+    }
+    if x3_actors::is_actor_mode(run_mode.or(summary_mode)) {
+        if summary.is_some()
+            && protocol::summary(&protocol::read_json(&saved_summary)?) != &integration
+        {
+            bail!("Actor summary must match {}", saved_summary.display());
+        }
+        if gas_path.is_some() && protocol::read_json(&saved_gas)? != gas {
+            bail!("Actor outcome must match {}", saved_gas.display());
+        }
+    }
     if leaves.is_empty()
         && metadata.is_null()
         && integration.is_null()
@@ -403,7 +424,7 @@ pub(crate) fn render(data: &Data) -> Result<String> {
     let mode = data.metadata["benchmark_mode"]
         .as_str()
         .or_else(|| data.integration["benchmark_config"]["mode"].as_str());
-    if mode == Some(super::x3_actors::PROFILE.name()) {
+    if x3_actors::is_actor_mode(mode) {
         settings(
             &mut out,
             "Request pin provenance",
@@ -418,7 +439,7 @@ pub(crate) fn render(data: &Data) -> Result<String> {
         settings(&mut out, "Local actor result", result);
         out += &format!("\nConfirmed dealers: `{}`. Signed C6 owners: `{}`. Registry confirmation and chain time are fixture inputs. The plaintext is observed locally.\n", result["dealers"], result["owners"]);
         integration_phases(&mut out, &data.integration);
-        artifact_table(&mut out, data)?;
+        artifact_table(&mut out, data, true)?;
         return Ok(out);
     }
     if let Some(first) = data.leaves.iter().find(|leaf| !leaf.system.is_null()) {
@@ -477,7 +498,7 @@ pub(crate) fn render(data: &Data) -> Result<String> {
         );
     }
     ude_totals(&mut out, &data.leaves);
-    artifact_table(&mut out, data)?;
+    artifact_table(&mut out, data, false)?;
     if !matches!(mode, Some("sync-insecure-64" | "sync-secure-8192")) {
         phase_table(&mut out, data);
         integration_tables(&mut out, &data.integration);
@@ -516,10 +537,8 @@ fn ude_totals(out: &mut String, leaves: &[Leaf]) {
     }
 }
 
-fn artifact_table(out: &mut String, data: &Data) -> Result<()> {
+fn artifact_table(out: &mut String, data: &Data, actor_only: bool) -> Result<()> {
     let decryption_only = data.gas["scope"] == "synchronized-decryption";
-    let actor_only =
-        data.integration["benchmark_config"]["mode"] == super::x3_actors::PROFILE.name();
     *out += if actor_only {
         "\n## Local folded proofs\n"
     } else {

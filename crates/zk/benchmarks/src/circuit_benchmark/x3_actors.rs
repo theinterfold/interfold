@@ -16,6 +16,10 @@ use std::{path::Path, process::Command};
 
 pub(super) const PROFILE: BfvProfile = BfvProfile::SyncDecX3Secure8192;
 
+pub(super) fn is_actor_mode(mode: Option<&str>) -> bool {
+    mode == Some(PROFILE.name())
+}
+
 pub(super) fn execute(root: &Path, options: &Options) -> Result<()> {
     let committee: CiphernodesCommitteeSize = options
         .committee
