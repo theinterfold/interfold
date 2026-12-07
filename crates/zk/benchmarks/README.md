@@ -154,7 +154,8 @@ wrappers:
 
 ```bash
 pnpm -C packages/interfold-contracts exec hardhat compile
-pnpm bench:circuits replay --input "$runs/graph" --candidate "$export" --output "$runs/replay"
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 pnpm bench:circuits replay \
+  --input "$runs/graph" --candidate "$export" --output "$runs/replay"
 ```
 
 For the

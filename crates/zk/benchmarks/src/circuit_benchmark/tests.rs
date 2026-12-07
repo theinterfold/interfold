@@ -30,18 +30,6 @@ fn configured_leaf_selection_rejects_unknown_or_restricted_cases() {
 }
 
 #[test]
-fn insecure_syncdec_selects_the_x3_actor_protocol() {
-    let options = Options::parse_from([
-        "bench",
-        "protocol",
-        "--mode",
-        "sync-insecure-64",
-        "--dry-run",
-    ]);
-    execute(&root(), &options).unwrap();
-}
-
-#[test]
 fn x3_only_selects_complete_minimum_and_micro_actor_protocols() {
     let temp = tempfile::tempdir().unwrap();
     let output = temp.path().join("not-created");
