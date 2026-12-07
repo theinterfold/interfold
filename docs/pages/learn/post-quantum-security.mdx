@@ -1,13 +1,19 @@
 ---
-title: 'Is Interfold post-quantum?'
+title: 'Post-quantum security in Interfold'
 description: 'What Interfold protects today, what still needs a post-quantum upgrade, and what that means for retained encrypted inputs.'
 ---
 
-# Is Interfold post-quantum?
+# Post-quantum security in Interfold
 
 ## Is Interfold post-quantum today?
 
-Not end to end. Interfold uses threshold BFV, a lattice-based encryption scheme, to keep inputs encrypted while an E3 computation runs. BFV relies on mathematical assumptions believed to offer resistance to quantum attacks, with security depending on the parameters used. Some of the proof systems Interfold uses to verify key steps rely on assumptions that are vulnerable to quantum attacks.
+Interfold’s core encryption scheme (BFV) has been post-quantum secure since launch. Protecting sensitive encrypted data against future quantum attacks is one of the primary reasons we chose lattice-based encryption for Interfold. BFV protects inputs to E3 computations and the secret key shares exchanged between nodes during distributed key generation (DKG). The level of protection depends on the parameters used.
+
+Parts of Interfold’s signature and proving stack are not yet post-quantum secure. Signatures authenticate actions, while proofs let the protocol check that computations and other steps were performed correctly.
+
+A break in the encryption scheme could expose sensitive data that was encrypted and retained years earlier. A break in a proof system could allow invalid proofs to be accepted, but would not by itself break BFV encryption. Whether it could also affect privacy depends on the proof system and what it is used to check.
+
+Interfold can migrate to post-quantum proof systems for future E3s without replacing its core encryption scheme, as suitable alternatives become available.
 
 ## What’s the difference between encryption and proofs?
 
