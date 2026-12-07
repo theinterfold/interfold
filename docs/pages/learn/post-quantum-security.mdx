@@ -1,0 +1,32 @@
+---
+title: 'Is Interfold post-quantum?'
+description: 'What Interfold protects today, what still needs a post-quantum upgrade, and what that means for retained encrypted inputs.'
+---
+
+# Is Interfold post-quantum?
+
+## Is Interfold post-quantum today?
+
+Not end to end. Interfold uses threshold BFV, a lattice-based encryption scheme, to keep inputs encrypted while an E3 computation runs. BFV relies on mathematical assumptions believed to offer resistance to quantum attacks, with security depending on the parameters used. Some of the proof systems Interfold uses to verify key steps rely on assumptions that are vulnerable to quantum attacks.
+
+## What’s the difference between encryption and proofs?
+
+Encryption lets the compute provider work with data without reading the original inputs. Proofs let the protocol check that steps such as key generation and decryption were carried out correctly. A weakness in a proof system doesn't necessarily break the underlying encryption. Whether it could affect privacy depends on the proof system and what the protocol relies on it to check.
+
+## What happens to encrypted inputs after an E3 ends?
+
+During normal E3 execution, the committee decrypts the designated output, not the individual inputs. Each E3 uses its own encryption key, so compromising one E3’s key does not by itself compromise the keys for other E3s.
+
+Completing an E3 does not erase copies of encrypted inputs that others may have retained. Separate keys would not protect those copies if the underlying encryption assumptions were later broken. That’s the risk known as “harvest now, decrypt later.” For applications that require long-term confidentiality, it matters who can access and retain encrypted copies, and for how long.
+
+## What do the recent quantum and AI findings mean for Interfold?
+
+The [late-November lattice research](https://cirg.org/statements/1/) describes a theoretical quantum attack on certain lattice problems. It does not demonstrate a practical break of Interfold's encryption.
+
+The [December 5 disclosure](https://www.anthropic.com/news/joint-statement-cryptography) concerns separate weaknesses found with help from AI. The public statement doesn't identify the affected schemes, so it doesn't establish whether those findings apply to Interfold.
+
+## What would need to change, and when?
+
+Moving to end-to-end post-quantum security would require reviewing the cryptography Interfold uses and the systems it depends on. That includes [Ethereum’s signature schemes](https://blog.ethereum.org/2026/11/23/pqai-0), proofs built with Noir and Barretenberg, and the systems that verify computation for specific E3 programs. For example, [CRISP uses OpenVM](https://docs.theinterfold.com/learn/what-is-e3#compute-provider).
+
+Interfold can update how future E3s are verified as suitable post-quantum options become available. That would not retroactively strengthen the encryption of data someone has already retained. [Ethereum](https://blog.ethereum.org/2026/11/25/devcon-mumbai-wrap) and [Aztec](https://aztec.network/blog/accelerating-post-quantum-aztec) have announced targets for their own transitions, but those are not an Interfold migration schedule. We don’t have a migration date to share.
