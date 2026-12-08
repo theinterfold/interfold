@@ -581,8 +581,8 @@ activation, mixed-version policy and rollback.
    local plaintext `37` at degree 8192;
    [#2597](https://github.com/theinterfold/interfold/issues/2597) still requires release-node
    evidence. [#2588](https://github.com/theinterfold/interfold/issues/2588) depends on completing
-   [#2456](https://github.com/theinterfold/interfold/issues/2456), including the missing secure
-   Medium request pins. The degree-64 Medium key build did not exercise a release node.
+   [#2456](https://github.com/theinterfold/interfold/issues/2456), including release-node
+   qualification of both Medium profiles. Both have request pins; neither has a mined plaintext.
    [Independent crypto review](https://github.com/theinterfold/interfold/issues/2050#issuecomment-7015286864)
    of DKG provenance, PRF equivalence, noise bounds and retry policy, and protocol-owner review of
    [late setup](https://github.com/theinterfold/interfold/issues/2459#issuecomment-6982354376) are
