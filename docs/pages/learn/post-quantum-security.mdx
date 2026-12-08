@@ -7,7 +7,7 @@ description: 'What Interfold protects today, what still needs a post-quantum upg
 
 ## Is Interfold post-quantum today?
 
-Interfold’s core encryption scheme (BFV) has been post-quantum secure since launch. Protecting sensitive encrypted data against future quantum attacks is one of the primary reasons we chose lattice-based encryption for Interfold. BFV protects inputs to E3 computations and the secret key shares exchanged between nodes during distributed key generation (DKG). The level of protection depends on the parameters used.
+Interfold has used lattice-based BFV encryption, designed to resist quantum attacks, since launch. Protecting sensitive encrypted data against future quantum attacks is one of the primary reasons we chose lattice-based encryption for Interfold. BFV protects inputs to E3 computations and the secret key shares exchanged between nodes during distributed key generation (DKG). The level of protection depends on the parameters used.
 
 Parts of Interfold’s signature and proving stack are not yet post-quantum secure. Signatures authenticate actions, while proofs let the protocol check that computations and other steps were performed correctly.
 
@@ -15,9 +15,19 @@ A break in the encryption scheme could expose sensitive data that was encrypted 
 
 Interfold can migrate to post-quantum proof systems for future E3s without replacing its core encryption scheme, as suitable alternatives become available.
 
-## What’s the difference between encryption and proofs?
+## What's the difference between encryption and proofs?
 
-Encryption lets the compute provider work with data without reading the original inputs. Proofs let the protocol check that steps such as key generation and decryption were carried out correctly. A weakness in a proof system doesn't necessarily break the underlying encryption. Whether it could affect privacy depends on the proof system and what the protocol relies on it to check.
+Encryption lets the compute provider work with data without reading the original inputs. Proofs let the protocol check that the required steps were carried out correctly. Where required, data providers prove their inputs meet the required validity checks, the compute provider proves it ran the agreed computation over encrypted inputs, and ciphernodes prove steps such as key generation and decryption.
+
+## How can weaknesses in proof systems affect privacy?
+
+A weakness in a proof system doesn't break the encryption itself, but it can still matter for privacy, depending on which property and proof are affected.
+
+**Soundness** prevents invalid proofs from being accepted. A weakness here primarily affects correctness, but it can also affect privacy when a proof determines what gets decrypted. For example, a forged computation proof could present a different ciphertext as the agreed output.
+
+**Zero-knowledge** prevents a proof from revealing the private inputs it was generated from. It matters most for proofs made over plaintext inputs. The compute provider's proof is made over encrypted data, so it has no plaintext to reveal.
+
+In many proof systems, zero-knowledge does not rely on assumptions that a quantum computer would break. A quantum attack would therefore typically threaten soundness, rather than the secrecy of proofs already published.
 
 ## What happens to encrypted inputs after an E3 ends?
 
