@@ -321,7 +321,7 @@ describe("Synchronized DKG registry authority", function () {
     const wrapper = await ethers.getContractFactory(
       "SynchronizedDkgPublicationVerifier",
     );
-    for (const size of ["minimum", "micro", "small", "large"] as const) {
+    for (const size of ["minimum", "micro", "small", "medium"] as const) {
       const { committeeSize, n, h, t } = COMMITTEES[size];
       const cfg = bfvRequestDefinition("sync-insecure-64", committeeSize);
       const local = x3Pins(`insecure-64-${size}`);
@@ -357,7 +357,7 @@ describe("Synchronized DKG registry authority", function () {
           coder.encode(["bytes", "bytes32[]"], ["0x", [c6, c7, ...rows]]),
         );
       for (const other of [
-        x3Pins(size === "large" ? "small" : size),
+        x3Pins(size === "medium" ? "small" : size),
         x3Pins(`insecure-64-${size === "micro" ? "small" : "micro"}`),
       ]) {
         await expect(
@@ -412,18 +412,18 @@ describe("Synchronized DKG registry authority", function () {
     }
   });
 
-  it("refuses both verifier registrations for the unkeyed secure Large definition", async () => {
+  it("refuses both verifier registrations without a complete secure Medium pin record", async () => {
     const { interfold, ciphernodeRegistry, mocks } =
       await deployInterfoldSystem({ deployCircuitVerifier: true });
     const pk = await mocks.pkVerifier.getAddress();
     const dec = await mocks.decryptionVerifier.getAddress();
     const honk = await mocks.circuitVerifier!.getAddress();
-    const { committeeSize, n, h } = COMMITTEES.large;
+    const { committeeSize, n, h } = COMMITTEES.medium;
     const { configId } = bfvRequestDefinition(
       "sync-secure-8192",
       committeeSize,
     );
-    const { dkg } = x3Pins("insecure-64-large");
+    const { dkg } = x3Pins("insecure-64-medium");
     const publication = await ethers.getContractFactory(
       "SynchronizedDkgPublicationVerifier",
     );

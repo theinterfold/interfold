@@ -193,21 +193,20 @@ pub(crate) fn configuration(
     if stored_preset.is_some_and(|stored| stored != preset) {
         bail!("Exported preset disagrees with its benchmark mode");
     }
-    let stored_committee = if let Some(name) = cfg["committee"]
+    let counts = CiphernodesCommitteeSize::ALL.into_iter().find(|committee| {
+        let values = committee.values();
+        cfg["committee_n"].as_u64() == Some(values.n as u64)
+            && cfg["committee_t"].as_u64() == Some(values.threshold as u64)
+            && cfg["committee_h"].as_u64() == Some(values.h as u64)
+    });
+    let stored_committee = match cfg["committee"]
         .as_str()
         .or_else(|| document["committee"].as_str())
     {
-        Some(name.parse::<CiphernodesCommitteeSize>()?)
-    } else {
-        ["minimum", "micro", "small", "large"]
-            .into_iter()
-            .map(|name| name.parse::<CiphernodesCommitteeSize>().unwrap())
-            .find(|committee| {
-                let values = committee.values();
-                cfg["committee_n"].as_u64() == Some(values.n as u64)
-                    && cfg["committee_t"].as_u64() == Some(values.threshold as u64)
-                    && cfg["committee_h"].as_u64() == Some(values.h as u64)
-            })
+        // The archived name alone cannot distinguish this shape from a future Large committee.
+        Some("large") if counts == Some(CiphernodesCommitteeSize::Medium) => counts,
+        Some(name) => Some(name.parse::<CiphernodesCommitteeSize>()?),
+        None => counts,
     };
     let requested = committee
         .map(str::parse::<CiphernodesCommitteeSize>)

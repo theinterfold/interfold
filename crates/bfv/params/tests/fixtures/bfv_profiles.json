@@ -23,7 +23,7 @@
           "cryptoConfigId": "0x7fa922a08c5501592d02394205bb600219da3e168e0432f076465569116ccfe3"
         },
         {
-          "committee": "large",
+          "committee": "medium",
           "cryptoConfigId": "0xf7cd0828ce1f727085f5553ae162547513928ca5dc58d3799a49fa1e4591ce77"
         }
       ]
@@ -49,7 +49,7 @@
           "cryptoConfigId": "0x41d2f2a41bfb17dfb292332d8283b3a9238f9fa8fdc4eecf87de4d777f95c891"
         },
         {
-          "committee": "large",
+          "committee": "medium",
           "cryptoConfigId": "0xf8ddf924e1ef60bf63d14a2bb39c7c259b4b054e75f6e2baf07bb268462d13ed"
         }
       ]
@@ -103,7 +103,7 @@
           "cryptoConfigId": "0xc835ca94333a5a6ccee677940e640c0ae85d4250f2849e553164ee554a4faca6"
         },
         {
-          "committee": "large",
+          "committee": "medium",
           "cryptoConfigId": "0x0cc4c2a54f461f5aeebdbef45541c3bcd2d4b7c18a7551a72f19e8a36b38fe57"
         }
       ]
@@ -129,7 +129,7 @@
           "cryptoConfigId": "0x487afbf4c1d43c49223d48a7e87ac5662c1e78a185136c53a83ec42947cbcf96"
         },
         {
-          "committee": "large",
+          "committee": "medium",
           "cryptoConfigId": "0xda39e51e124dc1a82156609107c6655ddb8bc847c30054a2ab18a2666d56bf89"
         }
       ]

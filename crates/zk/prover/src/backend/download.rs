@@ -20,7 +20,7 @@ use walkdir::WalkDir;
 use super::ZkBackend;
 
 /// Known committee subdirectories in per-committee circuit release layouts (v0.2.0+).
-const COMMITTEE_SUBDIRS: &[&str] = &["minimum", "micro", "small", "large"];
+const COMMITTEE_SUBDIRS: &[&str] = &["minimum", "micro", "small", "medium"];
 
 /// Circuit artifact variant directories at `{preset}/{committee?}/{variant}/...`.
 const CIRCUIT_VARIANT_DIRS: &[&str] = &["default", "evm", "recursive"];
@@ -916,6 +916,37 @@ pub(super) mod tests {
             .await
             .unwrap();
         assert!(backend.circuits_files_exist(&backend.load_version_info().await));
+    }
+
+    #[tokio::test]
+    async fn a_checksummed_large_directory_does_not_satisfy_a_medium_install() {
+        let temp = TempDir::new().unwrap();
+        let backend = test_backend(&temp);
+        let previous = seed_installation(&backend).await;
+        let source = temp.path().join("archived");
+        let mut files = HashMap::new();
+        for artifact in serde_json::from_str::<Vec<&str>>(REQUIRED_ARTIFACTS).unwrap() {
+            let path = format!("secure-8192/large/{artifact}");
+            write_file(&source, &path, b"archived");
+            files.insert(path, sha256_hex(b"archived"));
+        }
+        write_file(
+            &source,
+            "checksums.json",
+            &serde_json::to_vec(&ChecksumManifest {
+                algorithm: "sha256".into(),
+                generated: "test".into(),
+                files,
+            })
+            .unwrap(),
+        );
+        let result = backend
+            .install_circuits_dir(&source, &[("secure-8192", "medium")])
+            .await;
+        assert!(
+            matches!(result, Err(ZkError::CircuitNotFound(path)) if path.starts_with("secure-8192/medium/"))
+        );
+        assert_installation_unchanged(&backend, &previous);
     }
 
     #[tokio::test]

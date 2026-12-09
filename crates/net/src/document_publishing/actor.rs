@@ -54,7 +54,7 @@ const KADEMLIA_BROADCAST_TIMEOUT: Duration = Duration::from_secs(30);
 /// unless its command queue is busy. The wait matches the put's.
 const DHT_STORE_LOCAL_TIMEOUT: Duration = KADEMLIA_PUT_TIMEOUT;
 const MAX_PENDING_PUBLICATIONS: usize = crate::ingress_limits::PENDING_PUBLICATIONS;
-/// Live publication and restart recovery share this limit. Four concurrent secure-Large rounds hold
+/// Live publication and restart recovery share this limit. Four concurrent secure-Medium rounds hold
 /// 44 recipient documents each, about 299 MiB at the historical 1.78 MB per document.
 const MAX_PENDING_PUBLICATION_BYTES: usize = 512 * 1024 * 1024;
 /// DHT keys whose cleanup waits for room in the network command queue. A key is 32 bytes, so the

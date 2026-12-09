@@ -505,7 +505,7 @@ on-chain `paramSet` index registered in the Interfold contract:
 
 New requests select `profile` together with `committeeSize`. The SDK can quote and submit
 `ss-insecure-64` and `ss-secure-8192`. For new work, `sync-insecure-64` and `sync-secure-8192`
-select their respective x3 definition at Minimum, Micro, Small and Large. Degree 64 is for private
+select their respective x3 definition at Minimum, Micro, Small and Medium. Degree 64 is for private
 rehearsal. All synchronized requests fail before the SDK contacts RPC.
 
 Use the preset that the target E3 selects. This package includes proof artifacts only for

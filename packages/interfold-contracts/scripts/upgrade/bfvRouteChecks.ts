@@ -49,6 +49,36 @@ export interface InstalledBfvRoutes {
   registry: string;
 }
 
+/** Check the recorded matrix before looking up any deployed contracts. */
+export function checkedBfvRouteConfigs(
+  chainId: number,
+  records: BfvVerifierRouteDeployment[],
+) {
+  const configs = bfvConfigsForChain(chainId);
+  if (records.length !== configs.length) {
+    throw new Error(
+      `Expected ${configs.length} BFV routes, got ${records.length}`,
+    );
+  }
+  for (const [index, expected] of configs.entries()) {
+    const recorded = records[index];
+    // Historical records name slot 3 "large"; the ordinal and preset must also match.
+    const oldMediumLabel =
+      expected.committee === "medium" && recorded.committee === "large";
+    if (
+      recorded.preset !== expected.preset ||
+      recorded.paramSet !== expected.paramSet ||
+      recorded.committeeSize !== expected.committeeSize ||
+      (recorded.committee !== expected.committee && !oldMediumLabel)
+    ) {
+      throw new Error(
+        `Recorded BFV route ${index} does not match the release matrix`,
+      );
+    }
+  }
+  return configs;
+}
+
 /**
  * Check both BFV routers against the release matrix of `chainId`: the default route, each route's
  * verifier, threshold, aggregator and registry, and the VK anchors from the circuit artifacts.
@@ -59,12 +89,10 @@ export async function validateBfvRoutes(
   installed: InstalledBfvRoutes,
 ): Promise<void> {
   const verifierDefault = activeBfvConfigForChain(chainId);
-  const verifierConfigs = bfvConfigsForChain(chainId);
-  if (installed.bfvVerifierRoutes.length !== verifierConfigs.length) {
-    throw new Error(
-      `Expected ${verifierConfigs.length} BFV routes, got ${installed.bfvVerifierRoutes.length}`,
-    );
-  }
+  const verifierConfigs = checkedBfvRouteConfigs(
+    chainId,
+    installed.bfvVerifierRoutes,
+  );
   const pkRouter = await ethers.getContractAt(
     "BfvPkVerifierRouter",
     installed.pkVerifier,
@@ -90,17 +118,6 @@ export async function validateBfvRoutes(
   for (let index = 0; index < verifierConfigs.length; index += 1) {
     const expected = verifierConfigs[index];
     const recorded = installed.bfvVerifierRoutes[index];
-    if (
-      recorded.preset !== expected.preset ||
-      recorded.committee !== expected.committee ||
-      recorded.paramSet !== expected.paramSet ||
-      recorded.committeeSize !== expected.committeeSize
-    ) {
-      throw new Error(
-        `Recorded BFV route ${index} does not match the release matrix`,
-      );
-    }
-
     const pkRoute = await pkRouter.routeAt(index);
     const decryptionRoute = await decryptionRouter.routeAt(index);
     equalAddress(pkRoute[0], recorded.pkVerifier, `PK route ${index}`);

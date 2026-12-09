@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
-import { CIRCUIT_DIMENSIONS } from "../bfv.js";
+import { CIRCUIT_DIMENSIONS, COMMITTEES } from "../bfv.js";
 import { decodeBenchmarkProof } from "./benchmarkProof";
 import {
   type ActiveBfvConfig,
@@ -90,8 +90,20 @@ function committeeFromFoldedArtifact(
       ? (doc.benchmark_config as Record<string, unknown>)
       : undefined;
   const named = doc.committee ?? benchmarkConfig?.committee;
+  const h = benchmarkConfig?.committee_h;
+  const n = benchmarkConfig?.committee_n;
+  const t = benchmarkConfig?.committee_t;
   if (typeof named === "string" && named.trim().length > 0) {
     const committee = named.trim();
+    // Historical summaries can identify slot 3 by its complete shape even after its path moved.
+    const medium = COMMITTEES.medium;
+    if (
+      committee === "large" &&
+      h === medium.h &&
+      n === medium.n &&
+      t === medium.t
+    )
+      return "medium";
     const match = TESTNET_BFV_CONFIGS.find(
       (config) => config.committee === committee,
     );
@@ -101,9 +113,6 @@ function committeeFromFoldedArtifact(
     return match.committee;
   }
 
-  const h = benchmarkConfig?.committee_h;
-  const n = benchmarkConfig?.committee_n;
-  const t = benchmarkConfig?.committee_t;
   if ([h, n, t].every((value) => typeof value === "number")) {
     const match = TESTNET_BFV_CONFIGS.find(
       (config) => config.h === h && config.n === n && config.t === t,
