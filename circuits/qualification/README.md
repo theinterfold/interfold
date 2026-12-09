@@ -38,3 +38,9 @@ The two `micro/manifest.json` files are the original **legacy** standalone decry
 [Micro x3 experiment](../experiments/sync-prf-x3/README.md#offline-micro-graph) uses them to check
 the old C6 key, C7, and outer. Their configuration IDs do not identify x3, and neither manifest is
 an install or request route.
+
+The [degree-64 Small manifest](sync-insecure-64/small/manifest.json) is also unchanged from #2598.
+Its outer has the same public layout as secure Small. Its legacy C6 and C7 pins are degree-specific;
+there is no secure Small legacy decryption manifest. See the
+[offline Small x3 graph](../experiments/sync-prf-x3/README.md#offline-small-graph) for the
+comparison and replay rules.
