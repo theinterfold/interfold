@@ -1,0 +1,2 @@
+[workspace]
+members = ["c3_group", "node_fold"]

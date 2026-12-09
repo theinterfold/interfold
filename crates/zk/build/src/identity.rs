@@ -245,20 +245,19 @@ pub(super) fn x3_request_provenance_with_updates(
     .into_iter()
     .map(PathBuf::from)
     .collect::<Vec<_>>();
-    let mut roles = vec![
+    let roles = [
         CircuitName::ThresholdShareDecryption,
         CircuitName::DecryptedSharesAggregation,
-    ];
-    if committee != CiphernodesCommitteeSize::Small {
-        roles.extend(
-            CircuitName::SYNCHRONIZED_DKG
-                .into_iter()
-                .filter(|&r| r != CircuitName::DkgAggregator),
-        );
-    }
+    ]
+    .into_iter()
+    .chain(
+        CircuitName::synchronized_dkg(committee)
+            .into_iter()
+            .filter(|&role| role != CircuitName::DkgAggregator),
+    );
     for role in roles {
         let package = role
-            .source_path(profile)
+            .source_path_for_committee(profile, committee)
             .context("missing x3 request entry point")?;
         let target = role
             .synchronized_variant()

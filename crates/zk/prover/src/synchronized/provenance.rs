@@ -109,6 +109,7 @@ pub(super) struct Keys {
     c1: VkArtifacts,
     c2: VkArtifacts,
     c3: VkArtifacts,
+    c3_group: Option<VkArtifacts>,
     c4: VkArtifacts,
     node: VkArtifacts,
 }
@@ -125,6 +126,10 @@ impl Keys {
             c1: vk::load_vk_artifacts(&recursive, CircuitName::PkGeneration)?,
             c2: vk::load_vk_artifacts(&recursive, CircuitName::SkShareComputation)?,
             c3: vk::load_vk_artifacts(&recursive, CircuitName::ShareEncryption)?,
+            c3_group: config
+                .c3_group_rows()
+                .map(|_| vk::load_vk_artifacts(&default, CircuitName::SynchronizedC3Group))
+                .transpose()?,
             c4: vk::load_vk_artifacts(&recursive, CircuitName::DkgShareDecryption)?,
             node: vk::load_vk_artifacts(&default, CircuitName::NodeFold)?,
         })
@@ -142,6 +147,7 @@ impl Keys {
             c1: key(&self.c1),
             c2: key(&self.c2),
             c3: key(&self.c3),
+            c3_group: self.c3_group.as_ref().map(key),
             c4: key(&self.c4),
             node: key(&self.node),
         }
@@ -156,16 +162,16 @@ pub(super) fn child(proof: &Proof) -> Child<'_> {
     }
 }
 
-pub fn prepare_dealer(
+fn dealer_inputs(
     prover: &ZkProver,
     config: &Configs,
     context: &SynchronizedProofContext,
     e3_id: &E3id,
     input: &DealerJoin<'_>,
-) -> Result<Value> {
+) -> Result<provenance::DealerInputs> {
     let binding = request_binding(config, context, e3_id)?;
     let keys = Keys::load(prover, config)?;
-    Ok(provenance::dealer(
+    Ok(provenance::dealer_inputs(
         config,
         binding,
         context.party_id,
@@ -174,6 +180,17 @@ pub fn prepare_dealer(
         &input.c3.iter().map(child).collect::<Vec<_>>(),
         &keys.as_inputs(),
     )?)
+}
+
+/// Prepare a direct dealer witness. Small's final witness requires three local group proofs.
+pub fn prepare_dealer(
+    prover: &ZkProver,
+    config: &Configs,
+    context: &SynchronizedProofContext,
+    e3_id: &E3id,
+    input: &DealerJoin<'_>,
+) -> Result<Value> {
+    Ok(dealer_inputs(prover, config, context, e3_id, input)?.finish(&[])?)
 }
 
 pub fn prepare_recipient(
@@ -326,11 +343,28 @@ pub fn prove_dealer(
     input: &DealerJoin<'_>,
     job: &str,
 ) -> Result<Proof> {
+    let prepared = dealer_inputs(prover, config, context, e3_id, input)?;
+    let mut groups = Vec::new();
+    for group in prepared.groups() {
+        groups.push(prove(
+            prover,
+            config,
+            CircuitName::SynchronizedC3Group,
+            group.inputs.clone(),
+            job,
+            CircuitVariant::Default,
+            None,
+        )?);
+    }
+    // A group proof or statement mismatch here is a local prover error, never a peer fault.
+    let input = prepared
+        .finish(&groups.iter().map(child).collect::<Vec<_>>())
+        .map_err(|error| anyhow::anyhow!("local synchronized dealer inputs: {error}"))?;
     prove(
         prover,
         config,
         CircuitName::NodeFold,
-        prepare_dealer(prover, config, context, e3_id, input)?,
+        input,
         job,
         CircuitVariant::Default,
         None,
