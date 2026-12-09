@@ -5,7 +5,7 @@ use super::receiver_shares;
 use anyhow::{ensure, Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::create_deterministic_crp_from_default_seed;
-use e3_trbfv::synchronized::{contribution_noise_v1, weighted_share, PrfKey};
+use e3_trbfv::synchronized::{contribution_noise_v1, request_prf, weighted_share, PrfKey};
 use e3_zk_config::{synchronized::Configs, MAX_MSG_NON_ZERO_COEFFS};
 use e3_zk_witness::{
     compute_aggregated_shares_commitment, compute_ciphertext_commitment,
@@ -66,7 +66,7 @@ pub struct Sample {
 impl Sample {
     pub fn generate(cfg: &Configs) -> Result<Self> {
         ensure!(cfg.committee == CiphernodesCommitteeSize::Minimum);
-        Self::generate_for(cfg, &OWNERS, SynchronizedPrf::Legacy)
+        Self::generate_for(cfg, &OWNERS, request_prf(cfg.profile)?)
     }
 
     pub fn micro_x3(cfg: &Configs) -> Result<Self> {
@@ -120,8 +120,8 @@ impl Sample {
         let decryptor =
             SynchronizedDecryptor::new(committee.n, committee.threshold, params.clone())?
                 .with_prf(prf);
-        // Minimum still exercises the request's seed sampler and weighted-share adapter.
-        // The offline x3 committees use the pinned native API with the same bound as C6.
+        // Legacy samples use the request adapter. x3 samples call the pinned native API
+        // independently so per-owner parity can be checked against that adapter.
         let x3_noise = match prf {
             SynchronizedPrf::Legacy => None,
             SynchronizedPrf::CommitmentX3 => {
@@ -319,6 +319,80 @@ mod tests {
     use super::*;
     use e3_committee::CiphernodesCommitteeSize::Minimum;
     use e3_fhe_params::BfvProfile;
+
+    #[test]
+    fn secure_x3_request_reopens_the_pinned_native_owners_and_ciphertext() -> Result<()> {
+        use e3_trbfv::synchronized::reconstruct_from_openings;
+        use fhe_traits::Serialize;
+        let profile = BfvProfile::SyncDecX3Secure8192;
+        let size = CiphernodesCommitteeSize::Micro;
+        let cfg = Configs::for_profile(profile, size)?;
+        let sample = Sample::micro_x3(&cfg)?;
+        let owners = &sample.roster[..=size.values().threshold];
+        let mut polynomials = Vec::new();
+        let mut native_shares = Vec::new();
+        for (&owner, partial) in owners.iter().zip(&sample.partials) {
+            let share = weighted_share(
+                profile,
+                size,
+                owner,
+                sample.roster,
+                owners,
+                &partial.outgoing,
+                &partial.incoming,
+                &partial.sk,
+                &sample.ciphertext,
+                &partial.noise,
+            )?;
+            let (polynomial, _, _) = share.clone().into_parts();
+            native_shares.push(share);
+            // Same keys, noise, SK and ciphertext as the independent pinned fhe.rs call. Checking
+            // just 37 cannot distinguish two consistently chosen cancelling masks.
+            assert!(
+                polynomial == partial.share,
+                "wrong request mask at owner {owner}"
+            );
+            polynomials.push(e3_trbfv::helpers::try_poly_pb_from_bytes(
+                &polynomial.to_bytes(),
+                &cfg.threshold,
+            )?);
+        }
+        let opening = sample.c6_inputs(&cfg, 0)?;
+        assert!(opening.get("product").is_some() && opening.get("shifted_noise").is_some());
+        let decryptor = SynchronizedDecryptor::new(
+            size.values().n,
+            size.values().threshold,
+            cfg.threshold.clone(),
+        )?;
+        assert!(decryptor
+            .decrypt_from_shares(&native_shares, &sample.ciphertext)
+            .is_err());
+        let x3 = decryptor.with_prf(SynchronizedPrf::CommitmentX3);
+        x3.decrypt_from_shares(&native_shares, &sample.ciphertext)?;
+        let other_ciphertext = &sample.ciphertext + &sample.ciphertext;
+        assert!(x3
+            .decrypt_from_shares(&native_shares, &other_ciphertext)
+            .is_err());
+        let historical = Configs::for_offline_candidate(BfvProfile::SyncDecSecure8192, size)?;
+        assert!(sample.c6_inputs(&historical, 0).is_err());
+        assert!(reconstruct_from_openings(
+            profile,
+            size,
+            &sample.ciphertext,
+            &owners[1..],
+            polynomials.clone()
+        )
+        .is_err());
+        let (plaintext, reopened) =
+            reconstruct_from_openings(profile, size, &sample.ciphertext, owners, polynomials)?;
+        assert!(reopened
+            .iter()
+            .zip(&sample.partials)
+            .all(|(p, partial)| *p == partial.share));
+        let message = Vec::<u64>::try_decode(&plaintext, Encoding::poly())?;
+        assert!(message[0] == 37 && message[1..].iter().all(|&c| c == 0));
+        Ok(())
+    }
 
     #[test]
     fn small_opens_fourteen_dealers_but_only_ten_designated_partials() -> Result<()> {

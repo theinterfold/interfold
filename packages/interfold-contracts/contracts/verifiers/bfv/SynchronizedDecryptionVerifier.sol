@@ -10,7 +10,7 @@ import {
 import { BfvProtocol } from "../../lib/BfvProtocol.sol";
 import { CommitteeHashLib } from "../../lib/CommitteeHashLib.sol";
 
-/// @notice Direct C6/C7 verifier for a synchronized Minimum configuration.
+/// @notice Direct C6/C7 verifier for one synchronized configuration and its designated T+1 owners.
 /// @dev The lifecycle supplies request-bound call arguments. The fixed registry supplies
 /// the independently published v1 setup. Synchronized owner IDs are zero-based in both.
 contract SynchronizedDecryptionVerifier is IDecryptionVerifier {
@@ -21,11 +21,11 @@ contract SynchronizedDecryptionVerifier is IDecryptionVerifier {
 
     uint256 private constant SCALAR_MODULUS =
         21888242871839275222246405745257275088548364400416034343698204186575808495617;
-    uint256 private constant H = BfvProtocol.MINIMUM_H;
-    uint256 public constant override threshold = BfvProtocol.MINIMUM_T;
+    uint256 private immutable H;
+    uint256 public immutable override threshold;
     // setup[2], owner, roster[H], domain[2], SK, bundle, ct, d, c0.
-    uint256 private constant ROW = 10 + H;
-    uint256 private constant MESSAGE = 2 + (threshold + 1) * ROW;
+    uint256 private immutable ROW;
+    uint256 private immutable MESSAGE;
 
     ICircuitVerifier public immutable CIRCUIT_VERIFIER;
     ISynchronizedDkgPublication public immutable REGISTRY;
@@ -34,15 +34,18 @@ contract SynchronizedDecryptionVerifier is IDecryptionVerifier {
     bytes32 public immutable C7_KEY_HASH;
 
     constructor(address honk, address registry, bytes32 configId) {
-        (bytes32 c6, bytes32 c7) = BfvProtocol.synchronizedMinimumChildKeys(
-            configId
-        );
+        (bytes32 c6, bytes32 c7) = BfvProtocol.synchronizedChildKeys(configId);
         if (
             honk.code.length == 0 ||
             registry.code.length == 0 ||
             c6 == 0 ||
             c7 == 0
         ) revert InvalidConfiguration();
+        (, uint32 h, uint32 t) = BfvProtocol.synchronizedDimensions(configId);
+        H = h;
+        threshold = t;
+        ROW = 10 + H;
+        MESSAGE = 2 + (threshold + 1) * ROW;
         CIRCUIT_VERIFIER = ICircuitVerifier(honk);
         REGISTRY = ISynchronizedDkgPublication(registry);
         CRYPTO_CONFIG_ID = configId;

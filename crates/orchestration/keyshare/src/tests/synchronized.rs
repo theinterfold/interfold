@@ -1221,6 +1221,24 @@ fn real_prover(
     ));
     let directory = tempfile::tempdir()?;
     let artifact_root = directory.path().join("artifacts");
+    let lib = if profile == BfvProfile::SyncDecX3Secure8192 {
+        let lib = directory.path().join("lib");
+        run(Command::new("python3")
+            .arg(root.join("circuits/experiments/sync-prf-x3/stage.py"))
+            .arg("lib")
+            .arg(&lib))?;
+        for definition in [PROFILE, profile] {
+            let config = Configs::for_profile(definition, COMMITTEE)?;
+            let source = config.source_path();
+            fs::write(
+                lib.join(Path::new(&source).strip_prefix("circuits/lib")?),
+                config.render()?,
+            )?;
+        }
+        lib
+    } else {
+        root.join("circuits/lib")
+    };
     // Explicit proof variants in private temporary artifacts, not an installable archive.
     for circuit in circuits {
         let package = directory.path().join(circuit.dir_path());
@@ -1234,8 +1252,7 @@ fn real_prover(
         let mut manifest: toml::Value =
             toml::from_str(&fs::read_to_string(source.join("Nargo.toml"))?)?;
         manifest["package"]["name"] = toml::Value::String("sync_runtime_leaf".into());
-        manifest["dependencies"]["lib"]["path"] =
-            toml::Value::String(root.join("circuits/lib").to_string_lossy().into());
+        manifest["dependencies"]["lib"]["path"] = toml::Value::String(lib.to_string_lossy().into());
         fs::write(package.join("Nargo.toml"), toml::to_string(&manifest)?)?;
         fs::copy(source.join("src/main.nr"), package.join("src/main.nr"))?;
         run(Command::new("nargo").arg("compile").current_dir(&package))?;

@@ -9,13 +9,25 @@ use e3_fhe_params::{BfvParamSet, BfvProfile};
 use e3_utils::{ArcBytes, OrderedSet};
 
 fn fixture() -> (E3id, CanonicalPublicKey) {
+    fixture_for(
+        BfvProfile::SyncDecInsecure64,
+        CiphernodesCommitteeSize::Minimum,
+        &[0, 2],
+    )
+}
+
+fn fixture_for(
+    profile: BfvProfile,
+    size: CiphernodesCommitteeSize,
+    roster: &[u32],
+) -> (E3id, CanonicalPublicKey) {
     let id = E3id::new(
         "1606938044258990275541962092341162602522202993782792835301385",
         31337,
     );
-    let profile = BfvProfile::SyncDecInsecure64;
-    let size = CiphernodesCommitteeSize::Minimum;
-    let committee: Vec<_> = (1..=3).map(Address::repeat_byte).collect();
+    let committee: Vec<_> = (1..=size.values().n)
+        .map(|i| Address::repeat_byte(i as u8))
+        .collect();
     let context = SynchronizedDkgContext {
         registry: Address::repeat_byte(4),
         verifying_contract: Address::repeat_byte(5),
@@ -33,7 +45,7 @@ fn fixture() -> (E3id, CanonicalPublicKey) {
         id,
         CanonicalPublicKey {
             pk_commitment: [1; 32],
-            honest_committee: vec![committee[0], committee[2]],
+            honest_committee: roster.iter().map(|&id| committee[id as usize]).collect(),
             committee,
             params_profile: profile,
             committee_size: size,
@@ -43,13 +55,81 @@ fn fixture() -> (E3id, CanonicalPublicKey) {
                 context,
                 setup_binding,
                 dealer_batch: [2; 32],
-                party_ids: vec![0, 2],
-                threshold_pk_commits: vec![[3; 32], [4; 32]],
-                sk_agg_commits: vec![[5; 32], [6; 32]],
-                key_bundle_commits: vec![[7; 32], [8; 32]],
+                party_ids: roster.to_vec(),
+                threshold_pk_commits: roster.iter().map(|&id| [3 + id as u8; 32]).collect(),
+                sk_agg_commits: roster.iter().map(|&id| [5 + id as u8; 32]).collect(),
+                key_bundle_commits: roster.iter().map(|&id| [7 + id as u8; 32]).collect(),
             }),
         },
     )
+}
+
+#[test]
+fn x3_rederives_the_same_contribution_binding_from_the_confirmed_publication() -> Result<()> {
+    use alloy::primitives::keccak256;
+    let profile = BfvProfile::SyncDecX3Secure8192;
+    let size = CiphernodesCommitteeSize::Small;
+    // Deliberately different from the offline Small proof fixture. Only the first ten decrypt.
+    let roster = [1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 13, 15, 17, 18];
+    let (id, mut key) = fixture_for(profile, size, &roster);
+    let params = BfvParamSet::from(profile.threshold_preset());
+    let generate = || {
+        e3_bfv_client::client::generate_public_key(
+            params.degree,
+            params.plaintext_modulus,
+            params.moduli.to_vec(),
+        )
+    };
+    let pk = generate()?;
+    let wrong_key = ArcBytes::from_bytes(&generate()?);
+    key.pk_commitment = e3_bfv_client::compute_pk_commitment(
+        pk.clone(),
+        params.degree,
+        params.plaintext_modulus,
+        params.moduli.to_vec(),
+    )?;
+    let encrypt = |value: u64| {
+        e3_bfv_client::bfv_encrypt(
+            vec![value],
+            pk.clone(),
+            params.degree,
+            params.plaintext_modulus,
+            params.moduli,
+        )
+    };
+    let bytes = ArcBytes::from_bytes(&encrypt(37)?);
+    let other_ciphertext = encrypt(37)?;
+    let commitment = e3_bfv_client::compute_ct_commitment_with_params(&bytes, &params.build_arc())?;
+    let replay = || -> Result<_> {
+        let keys = CanonicalPublicKeys::default();
+        remember(&keys, &id, &key)?;
+        keys.insert_synchronized_dkg_authority(id.clone(), key.clone())?;
+        assert!(keys.remember_dkg_key(&id, wrong_key.clone()).is_err());
+        keys.remember_dkg_key(&id, ArcBytes::from_bytes(&pk))?;
+        keys.remember_synchronized_output(&id, keccak256(&bytes[..]), commitment)?;
+        keys.remember_synchronized_ciphertext_ready(&id);
+        assert!(keys
+            .synchronized_decryption_definition(
+                &id,
+                BfvProfile::SyncDecSecure8192,
+                std::slice::from_ref(&bytes)
+            )
+            .is_err());
+        Ok(keys
+            .synchronized_decryption_definition(&id, profile, std::slice::from_ref(&bytes))?
+            .unwrap())
+    };
+    let owner = roster[size.values().threshold];
+    let plan = replay()?;
+    assert_eq!(plan.designated(), &roster[..=size.values().threshold]);
+    assert_eq!(plan.signer(owner)?, key.committee[owner as usize]);
+    assert!(plan.signer(*roster.last().unwrap()).is_err());
+    plan.check_ciphertext(&bytes)?;
+    assert!(plan.check_ciphertext(&other_ciphertext).is_err());
+    let binding = plan.local_contribution_binding_v1(owner)?;
+    assert_eq!(replay()?.local_contribution_binding_v1(owner)?, binding);
+    assert_ne!(plan.local_contribution_binding_v1(roster[0])?, binding);
+    Ok(())
 }
 
 fn authority(key: &mut CanonicalPublicKey) -> &mut SynchronizedDkgAuthority {
@@ -64,6 +144,55 @@ fn remember(keys: &CanonicalPublicKeys, id: &E3id, key: &CanonicalPublicKey) -> 
         panic!()
     };
     keys.remember_synchronized_context(id.clone(), authority.context)
+}
+
+#[test]
+fn synchronized_signing_context_and_selection_must_join_in_either_replay_order() -> Result<()> {
+    use CiphernodesCommitteeSize::{Micro, Minimum, Small};
+    let (id, mut key) = fixture();
+    let x3 = BfvProfile::SyncDecX3Secure8192;
+    let legacy = BfvProfile::SyncDecSecure8192;
+    let selection = |profile, size: CiphernodesCommitteeSize| SynchronizedDkgSelection {
+        params_profile: profile,
+        committee_size: size,
+        interfold_address: Address::repeat_byte(6),
+        committee: (1..=size.values().n)
+            .map(|i| Address::repeat_byte(i as u8))
+            .collect(),
+    };
+    let mut context = authority(&mut key).context;
+    for (profile, size) in [
+        (legacy, Minimum),
+        (BfvProfile::SyncDecInsecure64, Minimum),
+        (x3, Minimum),
+        (x3, Micro),
+        (x3, Small),
+    ] {
+        context.crypto_config_id = profile.crypto_config_id(size)?.0;
+        let keys = CanonicalPublicKeys::default();
+        keys.remember_synchronized_context(id.clone(), context)?;
+        let other_size = if size == Small { Micro } else { Small };
+        let other_profile = if profile == x3 { legacy } else { x3 };
+        assert!(keys
+            .remember_synchronized_selection(id.clone(), selection(x3, other_size))
+            .is_err());
+        keys.remember_synchronized_selection(id.clone(), selection(profile, size))?;
+        let keys = CanonicalPublicKeys::default();
+        keys.remember_synchronized_selection(id.clone(), selection(profile, size))?;
+        let mut wrong = context;
+        for config_id in [
+            x3.crypto_config_id(other_size)?,
+            other_profile.definition_crypto_config_id(size)?,
+            BfvProfile::SsSecure8192.crypto_config_id(size)?,
+        ] {
+            wrong.crypto_config_id = config_id.0;
+            assert!(keys
+                .remember_synchronized_context(id.clone(), wrong)
+                .is_err());
+        }
+        keys.remember_synchronized_context(id.clone(), context)?;
+    }
+    Ok(())
 }
 
 #[test]

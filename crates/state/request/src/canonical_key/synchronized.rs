@@ -8,7 +8,7 @@ use e3_events::{
     E3id, InterfoldEventData, SynchronizedDkgContext, SynchronizedProofContext,
     SynchronizedSetupAnchors,
 };
-use e3_fhe_params::BfvDecryptionProtocol;
+use e3_fhe_params::{BfvDecryptionProtocol, BfvProfile};
 
 mod publication;
 
@@ -93,6 +93,13 @@ impl CanonicalPublicKeys {
             "synchronized selection requires a complete canonical committee"
         );
         let mut keys = self.0.write().expect("canonical key lock");
+        if let Some(context) = keys.synchronized_contexts.get(&id) {
+            ensure!(
+                BfvProfile::configuration_pair(context.crypto_config_id.into())
+                    == Some((selection.params_profile, selection.committee_size)),
+                "signing context differs from confirmed synchronized selection"
+            );
+        }
         if let Some(previous) = keys.synchronized_selections.get(&id) {
             ensure!(
                 previous == &selection,
@@ -119,17 +126,20 @@ impl CanonicalPublicKeys {
         id: E3id,
         context: SynchronizedDkgContext,
     ) -> Result<()> {
+        let pair = BfvProfile::configuration_pair(context.crypto_config_id.into());
         ensure!(
             !context.registry.is_zero()
                 && !context.verifying_contract.is_zero()
-                && e3_fhe_params::BfvProfile::for_committee_config_id(
-                    e3_committee::CiphernodesCommitteeSize::Minimum,
-                    context.crypto_config_id.into(),
-                )
-                .is_some_and(|p| p.protocol() == BfvDecryptionProtocol::Synchronized),
+                && pair.is_some_and(|(p, _)| p.protocol() == BfvDecryptionProtocol::Synchronized),
             "unsupported synchronized DKG signing context"
         );
         let mut keys = self.0.write().expect("canonical key lock");
+        if let Some(selection) = keys.synchronized_selections.get(&id) {
+            ensure!(
+                pair == Some((selection.params_profile, selection.committee_size)),
+                "signing context differs from confirmed synchronized selection"
+            );
+        }
         if let Some(previous) = keys.synchronized_contexts.get(&id) {
             ensure!(
                 previous == &context,

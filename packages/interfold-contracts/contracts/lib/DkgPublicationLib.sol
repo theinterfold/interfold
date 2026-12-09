@@ -28,7 +28,7 @@ library DkgPublicationLib {
     ) external returns (bool) {
         bytes32 identity = ISynchronizedDkgRequestContext(address(controller))
             .e3CryptoConfigIds(e3Id);
-        if (!BfvProtocol.isSynchronizedMinimum(identity)) return false;
+        if (!BfvProtocol.isSynchronized(identity)) return false;
         E3 memory e3 = controller.getE3(e3Id);
         synchronizedVerifier(
             address(controller),
@@ -114,7 +114,7 @@ library DkgPublicationLib {
     {
         E3 memory e3 = context.controller.getE3(context.e3Id);
         require(
-            !BfvProtocol.isSynchronizedMinimum(
+            !BfvProtocol.isSynchronized(
                 ISynchronizedDkgRequestContext(address(context.controller))
                     .e3CryptoConfigIds(context.e3Id)
             ),
@@ -233,9 +233,12 @@ library DkgPublicationLib {
             verifierAddress,
             cryptoConfigId
         );
+        (uint32 n, uint32 h, ) = BfvProtocol.synchronizedDimensions(
+            cryptoConfigId
+        );
         if (
-            committee.length != BfvProtocol.MINIMUM_N ||
-            publication.partyIds.length != BfvProtocol.MINIMUM_H ||
+            committee.length != n ||
+            publication.partyIds.length != h ||
             publication.signatures.length != publication.partyIds.length
         )
             revert ISynchronizedDkgPublication
@@ -269,15 +272,18 @@ library DkgPublicationLib {
         bytes32 cryptoConfigId
     ) internal view returns (ISynchronizedDkgPublicationVerifier verifier) {
         verifier = ISynchronizedDkgPublicationVerifier(verifierAddress);
-        (bytes32 tree, bytes32 c5) = BfvProtocol.synchronizedMinimumDkgKeys(
+        (bytes32 tree, bytes32 c5) = BfvProtocol.synchronizedDkgKeys(
+            cryptoConfigId
+        );
+        (uint32 n, uint32 h, ) = BfvProtocol.synchronizedDimensions(
             cryptoConfigId
         );
         if (
             tree == bytes32(0) ||
             verifier.INTERFOLD() != interfold ||
             verifier.CRYPTO_CONFIG_ID() != cryptoConfigId ||
-            verifier.N() != BfvProtocol.MINIMUM_N ||
-            verifier.H() != BfvProtocol.MINIMUM_H ||
+            verifier.N() != n ||
+            verifier.H() != h ||
             verifier.SETUP_TREE_HASH() != tree ||
             verifier.C5_KEY_HASH() != c5
         )

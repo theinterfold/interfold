@@ -2,14 +2,72 @@
 
 use anyhow::{ensure, Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
-use e3_fhe_params::BfvProfile;
+use e3_fhe_params::{BfvParamSet, BfvProfile};
 use fhe::{
-    bfv::Ciphertext,
-    trbfv::{DecryptionShare, PartyPrfKeyTransport, PartyPrfKeys, SynchronizedDecryptor},
+    bfv::{Ciphertext, Plaintext},
+    trbfv::{
+        DecryptionShare, PartyPrfKeyTransport, PartyPrfKeys, SynchronizedDecryptor, SynchronizedPrf,
+    },
 };
 use fhe_math::rq::{Poly, PowerBasis};
 use num_bigint::BigInt;
 use zeroize::Zeroizing;
+
+/// Select the suite from the request profile. A raw share polynomial carries no suite tag.
+pub fn request_prf(profile: BfvProfile) -> Result<SynchronizedPrf> {
+    match profile {
+        BfvProfile::SyncDecInsecure64 | BfvProfile::SyncDecSecure8192 => {
+            Ok(SynchronizedPrf::Legacy)
+        }
+        BfvProfile::SyncDecX3Secure8192 => Ok(SynchronizedPrf::CommitmentX3),
+        BfvProfile::SsInsecure64 | BfvProfile::SsSecure8192 => {
+            anyhow::bail!("expected a synchronized request")
+        }
+    }
+}
+
+/// Open the already authenticated C6 polynomials under the request's suite. Return those exact
+/// openings in owner order for C7. Importing the bytes cannot establish their provenance.
+pub fn reconstruct_from_openings(
+    profile: BfvProfile,
+    committee: CiphernodesCommitteeSize,
+    ciphertext: &Ciphertext,
+    owners: &[u32],
+    polynomials: Vec<Poly<PowerBasis>>,
+) -> Result<(Plaintext, Vec<Poly<PowerBasis>>)> {
+    profile.validate_committee(committee)?;
+    let prf = request_prf(profile)?;
+    let values = committee.values();
+    ensure!(
+        owners.len() == values.threshold + 1
+            && owners.len() == polynomials.len()
+            && owners.windows(2).all(|pair| pair[0] < pair[1])
+            && owners.iter().all(|&id| (id as usize) < values.n),
+        "invalid synchronized opening roster"
+    );
+    let coordinates: Vec<_> = owners.iter().map(|&id| id as usize + 1).collect();
+    let shares = polynomials
+        .into_iter()
+        .zip(&coordinates)
+        .map(|(poly, &coordinate)| {
+            DecryptionShare::from_parts_with_prf(
+                poly,
+                coordinate,
+                coordinates.clone(),
+                ciphertext,
+                prf,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let params = BfvParamSet::from(profile.threshold_preset()).build_arc();
+    let plaintext = SynchronizedDecryptor::new(values.n, values.threshold, params)?
+        .with_prf(prf)
+        .decrypt_from_shares(&shares, ciphertext)?;
+    Ok((
+        plaintext,
+        shares.into_iter().map(|s| s.into_parts().0).collect(),
+    ))
+}
 
 /// The caller supplies the confirmed H and designated prefix in runtime coordinates. Native
 /// transport indexes both key columns by full committee slot; C4 retains incoming keys in H order.
@@ -55,7 +113,8 @@ pub fn weighted_share(
         std::mem::take(&mut *slots),
     )?)?;
     let draw = generator.wrap_signed_coefficients(noise)?;
-    let decryptor = SynchronizedDecryptor::new(values.n, values.threshold, params)?;
+    let decryptor = SynchronizedDecryptor::new(values.n, values.threshold, params)?
+        .with_prf(request_prf(profile)?);
     let ntt = Zeroizing::new(sk.clone().into_ntt());
     Ok(decryptor.decryption_share(ciphertext, &ntt, coord, &set, draw, &keys)?)
 }
