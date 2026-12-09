@@ -68,6 +68,49 @@ fn synchronized_selection_requires_minimum_and_verified_children() {
 }
 
 #[test]
+fn x3_only_selects_complete_minimum_and_micro_actor_protocols() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("not-created");
+    for (operation, committee, extra, valid) in [
+        ("protocol", "micro", vec![], true),
+        ("protocol", "minimum", vec![], true),
+        ("protocol", "small", vec![], false),
+        ("request", "minimum", vec![], false),
+        ("request", "micro", vec![], false),
+        ("gas", "micro", vec![], false),
+        ("run", "micro", vec![], false),
+        ("protocol", "micro", vec!["--witness-only"], false),
+        (
+            "protocol",
+            "micro",
+            vec!["--candidate", "legacy-export"],
+            false,
+        ),
+        ("protocol", "micro", vec!["--multithread-jobs", "2"], false),
+    ] {
+        let options = Options::parse_from(
+            [
+                "bench",
+                operation,
+                "--mode",
+                x3_actors::PROFILE.name(),
+                "--committee",
+                committee,
+                "--dry-run",
+                "--bb",
+                "/absent-bb",
+                "--output",
+                output.to_str().unwrap(),
+            ]
+            .into_iter()
+            .chain(extra),
+        );
+        assert_eq!(execute(&root(), &options).is_ok(), valid);
+        assert!(!output.exists());
+    }
+}
+
+#[test]
 fn ss_request_selects_only_complete_minimum_runs() {
     for (args, valid) in [
         (vec!["--committee", "minimum"], true),
@@ -476,10 +519,50 @@ fn report_only_uses_saved_data_and_does_not_overwrite_its_input() {
 }
 
 #[test]
+fn actor_report_rejects_mixed_runs_before_writing() -> Result<()> {
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let base = temp.path();
+    let saved = base.join("integration_summary.json");
+    let gas = base.join("crisp_verify_gas.json");
+    let other = base.join("override.json");
+    let output = base.join("report.md");
+    let mode = "sync-x3-secure-8192";
+    let summary = json!({"benchmark_config":{"mode":mode}, "actor_result":{"e3_id":"first"}});
+    write_json(
+        &base.join("benchmark_run_meta.json"),
+        &json!({"benchmark_mode":mode}),
+    )?;
+    write_json(&saved, &summary)?;
+    write_json(&gas, &json!({"complete":true}))?;
+
+    let mut second = summary.clone();
+    second["actor_result"]["e3_id"] = json!("second");
+    write_json(&other, &second)?;
+    assert!(report::command(base, Some(&output), Some(&other), None).is_err());
+    write_json(&other, &json!({"complete":false}))?;
+    assert!(report::command(base, Some(&output), None, Some(&other)).is_err());
+
+    second["benchmark_config"]["mode"] = json!("sync-x3-insecure-64");
+    write_json(&saved, &second)?;
+    let error = report::command(base, Some(&output), None, None).unwrap_err();
+    assert!(error.to_string().contains("sync-x3-insecure-64"));
+    assert!(!output.exists());
+
+    write_json(&saved, &summary)?;
+    report::command(base, Some(&output), Some(&saved), Some(&gas))?;
+    assert!(fs::read_to_string(output)?.contains("| e3_id | first |"));
+    Ok(())
+}
+
+#[test]
 fn replay_rejects_bad_proofs_and_wrong_configuration_before_evm_execution() {
     let doc = serde_json::json!({"benchmark_config":{"mode":"insecure","bfv_preset_subdir":"insecure-64","committee_n":3,"committee_h":2,"committee_t":1},"folded_artifacts":{"dkg_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"},"decryption_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"}}});
     assert!(protocol::configuration(&doc, Some("secure"), None, 1).is_err());
     assert!(protocol::configuration(&doc, None, Some("micro"), 1).is_err());
+    // The standalone folded file carries its pair at the top level, outside the summary.
+    let x3 = serde_json::json!({"preset": x3_actors::PROFILE.name(), "committee": "micro"});
+    assert!(protocol::configuration(&x3, Some("secure"), Some("micro"), 1).is_err());
     assert!(protocol::folded(&doc).is_err());
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("summary.json");
