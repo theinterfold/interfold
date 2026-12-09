@@ -82,58 +82,45 @@ tree** under the old hash scheme. Another tree needs a rebuild, not a new label.
 | OpenVM application commitments and receipt identity | Guest executable, VM configuration, proving/deployed verifier boundary | Artifact SHA-256 or source reproducibility by itself.            |
 
 `required_circuits_version` equals Interfold release version without v; binary resolves GitHub tag
-`v{version}` / `circuits-{version}.tar.gz`. Release workflow rejects mismatch. All nine pairs in
-[supported-configurations](../../crates/zk/prover/supported-configurations.json) must ship: the
-eight SS pairs and `sync-secure-8192/minimum`. That matrix is canonical for release/installation and
-must be a subset of `scripts/circuits/build-pairs.json` (tooling test). Both Rust and TypeScript
-read that build policy. Wildcards preserve its order, not a Cartesian product; an unsupported
-explicit pair fails before tools or writes.
+`v{version}` / `circuits-{version}.tar.gz`. Release workflow rejects mismatch. All eight SS pairs in
+[supported-configurations](../../crates/zk/prover/supported-configurations.json) must ship. That
+matrix is canonical for release/installation and must be a subset of
+`scripts/circuits/build-pairs.json` (tooling test). Both Rust and TypeScript read that build policy.
+Wildcards preserve its order, not a Cartesian product; an unsupported explicit pair fails before
+tools or writes.
 
-The builder's legacy `--preset` option now selects a protocol profile; SS retains its existing
-`insecure-64`/`secure-8192` artifact namespaces. The synchronized Minimum profiles use separate
-`circuits/bin/synchronized` and `circuits/bin/synchronized_secure` sources/targets and generated
-static configuration, never SS JSON/VK fallback. Only the two parameter-independent outer statements
-share sources; their staged keys still belong to the chosen profile. A complete secure Minimum build
-checks both manifests, ACIR, each target's VK and hash, and both rendered Honk sources against the
-original qualification records. It writes a separate source-bound build stamp. Partial/failed builds
-cannot retain a complete-pair stamp. Insecure Minimum remains outside release policy. The recipient
-setup verifier derives its full descendant pin from the selected local keys.
-
-For synchronized **decryption only**, `decryption-candidate` rebuilds both ZK leaf VKs and the EVM
-outer VK in isolation. It publishes a local manifest only after the two ordered public pins match
-and the outer proof verifies against the rebuilt key. It records the profile/config ID, source
-identity, tool versions, roles, targets, gates and checksums of ACIR JSON, VKs and rendered
-Solidity. The role includes the circuit group: `dkg/share_decryption` is not C6. These candidates
-have no complete-pair stamp, archive hydration, active route, or SS fallback. For signed DKG,
-`dkg-candidate` independently rederives the recursive setup tree and C5 from that profile's nine DKG
-roles, verifies the exported EVM proof under the rebuilt outer key, and compares the generated
-Solidity verifier with the one used in the rehearsal. The signed runner's `qualify-dkg-candidate`
-also checks the rebuilt artifacts against the committed nine-role manifest before exporting them.
-The Rust bindings generator reads that manifest to bind the setup tree and C5 to the same request
-identity as the wrapper. See the
-[qualification runner](../../scripts/circuits/qualify-sync-decryption.sh).
+The release namespaces are `insecure-64` and `secure-8192`. Neither a synchronized build stamp nor a
+valid checksum makes a synchronized artifact installable. The
+[historical Minimum manifests](../../circuits/qualification/README.md) identify exact proof exports
+and verifier substitution controls. Replay uses that identity verbatim. Private x3 work instead
+builds the selected request's keys; it never uses the SS namespace or a legacy Minimum key as a
+fallback.
 
 The
-[secure x3 request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-secure-request-definitions)
-are key-only records. Rust and the Solidity bindings select the same C6/C7, signed-DKG tree and C5
-for each request identity. The records include the Nargo and bb versions and a SHA-256 over the x3
-staging inputs, shared Noir code, rendered committee profiles, entry points and verifier targets.
-The bindings check rejects stale records without generating keys. For Small, the digest includes
-both the C3 group and the dealer circuit that verifies it. An independent ten-role build reproduced
-the verifier used for its signed publication; the EVM replay checked the proof and all fourteen
+[x3 request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-x3-request-definitions)
+are key-only records. Rust and the Solidity bindings select C6/C7, the signed-DKG tree and C5 by
+exact profile and committee. All four degree-64 committees and the first three secure committees
+have records. The
+[secure Large C6 compile](../../circuits/experiments/sync-prf-x3/README.md#large-one-keyed-rehearsal-pair)
+reached the memory guard before key generation; both verifier registrations reject that ID. The
+records include the Nargo and bb versions and a SHA-256 over the x3 staging inputs, shared Noir
+code, rendered committee profiles, entry points and verifier targets. The bindings check rejects
+stale records without generating keys. For a grouped dealer the digest includes both the C3 group
+and the dealer circuit that verifies it. An independent secure Small ten-role build reproduced the
+verifier used for its signed publication; the EVM replay checked the proof and all fourteen
 consents. This is off-chain DKG evidence only. The release and install matrices do not include x3.
 
-The reserved secure profile and transport append enum variants. The layout fixtures add rows only
-for those variants: prior persisted and wire encodings remain unchanged. The indexer rejects a
-disabled profile before request delivery; no old peer is expected to decode a new-profile request or
-recover new-profile work. No `protocol_version`, `node_generation` or schema bump, deployment or
-archive replacement is part of the historical proof rehearsal. Deployment requires an explicit
+The x3 profiles append enum variants, reusing their respective synchronized transports. The layout
+fixtures retain prior persisted and wire encodings. The indexer rejects a disabled profile before
+request delivery; no old peer is expected to decode a new-profile request or recover new-profile
+work. No `protocol_version`, `node_generation` or schema bump, deployment or archive replacement is
+part of the historical proof rehearsal. Deployment requires an explicit
 [compatibility and rollback decision](upgrades.md#synchronized-minimum-rollout-proposal-v1-pending-review).
 
 The keyshare [recovery qualification](../../crates/orchestration/keyshare/README.md#tests) stages
 explicit leaf/Default/EVM variants and VK hashes in private temporary directories, retaining the
-source Nargo dependency pins. Both Minimum profiles exercised signed publication and mined plaintext
-under the production compiler settings. The
+source Nargo dependency pins. Both **pre-x3** Minimum profiles exercised signed publication and
+mined plaintext under the production compiler settings. The
 [recorded manifests](../../circuits/qualification/README.md) identify those local proof artifacts; a
 source-bound release still needs its own qualification.
 
@@ -160,8 +147,7 @@ access.
 Both download and local install require nonempty SHA-256 checksums.json, verify every entry, reject
 uncovered artifacts, and require every path in
 [required-artifacts](../../crates/zk/prover/required-artifacts.json) for required/included SS pairs.
-The secure pair must match both compiled-in manifests and every listed role's bytes. Published
-SS-only archives are recognized by exact archive SHA-256, independently of their version label.
+Both installers reject synchronized namespaces, even if an extra file has a correct checksum.
 SOURCE_HASH/root manifests/stamps are metadata, not prover artifacts. Required pairs cannot be
 chosen by archive contents. Explicit nonempty subsets are available through installer APIs and
 repeated `--circuits-configuration` only with `--circuits-archive`. Local archives need the same
@@ -175,11 +161,11 @@ Readiness checks the required bb version, every recorded artifact path, and the 
 each required or present pair. The installer records the selected pairs and the binary's release pin
 together in `version.json`; a changed pin requires setup even under the same circuits version. An
 explicit local subset stays ready under the pin for which it was installed. Older records have no
-selection: readiness requires the current pin's release matrix (SS only for the known historical
-digests). Reinstall an intentional older subset explicitly. The installer retains each resolved
-artifact path, including the committee selected for a legacy manifest key. Readiness checks file
-presence, not file hashes. A downloaded bb that cannot run on the host or reports another version
-fails setup, and therefore node startup, without being recorded.
+selection: readiness requires the full SS matrix and, for pinned binaries, a recognized historical
+archive digest. Reinstall an intentional older subset explicitly. The installer retains each
+resolved artifact path, including the committee selected for a legacy manifest key. Readiness checks
+file presence, not file hashes. A downloaded bb that cannot run on the host or reports another
+version fails setup, and therefore node startup, without being recorded.
 
 Validate before replacement so failure preserves installed circuits/version. Install errors trigger
 best-effort rollback but remain the returned error. Log every failed rollback rename source/target;

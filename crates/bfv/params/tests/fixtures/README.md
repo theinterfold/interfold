@@ -46,6 +46,7 @@ cryptoConfigId = keccak256(abi.encode(
 Protocol names and statement versions are identity inputs, not independently selectable request
 flags. The synchronized insecure/minimum vector reserves a distinct identity without enabling its
 execution or asserting proof compatibility. The secure synchronized Minimum row uses the same
-independent ABI calculation with the degree-8192 synchronized transport from `35d7ef7c`. The three
-secure x3 vectors change the statement version and bind their respective committee dimensions. All
-x3 vectors remain below admission; legacy secure Minimum retains its own admitted identity.
+independent ABI calculation with the degree-8192 synchronized transport from `35d7ef7c`. The x3
+vectors bind the new statement version, the matching transport and all four committee shapes for
+each degree. All eight remain below admission. The pre-x3 Minimum IDs remain exact historical
+identities.

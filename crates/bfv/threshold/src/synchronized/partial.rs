@@ -16,10 +16,12 @@ use zeroize::Zeroizing;
 /// Select the suite from the request profile. A raw share polynomial carries no suite tag.
 pub fn request_prf(profile: BfvProfile) -> Result<SynchronizedPrf> {
     match profile {
-        BfvProfile::SyncDecInsecure64 | BfvProfile::SyncDecSecure8192 => {
-            Ok(SynchronizedPrf::Legacy)
+        BfvProfile::SyncDecX3Insecure64 | BfvProfile::SyncDecX3Secure8192 => {
+            Ok(SynchronizedPrf::CommitmentX3)
         }
-        BfvProfile::SyncDecX3Secure8192 => Ok(SynchronizedPrf::CommitmentX3),
+        BfvProfile::SyncDecInsecure64 | BfvProfile::SyncDecSecure8192 => {
+            anyhow::bail!("retired synchronized configuration: {profile}")
+        }
         BfvProfile::SsInsecure64 | BfvProfile::SsSecure8192 => {
             anyhow::bail!("expected a synchronized request")
         }
@@ -84,6 +86,7 @@ pub fn weighted_share(
     ciphertext: &Ciphertext,
     noise: &[BigInt],
 ) -> Result<DecryptionShare> {
+    let prf = request_prf(profile)?;
     let values = committee.values();
     ensure!(
         roster.len() == values.h
@@ -113,8 +116,7 @@ pub fn weighted_share(
         std::mem::take(&mut *slots),
     )?)?;
     let draw = generator.wrap_signed_coefficients(noise)?;
-    let decryptor = SynchronizedDecryptor::new(values.n, values.threshold, params)?
-        .with_prf(request_prf(profile)?);
+    let decryptor = SynchronizedDecryptor::new(values.n, values.threshold, params)?.with_prf(prf);
     let ntt = Zeroizing::new(sk.clone().into_ntt());
     Ok(decryptor.decryption_share(ciphertext, &ntt, coord, &set, draw, &keys)?)
 }

@@ -89,7 +89,7 @@ preparation independently of request admission:
 ```sh
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo test --locked -p e3-keyshare --lib synchronized
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(which bb) cargo test --locked -p e3-keyshare --lib synchronized_prepared_runtime_requests_prove_with_real_crypto -- --ignored
-E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(which bb) cargo test --locked -p e3-keyshare --lib synchronized_native_worker_real_c6_and_signed_reuse -- --ignored
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(which bb) cargo test --locked -p e3-keyshare --lib secure_x3_request_worker_real_c6_and_signed_reuse -- --ignored
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(which bb) pnpm rust:test:sync-dkg:recovery
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(which bb) pnpm rust:test:sync-dkg:qualification
 ```
@@ -114,20 +114,16 @@ stop/flush/cache eviction/reopen, exact saved work, non-prefix H `[0,2]`, self/o
 and authenticated replacement. Its ordinary variant and provisional negatives use synthetic signed
 statements, not valid proofs.
 
-The qualification command includes the legacy real-proof worker, recovery and a complementary
-durable-log replay test. It excludes the
-[opt-in CLI request benchmark](../../zk/benchmarks/README.md#synchronized-minimum) and
-`secure_x3_request_worker_real_c6_and_signed_reuse`, whose secure C6 compilation exceeds a 16 GiB
-runner's memory. The durable-log test reopens actual commit logs through `EventSystem` and
-production startup sync, preserves aggregate sequence despite decreasing HLC, filters stale boot
-controls and records authenticated replacements without effects until this boot's fresh enable
-signal. Snapshot persistence assertions follow an acknowledged drain; event-log flush alone does not
-drain buffered snapshots.
+The qualification command includes the secure x3 real-proof worker, recovery and a complementary
+durable-log replay test. The secure C6 exceeds a 16 GiB runner's memory. The durable-log test
+reopens actual commit logs through `EventSystem` and production startup sync, preserves aggregate
+sequence despite decreasing HLC, filters stale boot controls and records authenticated replacements
+without effects until this boot's fresh enable signal. Snapshot persistence assertions follow an
+acknowledged drain; event-log flush alone does not drain buffered snapshots.
 
-To select secure Minimum for the signed rehearsal and rebuild both candidate manifests, use the
-[guarded `--signed` runner](../../../scripts/circuits/README.md#synchronized-decryption-candidates).
-It first needs a signed insecure control export. The request's selected profile follows the sealed
-inputs on reopen; the resulting public proofs can be checked without retaining private inputs.
+The real-proof disk recovery command stages secure x3 Minimum and seeds a finalized committee below
+admission. `E3_SYNC_OTHER_PROFILE_EXPORT` can supply an archived pre-x3 Minimum signed export for
+independent wrong-profile checks. The saved ID and child pins must match that archive.
 
 These private fixtures load checkpoints through production repositories/payloads below the
 extension-hydration and generation/calculation dispatch guards. Replay supplies empty historical
@@ -150,7 +146,9 @@ For phase timings, sampled peak RSS and both public folded proofs, use the
 [`protocol` benchmark](../../zk/benchmarks/README.md#secure-micro-x3-actors) in place of the Cargo
 command. It runs this same test once. For a smaller check, `--committee minimum` selects
 `minimum_syncdec_x3_signed_dkg_to_plaintext`: three actors follow the same path with two consents
-and two signed C6 contributions under the Minimum request pins.
+and two signed C6 contributions under the Minimum request pins. The benchmark's
+`--mode sync-insecure-64` runs the same Minimum or Micro test using degree-64 transport and its own
+x3 pins. The recorded actor runs used the secure profile.
 
 The test builds the Micro x3 request circuits in a temporary directory. Nine in-process keyshare
 actors use fresh DKG material. After checking the recursive DKG proof and all five roster consents,

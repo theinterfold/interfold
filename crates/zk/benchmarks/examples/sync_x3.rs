@@ -44,7 +44,7 @@ enum Action {
 }
 
 #[derive(Parser)]
-#[command(about = "Prove or replay an offline x3 graph, or derive secure x3 request pins")]
+#[command(about = "Prove or replay an offline x3 graph, or derive exact x3 request pins")]
 struct Options {
     #[arg(long, default_value = "micro")]
     committee: CiphernodesCommitteeSize,
@@ -78,7 +78,7 @@ struct Circuit {
 
 impl Circuit {
     fn compile(
-        sources: &StagedSources<'_>,
+        sources: &StagedSources,
         prover: &ZkProver,
         namespace: &str,
         profile: BfvProfile,
@@ -194,7 +194,7 @@ fn read_proof(prover: &ZkProver, file: &Path, role: CircuitName) -> Result<Proof
 
 fn request_pins(root: &Path, prover: &ZkProver, cfg: &Configs, output: &Path) -> Result<()> {
     ensure!(!output.exists(), "request-pins requires a new JSON file");
-    let provenance = e3_zk_build::x3_request_provenance(root, cfg.committee)?;
+    let provenance = e3_zk_build::x3_request_provenance(root, cfg.profile, cfg.committee)?;
     let sources = StagedSources::new(root, cfg.committee, cfg.profile, true)?;
     let compile = |role| Circuit::compile(&sources, prover, X3, cfg.profile, role);
     let hash = |value: [u8; 32]| format!("0x{}", hex::encode(value));
@@ -219,7 +219,8 @@ fn request_pins(root: &Path, prover: &ZkProver, cfg: &Configs, output: &Path) ->
     let dkg = e3_zk_build::publication_keys(cfg.committee, &keys)?;
     record["dkg"] = serde_json::json!({"tree": hash(dkg.tree()?), "c5": hash(dkg.c5.hash)});
     ensure!(
-        record["provenance"] == e3_zk_build::x3_request_provenance(root, cfg.committee)?,
+        record["provenance"]
+            == e3_zk_build::x3_request_provenance(root, cfg.profile, cfg.committee)?,
         "request inputs changed during key derivation"
     );
     let parent = output
@@ -251,10 +252,7 @@ fn main() -> Result<()> {
     let root = e3_zk_prover::test_utils::workspace_root();
     let cfg = match action {
         Action::RequestPins | Action::RequestDkg => {
-            ensure!(
-                profile == BfvProfile::SyncDecX3Secure8192,
-                "expected the x3 request profile"
-            );
+            ensure!(profile.is_sync_x3(), "expected the x3 request profile");
             Configs::for_profile(profile, committee)?
         }
         Action::Prove | Action::Verify => Configs::for_offline_candidate(profile, committee)?,

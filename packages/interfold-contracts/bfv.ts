@@ -57,6 +57,7 @@ export const BFV_PROFILES = {
   "sync-insecure-64": profile("sync-insecure-64"),
   "sync-secure-8192": profile("sync-secure-8192"),
   "sync-x3-secure-8192": profile("sync-x3-secure-8192"),
+  "sync-x3-insecure-64": profile("sync-x3-insecure-64"),
 };
 export type BfvProfile = keyof typeof BFV_PROFILES;
 
@@ -113,8 +114,17 @@ export const COMMITTEES = {
 };
 export const SUPPORTED_BFV_BUILD_PAIRS = config.buildPairs;
 
-/** Select one admitted profile/committee, deriving both the registry slot and identity. */
-export function bfvConfiguration(profile: BfvProfile, committeeSize: number) {
+/** Resolve a new request. Frozen IDs and archive names are looked up in BFV_PROFILES verbatim. */
+export function bfvRequestDefinition(
+  selection: BfvProfile,
+  committeeSize: number,
+) {
+  const profile =
+    selection === "sync-insecure-64"
+      ? "sync-x3-insecure-64"
+      : selection === "sync-secure-8192"
+        ? "sync-x3-secure-8192"
+        : selection;
   const selected = BFV_PROFILES[profile];
   if (!selected) throw new Error(`Unsupported BFV profile: ${profile}`);
   const committee = Object.values(COMMITTEES).find(
@@ -127,15 +137,27 @@ export function bfvConfiguration(profile: BfvProfile, committeeSize: number) {
     throw new Error(
       `Unsupported BFV profile/committee: ${profile}/${committeeSize}`,
     );
-  if (!configuration.admissionEnabled)
-    throw new Error(`BFV profile ${profile} is disabled in this release`);
   return {
     profile,
     protocol: selected.protocol,
     paramSet: selected.paramSet,
     configId: configuration.cryptoConfigId as `0x${string}`,
     artifactsDir: configuration.artifactsDir,
+    admissionEnabled: configuration.admissionEnabled,
   };
+}
+
+/** Select one admitted profile/committee, deriving both the registry slot and identity. */
+export function bfvConfiguration(profile: BfvProfile, committeeSize: number) {
+  const { admissionEnabled, ...definition } = bfvRequestDefinition(
+    profile,
+    committeeSize,
+  );
+  if (!admissionEnabled)
+    throw new Error(
+      `BFV profile ${definition.profile} is disabled in this release`,
+    );
+  return definition;
 }
 
 export function bfvPresetForParamSet(paramSet: number) {

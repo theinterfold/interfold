@@ -47,11 +47,62 @@ pub(super) struct Chain {
     anvil: AnvilInstance,
     provider: DynProvider,
     pub controller: Address,
-    pub cli: Option<cli::CliRequest>,
 }
 
 fn package() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/interfold-contracts")
+}
+
+#[derive(serde::Deserialize)]
+struct ArchivedPublication {
+    crypto_config_id: B256,
+    proof: Bytes,
+    public_inputs: Vec<B256>,
+}
+
+fn archived_publication(export: &Path) -> Result<(ArchivedPublication, BfvProfile)> {
+    let dkg: ArchivedPublication =
+        serde_json::from_slice(&fs::read(export.join("publication.json"))?)?;
+    let profile = BfvProfile::for_committee_config_id(COMMITTEE, dkg.crypto_config_id)
+        .context("unknown archived Minimum configuration")?;
+    let (tree, c5) =
+        e3_zk_build::recorded_dkg_pins(profile).context("expected a pre-x3 Minimum publication")?;
+    ensure!(
+        dkg.public_inputs.starts_with(&[tree, c5]),
+        "archived DKG keys do not match {profile}/{COMMITTEE}"
+    );
+    Ok((dkg, profile))
+}
+
+#[test]
+fn archived_controls_require_the_original_minimum_id_and_dkg_keys() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("publication.json");
+    let x3 = BfvProfile::SyncDecX3Secure8192.crypto_config_id(COMMITTEE)?;
+    for (profile, other) in [
+        (BfvProfile::SyncDecSecure8192, BfvProfile::SyncDecInsecure64),
+        (BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192),
+    ] {
+        let id = profile.crypto_config_id(COMMITTEE)?;
+        let (tree, c5) = e3_zk_build::recorded_dkg_pins(profile)?;
+        let (other_tree, other_c5) = e3_zk_build::recorded_dkg_pins(other)?;
+        for (saved, keys, valid) in [
+            (id, [tree, c5], true),
+            (x3, [tree, c5], false),
+            (id, [other_tree, c5], false),
+            (id, [tree, other_c5], false),
+        ] {
+            let record = serde_json::json!({"crypto_config_id": saved, "public_inputs": keys, "proof": "0x"});
+            fs::write(&file, serde_json::to_vec(&record)?)?;
+            let result = archived_publication(dir.path());
+            if valid {
+                assert_eq!(result?.1, profile);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn artifact(relative: &str) -> Result<Value> {
@@ -161,7 +212,6 @@ impl Chain {
             anvil,
             provider,
             controller,
-            cli: None,
         })
     }
 
@@ -384,10 +434,8 @@ impl Chain {
             .iter()
             .map(|member| member.parse::<Address>())
             .collect::<Result<Vec<_>, _>>()?;
-        let (registry, wrapper, mut history) = match &self.cli {
-            Some(cli) => (cli.registry, cli.dkg, cli.history.clone()),
-            None => self.seeded_history(selected, &committee, directory).await?,
-        };
+        let (registry, wrapper, mut history) =
+            self.seeded_history(selected, &committee, directory).await?;
         let prefix =
             EventSystem::new()
                 .with_fresh_bus()
@@ -508,7 +556,7 @@ impl Chain {
         let contract = ISynchronizedDkgPublication::new(registry, &self.provider);
         // A second finalized E3 with the same committee, profile and verifier cannot reuse
         // this publication. No missing verifier, different roster or absent request explains it.
-        if self.cli.is_none() {
+        {
             let other = numeric_id + U256::from(1);
             let configured = FixtureController::new(self.controller, &self.provider)
                 .configure(other, registry, wrapper, selected.crypto_config_id.into())
@@ -540,19 +588,9 @@ impl Chain {
             );
         }
         if let Some(export) = std::env::var_os("E3_SYNC_OTHER_PROFILE_EXPORT") {
-            let dkg: Value =
-                serde_json::from_slice(&fs::read(Path::new(&export).join("publication.json"))?)?;
-            let foreign_id: B256 = serde_json::from_value(dkg["crypto_config_id"].clone())?;
-            let other_profile = if selected.params_profile == PROFILE {
-                BfvProfile::SyncDecSecure8192
-            } else {
-                PROFILE
-            };
-            ensure!(foreign_id == other_profile.crypto_config_id(COMMITTEE)?);
-            let raw: Bytes = serde_json::from_value(dkg["proof"].clone())?;
-            let fields: Vec<B256> = serde_json::from_value(dkg["public_inputs"].clone())?;
+            let (dkg, _) = archived_publication(Path::new(&export))?;
             let mut foreign = publication.clone();
-            foreign.proof = (raw, fields).abi_encode_params().into();
+            foreign.proof = (dkg.proof, dkg.public_inputs).abi_encode_params().into();
             let error = contract
                 .publishSynchronizedCommittee(numeric_id, foreign)
                 .call()
@@ -615,7 +653,6 @@ impl Chain {
             &pending[0],
         )
         .await?;
-        let published_key = e3_test_support::BenchmarkInstant::now();
         ensure!(
             receipts.len() == 2,
             "expected the proof receipt and final key-chunk receipt"
@@ -770,18 +807,12 @@ impl Chain {
             history,
             public_key,
             directory,
-            cli::Publication {
-                receipt: &receipts[0],
-                observed: published_key,
-            },
         ))
         .await?;
         Ok(())
     }
 }
 
-#[path = "cli.rs"]
-mod cli;
 #[path = "decryption.rs"]
 mod decryption;
 #[path = "late_setup.rs"]
