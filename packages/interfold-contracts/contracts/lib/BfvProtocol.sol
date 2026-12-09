@@ -160,6 +160,11 @@ library BfvProtocol {
                 0x02d2c52853804eba37002ca32df937e2dd9fc3539571016b9d5e4710f948fd21,
                 0x278a97248a55fb9e7b79c98255c6082bb3fa989c6dad65163e20cc89f12dc230
             );
+        if (id == SYNC_X3_SECURE_8192_MEDIUM_CONFIG_ID)
+            return (
+                0x0fdbf914d6b1d04ef236bb1910c8c5dbbd29a998ac7f15a205465dfbeff4aeac,
+                0x281f20f0755a50bb38c0c8ccbb48ea5760d0cc806594c5a5a59a453af147a115
+            );
         return _rehearsalDkgKeys(id);
     }
 
@@ -216,6 +221,11 @@ library BfvProtocol {
             return (
                 0x2c5c637ca79ded2db5c7433df82a48e422150841317fbfdc4de3783a38bd6ec9,
                 0x214f700ac37cd3bab791adb92c645cc1e3f812e2175531f75bdc583711733b41
+            );
+        if (id == SYNC_X3_SECURE_8192_MEDIUM_CONFIG_ID)
+            return (
+                0x05fe73e6b0d3e5d3e768b3cdeb8f6330ac3860bf5a318aedf0cb9a88c2478e28,
+                0x0034ab0e266bb74a73bf3a8bba1e4e6459bd373e21212496fd7a215e90aae165
             );
         return _rehearsalChildKeys(id);
     }

@@ -16,8 +16,8 @@ import {
   networkHelpers,
 } from "./fixtures";
 
-type Size = "minimum" | "micro" | "small";
-function pinsFor(size: Size) {
+const sizes = ["minimum", "micro", "small", "medium"] as const;
+function pinsFor(size: (typeof sizes)[number]) {
   return JSON.parse(
     readFileSync(
       new URL(
@@ -38,7 +38,6 @@ const profile = BFV_PROFILES["sync-x3-secure-8192"];
 
 describe("Secure x3 request definitions below admission", function () {
   it("quotes the committee fee but rejects an inactive x3 ID at request admission", async function () {
-    const sizes = ["minimum", "micro", "small"] as const;
     const { interfold, request } = await deployInterfoldSystem({
       committeeThresholds: sizes.map((size) => {
         const { committeeSize, h, n } = COMMITTEES[size];
@@ -126,7 +125,7 @@ describe("Secure x3 request definitions below admission", function () {
     ).to.equal(await mocks.decryptionVerifier.getAddress());
   });
 
-  for (const size of ["minimum", "micro", "small"] as const) {
+  for (const size of sizes) {
     it(`binds the ${size} wrappers to the request, its designated rows and ciphertext`, async function () {
       const { h, t, n } = COMMITTEES[size];
       const pins = pinsFor(size);
