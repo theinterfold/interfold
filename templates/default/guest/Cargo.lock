@@ -1432,7 +1432,7 @@ dependencies = [
 [[package]]
 name = "fhe"
 version = "0.6.0"
-source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.6.0#30cce84140a0fa7ce7a39e40f4882dc0fef81820"
+source = "git+https://github.com/gnosisguild/fhe.rs?rev=7a9d87d9102969149a9fe9baf03635ad90b097e9#7a9d87d9102969149a9fe9baf03635ad90b097e9"
 dependencies = [
  "bincode",
  "doc-comment",
@@ -1458,7 +1458,7 @@ dependencies = [
 [[package]]
 name = "fhe-math"
 version = "0.6.0"
-source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.6.0#30cce84140a0fa7ce7a39e40f4882dc0fef81820"
+source = "git+https://github.com/gnosisguild/fhe.rs?rev=7a9d87d9102969149a9fe9baf03635ad90b097e9#7a9d87d9102969149a9fe9baf03635ad90b097e9"
 dependencies = [
  "ethnum",
  "fhe-traits",
@@ -1482,7 +1482,7 @@ dependencies = [
 [[package]]
 name = "fhe-traits"
 version = "0.6.0"
-source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.6.0#30cce84140a0fa7ce7a39e40f4882dc0fef81820"
+source = "git+https://github.com/gnosisguild/fhe.rs?rev=7a9d87d9102969149a9fe9baf03635ad90b097e9#7a9d87d9102969149a9fe9baf03635ad90b097e9"
 dependencies = [
  "rand 0.9.5",
 ]
@@ -1490,7 +1490,7 @@ dependencies = [
 [[package]]
 name = "fhe-util"
 version = "0.6.0"
-source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.6.0#30cce84140a0fa7ce7a39e40f4882dc0fef81820"
+source = "git+https://github.com/gnosisguild/fhe.rs?rev=7a9d87d9102969149a9fe9baf03635ad90b097e9#7a9d87d9102969149a9fe9baf03635ad90b097e9"
 dependencies = [
  "num-bigint-dig",
  "num-traits",
