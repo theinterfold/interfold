@@ -83,8 +83,8 @@ protocol in [#2462](https://github.com/theinterfold/interfold/issues/2462).
 The initial synchronized runtime fixes `S` to the lowest T+1 canonical IDs of the **confirmed
 H-roster** for one ciphertext, before producing any shares. Aggregator failover retains `S`. This is
 the rule in the
-[isolated Minimum C6 and final verifier](proof-statements.md#synchronized-prf-and-draft-minimum-c6).
-The C6 witness contains private openings and noise; it is not a log, transport payload or recovery
+[synchronized C6 and final verifier](proof-statements.md#synchronized-prf-and-experimental-c6). The
+C6 witness contains private openings and noise; it is not a log, transport payload or recovery
 record. Its range checks do not prove sampling freshness.
 
 **Fixed-set runtime policy (#2460, pending independent review).** For synchronized Minimum the node
