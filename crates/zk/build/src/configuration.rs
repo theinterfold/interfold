@@ -274,8 +274,8 @@ fn synchronized_sources(
     committee: CiphernodesCommitteeSize,
 ) -> Result<Vec<(PathBuf, String)>> {
     anyhow::ensure!(
-        !profile.is_sync_x3(),
-        "x3 request sources require a private staged library"
+        profile.is_sync_x3(),
+        "cannot select a retired synchronized profile for current sources"
     );
     let config = e3_zk_config::synchronized::Configs::for_profile(profile, committee)?;
     Ok(vec![(
@@ -610,20 +610,20 @@ fn all_sources(root: &Path) -> Result<Selection> {
     selection.noir = sources.into_iter().collect();
     selection.noir.extend(synchronized_sources(
         root,
-        BfvProfile::SyncDecInsecure64,
+        BfvProfile::SyncDecX3Insecure64,
         CiphernodesCommitteeSize::Minimum,
     )?);
     selection.noir.extend(synchronized_sources(
         root,
-        BfvProfile::SyncDecSecure8192,
+        BfvProfile::SyncDecX3Secure8192,
         CiphernodesCommitteeSize::Minimum,
     )?);
     // DKG uses the same statements with the secure parameter module. Generate the thin
     // packages so a change to a witness ABI or recursive join cannot drift between profiles.
     let bin = root.join("circuits/bin");
     for role in e3_zk_config::CircuitName::SYNCHRONIZED_DKG {
-        let from = bin.join(role.source_path(BfvProfile::SyncDecInsecure64).unwrap());
-        let to = bin.join(role.source_path(BfvProfile::SyncDecSecure8192).unwrap());
+        let from = bin.join(role.source_path(BfvProfile::SyncDecX3Insecure64).unwrap());
+        let to = bin.join(role.source_path(BfvProfile::SyncDecX3Secure8192).unwrap());
         if from == to {
             continue;
         }

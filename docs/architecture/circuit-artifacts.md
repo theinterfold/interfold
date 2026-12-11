@@ -92,9 +92,10 @@ tools or writes.
 The release namespaces are `insecure-64` and `secure-8192`. Neither a synchronized build stamp nor a
 valid checksum makes a synchronized artifact installable. The
 [historical Minimum manifests](../../circuits/qualification/README.md) identify exact proof exports
-and verifier substitution controls. Replay uses that identity verbatim. Private x3 work instead
-builds the selected request's keys; it never uses the SS namespace or a legacy Minimum key as a
-fallback.
+and verifier substitution controls. Replay uses that identity verbatim. New synchronized proofs use
+the canonical x3 C6 with the exact request ID. The private builder renders both degree modules for
+the selected committee. Replaying a pre-x3 proof requires its archived verifier; compiling today's
+sources with an old configuration ID does not reproduce the pre-x3 C6.
 
 The
 [x3 request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-x3-request-definitions)

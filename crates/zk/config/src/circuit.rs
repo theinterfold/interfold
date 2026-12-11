@@ -214,7 +214,7 @@ impl CircuitName {
                 if Self::synchronized_definitions().any(|c| c == *self) =>
             {
                 // The outer entry points use committee dimensions; other entries use the
-                // selected BFV pair. x3 stages its C6 library and profile ID separately.
+                // selected BFV pair. Request builds render the exact profile ID into that module.
                 let tree = if profile.threshold_preset() == BfvPreset::SecureThreshold8192
                     && !matches!(self, Self::DecryptionAggregator | Self::DkgAggregator)
                 {

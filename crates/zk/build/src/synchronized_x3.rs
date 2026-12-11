@@ -16,8 +16,8 @@ use std::{
     time::Instant,
 };
 
-/// A library with a fixed committee and profile IDs. Historical offline comparisons
-/// deliberately compile the x3 C6 with a legacy ID; this is separate from request compilation.
+/// A library with a fixed committee and profile ID. Historical proof replay can render its
+/// original ID, but the C6 source is always the canonical commitment-bound x3 statement.
 pub struct StagedSources {
     root: PathBuf,
     directory: tempfile::TempDir,
@@ -60,20 +60,12 @@ impl StagedSources {
         root: &Path,
         committee: CiphernodesCommitteeSize,
         profile: BfvProfile,
-        use_x3: bool,
     ) -> Result<Self> {
-        ensure!(
-            use_x3 || !profile.is_sync_x3(),
-            "cannot stage legacy C6 for an x3 request"
-        );
         let configs = library_configs(profile, committee)?;
         let directory = tempfile::tempdir()?;
         let lib = directory.path().join("circuits/lib");
-        fs::create_dir(lib.parent().unwrap())?;
-        run(Command::new("python3")
-            .arg(root.join("circuits/experiments/sync-prf-x3/stage.py"))
-            .arg(if use_x3 { "lib" } else { "legacy-lib" })
-            .arg(&lib))?;
+        artifacts::copy_tree(&root.join("circuits/lib/src"), &lib.join("src"), &[])?;
+        fs::copy(root.join("circuits/lib/Nargo.toml"), lib.join("Nargo.toml"))?;
         for config in configs {
             let source = config.source_path();
             fs::write(
@@ -90,21 +82,8 @@ impl StagedSources {
     }
 
     /// Compile one entry point and key its declared target in a private variant directory.
-    pub fn compile(
-        &self,
-        bb: &Path,
-        variant_dir: &Path,
-        profile: BfvProfile,
-        role: CircuitName,
-    ) -> Result<PathBuf> {
-        // Historical comparisons stage both pre-x3 modules together. An x3 request must
-        // never compile under another request's staged companion module.
-        ensure!(
-            profile == self.profile
-                || (self.profile == BfvProfile::SyncDecSecure8192
-                    && profile == BfvProfile::SyncDecInsecure64),
-            "profile {profile} differs from the staged synchronized parameters"
-        );
+    pub fn compile(&self, bb: &Path, variant_dir: &Path, role: CircuitName) -> Result<PathBuf> {
+        let profile = self.profile;
         let variant = role
             .synchronized_variant()
             .context("missing synchronized target")?;
@@ -165,7 +144,7 @@ pub fn build_request_dkg(root: &Path, cfg: &Configs, bb: &Path, output: &Path) -
             observed.trim()
         );
     }
-    let sources = StagedSources::new(root, cfg.committee, cfg.profile, true)?;
+    let sources = StagedSources::new(root, cfg.committee, cfg.profile)?;
     let parent = output
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -178,7 +157,7 @@ pub fn build_request_dkg(root: &Path, cfg: &Configs, bb: &Path, output: &Path) -
         let variant = role
             .synchronized_variant()
             .context("missing synchronized target")?;
-        let compiled = sources.compile(bb, &pair.join(variant.as_str()), cfg.profile, role)?;
+        let compiled = sources.compile(bb, &pair.join(variant.as_str()), role)?;
         let vk = compiled.with_extension("vk");
         let hash: [u8; 32] = fs::read(compiled.with_extension("vk_hash"))?
             .try_into()

@@ -21,6 +21,7 @@ pub fn prepare(
     c6_key: VerificationKey<'_>,
     c7_key: VerificationKey<'_>,
 ) -> Result<Value, WitnessError> {
+    super::require_x3(config)?;
     statement(config, &c7, CircuitName::DecryptedSharesAggregation)?;
     if c6.len() != config.committee.values().threshold + 1 {
         return Err(invalid("incomplete synchronized C6 proof batch"));
@@ -50,7 +51,7 @@ mod tests {
     #[test]
     fn local_key_and_child_proof_decoding_errors_stay_distinct() {
         let cfg = Configs::for_profile(
-            BfvProfile::SyncDecInsecure64,
+            BfvProfile::SyncDecX3Insecure64,
             CiphernodesCommitteeSize::Minimum,
         )
         .unwrap();

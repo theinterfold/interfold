@@ -1367,7 +1367,7 @@ jobs:
         if: matrix.leg == 'sync-dkg-proofs'
         env:
           E3_ZK_PROVER_SKIP_FIXTURE_BUILD: '1'
-          E3_SYNC_CANDIDATE_PROFILE: sync-insecure-64
+          E3_SYNC_CANDIDATE_PROFILE: sync-x3-insecure-64
         run: |
           export E3_CUSTOM_BB="$(command -v bb)"
           cargo build --locked -p e3-zk-benchmarks --example sync_x3

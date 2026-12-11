@@ -280,7 +280,7 @@ fn verify_x3_proofs(
 
     let role = CircuitName::ThresholdShareDecryption;
     ensure!(proofs.len() == DEALERS.len(), "missing designated x3 proof");
-    // Rebuild solely from the verifier's sources. Never take a VK from the prover's output.
+    // Both the fresh x3 key and the archived rejection key are independent of the prover.
     let temp = tempfile::tempdir()?;
     let backend = ZkBackend::new(
         BBPath::Custom(bb.into()),
@@ -291,12 +291,22 @@ fn verify_x3_proofs(
     for profile in [cfg.profile, BfvProfile::SyncDecSecure8192] {
         let frozen = SynchronizedChildPins::for_profile(profile, cfg.committee)?.c6;
         let namespace = profile.artifacts_dir_for_committee(cfg.committee)?;
-        let job = CircuitJob::for_profile(root, role, profile)?;
-        let compiled = super::provenance::stage_profile(&job, &verifier, bb, role, profile)?;
-        ensure!(
-            fs::read(compiled.with_extension("vk_hash"))? == frozen.as_slice(),
-            "rebuilt {profile} C6 differs from its pin"
-        );
+        if profile.is_sync_x3() {
+            let job = CircuitJob::for_profile(root, role, profile)?;
+            let compiled = super::provenance::stage_profile(&job, &verifier, bb, role, profile)?;
+            ensure!(
+                fs::read(compiled.with_extension("vk_hash"))? == frozen.as_slice(),
+                "rebuilt {profile} C6 differs from its pin"
+            );
+        } else {
+            e3_zk_build::stage_archived_c6_vk(
+                root,
+                profile,
+                cfg.committee,
+                frozen.0,
+                &verifier.circuits_dir(role.synchronized_variant().unwrap(), &namespace),
+            )?;
+        }
         for (&owner, proof) in DEALERS.iter().zip(proofs) {
             let valid = verifier.verify_proof(proof, "x3-independent", owner.into(), &namespace)?;
             ensure!(

@@ -62,12 +62,12 @@ DKG `error1_variance <= 16` keeps `e0_bound = 2 * variance` (20 for both presets
 `q_i/2`; witness generation asserts this. Raising it enters a different uniform-sampler bound and
 requires reconsidering the assumption. C3 and user-data-encryption `k1` are non-centered `[0,t-1]`
 residues; Rust witnesses, Noir equations, and asymmetric quotient bounds must agree. The workspace
-pins a v0.6.0-based fhe.rs revision, with separate native decryption paths for SS and synchronized
-requests. Do not substitute synchronized partials or local noise for the SS statement. The additive
-smudging contract is `2^(lambda+1) * degree * B_C`, with preset/committee-specific bounds generated
-from the matching Rust sampler. The preset search (`crates/bfv/params/src/search`) sizes `q` with
-the same smudging bound and, for `b == 20`, `b_chi == 1`, and tabulated `d`, a lattice-estimator
-128-bit ceiling (`search::security`). Other inputs use the formula fallback and print a warning; see
+pins fhe.rs v0.8.0, with separate native decryption paths for SS and synchronized requests. Do not
+substitute synchronized partials or local noise for the SS statement. The additive smudging contract
+is `2^(lambda+1) * degree * B_C`, with preset/committee-specific bounds generated from the matching
+Rust sampler. The preset search (`crates/bfv/params/src/search`) sizes `q` with the same smudging
+bound and, for `b == 20`, `b_chi == 1`, and tabulated `d`, a lattice-estimator 128-bit ceiling
+(`search::security`). Other inputs use the formula fallback and print a warning; see
 [`crates/bfv/params/README.md`](../../crates/bfv/params/README.md) for the limitation;
 `search_reproduces_secure_presets` and `search_reproduces_insecure_presets` keep its moduli,
 plaintext moduli, and `ERROR1_VARIANCE` equal to the preset constants.
@@ -107,38 +107,31 @@ checks that each `BIT` covers its array. Bound-1 witnesses (C1 `sk`, C3 and user
 
 ## Synchronized PRF and experimental C6
 
-The [historical Noir gadget](../../circuits/lib/src/core/synchronized/prf.nr) consumes native
-power-basis rows. Its SAFE transcript uses zero-padded `fhe.rs/trbfv/prf/poseidon2/ctx` and
-`fhe.rs/trbfv/prf/poseidon2/eval` labels. The context absorbs the designated count, sorted one-based
-IDs, level and component count, then each component's CRT/ring dimensions and every native
-power-basis coefficient in ascending order, CRT-major. Synchronized ciphertexts have two components
-at level zero. Keys map from all 32 little-endian bytes modulo the BN254 scalar field. Evaluation
-squeezes one full field element per output coefficient, reduced as a canonical integer under that
-CRT modulus; it does not extract three residues from each field.
-
-New secure and rehearsal SyncDec work uses
-[`CommitmentX3`](https://github.com/gnosisguild/fhe.rs/pull/298). `pnpm test:sync-prf` compares
-individual owners' x3 masks to the pinned native implementation. Both implementations must select
-the correct incoming/outgoing keys from the authenticated bundle. In the
+Both secure and rehearsal C6 use the
+[x3 gadget](../../circuits/lib/src/core/synchronized/prf/x3.nr). `pnpm test:sync-prf` compares
+individual owners' masks to `CommitmentX3` in the locked fhe.rs. Directed keys come from the
+authenticated bundle and map from 32 little-endian bytes to the BN254 scalar field. In the
 [x3 transcript](../../circuits/experiments/sync-prf-x3/README.md), `ctx-cmt` absorbs
-`[|S|, S..., 0, 2, L, N, ciphertext_commitment]` after C6 opens the commitment to both components.
-`eval-x3` squeezes `ceil(N/3)` fields per CRT limb and writes their low base-q digits in ascending
-coefficient order. A group never crosses a limb boundary. For a full group, the circuit bounds the
-three digits and the high quotient and enforces `high*q³ + r2*q² + r1*q + r0 <= p-1` before
-accepting the field equality. Each tail digit uses canonical division. Directed outputs accumulate
-before one bounded reduction per coefficient.
+`[|S|, S..., 0, 2, L, N, ciphertext_commitment]` with sorted one-based owners after C6 opens the
+commitment to both components. `eval-x3` squeezes `ceil(N/3)` fields per CRT limb and writes their
+low base-q digits in ascending coefficient order. A group never crosses a limb boundary. For a full
+group, the circuit bounds the three digits and the high quotient and enforces
+`high*q³ + r2*q² + r1*q + r0 <= p-1` before accepting the field equality. Each tail digit uses
+canonical division. Directed outputs accumulate before one bounded reduction per coefficient.
 
-This changes each owner's mask and the C6 VK, while preserving the public ABI. The disabled
-`sync-x3-secure-8192` and `sync-x3-insecure-64` definitions select x3 by the request's full
-configuration ID. The decryption wrapper selects both the C6 and C7 pins by that ID. C6 binds the ID
-in its compiled statement; C7 does not use it and can share a VK across configuration IDs. Archived
-proofs keep their original suite and pins; retired profiles cannot generate new shares. Activation
-requires review of the mapping bias across all outputs and queries: for a full group, `m = q³`,
-`r = p mod m`, and the distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed field. The
-review budget assumes **one ciphertext decrypted per DKG key**, including across restart or
-takeover. Replaying a saved contribution for the same ciphertext and designated owners is not a new
-query. Changing the decryptor set is a new query, as is changing the ciphertext; either requires a
-separate bound. Cancellation of final shares cannot establish individual-mask parity.
+The [archived pre-x3 proofs](../../circuits/qualification/README.md) instead used `ctx`/`eval` with
+native coefficient rows and one squeezed field per coefficient. This changes each owner's mask and
+the C6 VK, while preserving the public ABI. The disabled `sync-x3-secure-8192` and
+`sync-x3-insecure-64` definitions select x3 by the request's full configuration ID. The decryption
+wrapper selects both the C6 and C7 pins by that ID. C6 binds the ID in its compiled statement; C7
+does not use it and can share a VK across configuration IDs. Archived proofs keep their original
+suite and pins; retired profiles cannot generate new shares. Activation requires review of the
+mapping bias across all outputs and queries: for a full group, `m = q³`, `r = p mod m`, and the
+distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed field. The review budget assumes
+**one ciphertext decrypted per DKG key**, including across restart or takeover. Replaying a saved
+contribution for the same ciphertext and designated owners is not a new query. Changing the
+decryptor set is a new query, as is changing the ciphertext; either requires a separate bound.
+Cancellation of final shares cannot establish individual-mask parity.
 
 Full-field quotient hints must reconstruct an integer in `[0, p-1]`, not just the same scalar-field
 value. At the maximal quotient, the remainder must also be at most `(p-1) % q`; ordinary quotient
@@ -153,7 +146,7 @@ the first ten decrypt. Both child pins are checked against separately built keys
 the graph to a signed key publication or a mined request, or qualify repeated decryption.
 
 The disabled
-[`sync-insecure-64/minimum` C6](../../circuits/bin/synchronized/threshold/share_decryption/src/main.nr)
+[`sync-x3-insecure-64/minimum` C6](../../circuits/bin/synchronized/threshold/share_decryption/src/main.nr)
 opens the full C4 SK and bidirectional H-wide bundle. It derives the one-based PRF/Shamir set from
 the first T+1 rows of the public, strictly ordered zero-based H roster. Only a designated owner may
 contribute. C6 opens both components of the level-zero ciphertext and directly checks every native
