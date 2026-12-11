@@ -271,10 +271,13 @@ mod tests {
         let root = temp.path();
         crate::tests::seed_sync_sources(&repo, root);
         for (input, replacement) in [
-            ("circuits/experiments/sync-prf-x3/x3.nr", "changed PRF"),
             (
-                "circuits/experiments/sync-prf-x3/stage.py",
-                "# changed staging",
+                "circuits/lib/src/core/synchronized/prf/x3.nr",
+                "changed PRF",
+            ),
+            (
+                "crates/zk/build/src/synchronized_x3.rs",
+                "// changed staging",
             ),
             (
                 "circuits/bin/synchronized_secure/threshold/share_decryption/src/main.nr",

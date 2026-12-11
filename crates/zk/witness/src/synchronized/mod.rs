@@ -24,6 +24,15 @@ fn invalid(message: &str) -> WitnessError {
     WitnessError::Other(message.into())
 }
 
+fn require_x3(config: &Configs) -> Result<(), WitnessError> {
+    if !config.profile.is_sync_x3() {
+        return Err(invalid(
+            "new synchronized decryption requires the x3 request profile",
+        ));
+    }
+    Ok(())
+}
+
 fn owner(config: &Configs, id: u32) -> Result<(), WitnessError> {
     if id as usize >= config.committee.values().n {
         return Err(invalid("party is outside the synchronized committee"));

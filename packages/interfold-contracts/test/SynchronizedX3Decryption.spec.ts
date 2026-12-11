@@ -19,13 +19,21 @@ const committee = process.env.E3_SYNC_CANDIDATE_COMMITTEE ?? "micro";
   function () {
     it("verifies the sum and rejects a substituted legacy C6 pin or plaintext", async () => {
       const profile = process.env.E3_SYNC_CANDIDATE_PROFILE;
-      if (profile !== "sync-insecure-64" && profile !== "sync-secure-8192")
+      if (
+        profile !== "sync-x3-insecure-64" &&
+        profile !== "sync-x3-secure-8192" &&
+        profile !== "sync-insecure-64" &&
+        profile !== "sync-secure-8192"
+      )
         throw new Error("Select the expected synchronized profile");
       if (committee !== "micro" && committee !== "small")
         throw new Error("Select Micro or Small");
       // Secure Small has no legacy C6 key. The degree-64 Small key has the same public layout.
+      const secure = profile.endsWith("secure-8192");
       const legacyProfile =
-        committee === "small" ? "sync-insecure-64" : profile;
+        secure && committee === "micro"
+          ? "sync-secure-8192"
+          : "sync-insecure-64";
       const manifest = JSON.parse(
         readFileSync(
           `../../circuits/qualification/${legacyProfile}/${committee}/manifest.json`,
@@ -68,10 +76,24 @@ const committee = process.env.E3_SYNC_CANDIDATE_COMMITTEE ?? "micro";
         ...Array(width - 1).fill(0n),
       ]);
       expect(fields[0]).not.to.equal(legacyC6.vkHash);
+      if (profile.startsWith("sync-x3-")) {
+        const name = secure ? committee : `insecure-64-${committee}`;
+        const pins = JSON.parse(
+          readFileSync(
+            `../../circuits/experiments/sync-prf-x3/request-pins/${name}.json`,
+            "utf8",
+          ),
+        );
+        expect([pins.profile, pins.committee]).to.deep.equal([
+          profile,
+          committee,
+        ]);
+        expect(fields.slice(0, 2)).to.deep.equal([pins.c6, pins.c7]);
+      }
       const verify = (inputs: string[]) =>
         verifier.getFunction("verify").staticCall(proof, inputs);
       expect(await verify(fields)).to.equal(true);
-      if (profile === legacyProfile) {
+      if (!secure || committee === "micro") {
         expect(fields[1]).to.equal(c7.vkHash);
       } else {
         await expect(verify(fields.with(1, c7.vkHash))).to.be.revert(ethers);

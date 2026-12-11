@@ -430,7 +430,7 @@ fn synchronized_sources_and_targets_are_isolated_and_missing_descendants_never_f
     let before = snapshot(root);
     let selection = configuration::prepare_profile(
         root,
-        BfvProfile::SyncDecInsecure64,
+        BfvProfile::SyncDecX3Insecure64,
         CiphernodesCommitteeSize::Minimum,
         false,
     )
@@ -1185,6 +1185,8 @@ fn full_source_checks_detect_stale_missing_and_wrong_alias_declarations_without_
 }
 
 pub(crate) fn seed_sync_sources(repo: &Path, root: &Path) {
+    let staging = "crates/zk/build/src/synchronized_x3.rs";
+    write(root, staging, fs::read(repo.join(staging)).unwrap());
     for path in [
         "circuits/lib",
         "circuits/bin/synchronized",

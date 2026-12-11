@@ -16,7 +16,9 @@ pub use artifacts::{
     bin_current, checksums as write_checksums, dist_current, read_active_stamp, stage_bin, Stamp,
 };
 pub use identity::{checksum, toolchain as pinned_toolchain, x3_request_provenance};
-pub use synchronized_candidate::{publication_keys, publication_pins, recorded_dkg_pins};
+pub use synchronized_candidate::{
+    publication_keys, publication_pins, recorded_dkg_pins, stage_archived_c6_vk,
+};
 pub use toolchain::{pinned_noir_version, reports_version};
 
 use anyhow::{bail, Context, Result};

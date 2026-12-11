@@ -1,7 +1,0 @@
-[package]
-name = "sync_leaf"
-type = "bin"
-authors = []
-
-[dependencies]
-lib = { path = "lib" }

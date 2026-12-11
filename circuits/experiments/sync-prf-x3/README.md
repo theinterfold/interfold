@@ -6,11 +6,10 @@ witness and public ABI with the
 New synchronized selections use the x3 request identity for the selected degree. An archived pre-x3
 `sync-secure-8192/minimum` proof still identifies its original transcript and verifier.
 
-The frozen artifact checksum includes Noir source text and debug metadata as well as ACIR. To keep
-it reproducible, `stage.py` copies the canonical entry point and library to a new directory and
-replaces just the C6 mask call there. The replacement consumes the ciphertext commitment already
-checked by C6. `python3 stage.py sync-secure-8192 NEW_DIRECTORY` stages the **offline** Minimum leaf
-with its historical configuration ID. Use the request-pins command below for the x3 request ID.
+The [shared C6](../../lib/src/core/synchronized/threshold_decryption.nr) calls x3 directly on the
+ciphertext commitment it has opened. The request builder copies that library and renders the
+selected committee's configuration IDs; it does not replace any code. Historical artifact checksums
+also cover Noir source text and debug metadata. Use the archived verifier keys for pre-x3 proofs.
 
 ## Disabled x3 request definitions
 
@@ -57,10 +56,10 @@ Secure Medium has its own request ID, 256-bit key transport and a 145-bit C6 noi
 shifted). The first compile stopped at the 32 GiB guard. A later run at `76fa4138` under a 42 GiB
 guard compiled and keyed the unchunked C6 (`logN = 25`); owner 0's 14,656-byte proof verified with
 all 44 public fields. The [secure Medium record](request-pins/medium.json) binds that C6 key, C7, C5
-and the signed-DKG tree to the same request ID. `request-pins sync-x3-secure-8192` with
-`--committee medium` took 49m 40s under a 42 GiB guard. It peaked at 38.72 GiB, above the example
-guard's 32 GiB limit. The rebuilt C6 key is byte-identical to the archived key and verified the
-saved proof. This run generated no new proofs.
+and the signed-DKG tree to the same request ID. The
+[key build on #2616](https://github.com/theinterfold/interfold/pull/2616) took 49m 40s under a 42
+GiB guard, peaking at 38.72 GiB. It reproduced the archived C6 key byte for byte and used it to
+verify the saved proof. Running `request-pins` by itself derives keys; it does not replay a proof.
 
 ### Small signed-DKG publication
 
@@ -116,8 +115,7 @@ Micro has nine parties. Its five designated decryptors (zero-based `[0,5,6,7,8]`
 library: the outer reads the degree-64 module's `T` and C6 row width even for a secure proof.
 `verify` starts with fresh sources and replays the seven exported proofs without witnesses. It
 checks the ordered rows, all 50 plaintext coefficients, both outer child pins, and rejection of each
-x3 C6 by the independently rebuilt legacy Micro key from
-[#2598](https://github.com/theinterfold/interfold/pull/2598).
+x3 C6 by the archived Micro key from [#2598](https://github.com/theinterfold/interfold/pull/2598).
 
 With the pinned Nargo and bb, run from the repository root:
 
@@ -125,7 +123,7 @@ With the pinned Nargo and bb, run from the repository root:
 export E3_CUSTOM_BB="$(command -v bb)" E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1
 pnpm test:sync-prf --micro-x3  # compare every owner's entire mask at both degrees
 cargo build --locked --release -p e3-zk-benchmarks --example sync_x3
-export E3_SYNC_CANDIDATE_PROFILE=sync-insecure-64  # or sync-secure-8192
+export E3_SYNC_CANDIDATE_PROFILE=sync-x3-insecure-64  # or sync-x3-secure-8192
 export E3_MICRO_X3_EXPORT="$PWD/micro-x3-$E3_SYNC_CANDIDATE_PROFILE"  # must be new
 for action in prove verify; do
   python3 scripts/circuits/guard-proof-rss.py target/release/examples/sync_x3 \
@@ -133,9 +131,11 @@ for action in prove verify; do
 done
 ```
 
-The export contains public proofs, signals, sample commitments, the outer VK and `bb gates` output.
-Witness time includes reading the compiled circuit and converting the prepared inputs; proving time
-measures the BB adapter separately. Neither measures request latency.
+For an x3 export made before the request IDs existed, pass its original `sync-insecure-64` or
+`sync-secure-8192` identity to `verify`. `prove` only accepts x3 request profiles. The export
+contains public proofs, signals, sample commitments, the outer VK and `bb gates` output. Witness
+time includes reading the compiled circuit and converting the prepared inputs; proving time measures
+the BB adapter separately. Neither measures request latency.
 
 To replay the public outer proof on an in-process EVM with solc 0.8.28:
 
@@ -159,9 +159,9 @@ prepends two child VK hashes. The four remaining dealers do not produce decrypti
 export E3_CUSTOM_BB="$(command -v bb)" E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1
 pnpm test:sync-prf --small-x3
 cargo build --locked --release -p e3-zk-benchmarks --example sync_x3
-export E3_SYNC_CANDIDATE_COMMITTEE=small E3_SYNC_CANDIDATE_PROFILE=sync-insecure-64  # or sync-secure-8192
+export E3_SYNC_CANDIDATE_COMMITTEE=small E3_SYNC_CANDIDATE_PROFILE=sync-x3-insecure-64  # or sync-x3-secure-8192
 export E3_X3_EXPORT="$PWD/small-x3-$E3_SYNC_CANDIDATE_PROFILE"  # must be new
-if [[ "$E3_SYNC_CANDIDATE_PROFILE" == sync-secure-8192 ]]; then
+if [[ "$E3_SYNC_CANDIDATE_PROFILE" == sync-x3-secure-8192 ]]; then
   export BB_MSM_LEGACY=1
 fi
 for action in prove verify; do
@@ -185,7 +185,5 @@ the legacy C6 used for rejection and the generic Small outer used at both degree
 [legacy C6](https://github.com/theinterfold/interfold/pull/2598) needed 26 rounds; bb 6.0.0
 supports 25. There is no same-profile legacy key or secure Small legacy decryption manifest. On a
 secure replay the degree-64 Small legacy C6 is a **cross-profile** rejection control; the secure C7
-pin comes from rebuilding the secure source.
-
-The mask probe also checks that the pinned **same-profile** legacy mask differs from x3 for every
-designated owner, holding the keys, set and ciphertext fixed.
+pin comes from rebuilding the secure source. Current exports also check both child keys against the
+selected x3 request record.

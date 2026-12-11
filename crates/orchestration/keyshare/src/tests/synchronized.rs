@@ -45,7 +45,7 @@ mod publication;
 mod recovery;
 pub(super) use recovery::x3_actor_request;
 
-const PROFILE: BfvProfile = BfvProfile::SyncDecInsecure64;
+const PROFILE: BfvProfile = BfvProfile::SyncDecX3Insecure64;
 const COMMITTEE: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Minimum;
 const DEALERS: [u64; 2] = [0, 2];
 
@@ -1277,50 +1277,13 @@ fn request_prover(
     let directory = tempfile::tempdir()?;
     let artifact_root = directory.path().join("artifacts");
     let namespace = artifact_root.join(profile.artifacts_dir_for_committee(committee)?);
-    let x3 = profile
-        .is_sync_x3()
-        .then(|| e3_zk_build::synchronized_x3::StagedSources::new(&root, committee, profile, true))
-        .transpose()?;
-    let lib = root.join("circuits/lib");
+    let sources = e3_zk_build::synchronized_x3::StagedSources::new(&root, committee, profile)?;
     // Explicit proof variants in private temporary artifacts, not an installable archive.
     for circuit in circuits {
         let variant = circuit
             .synchronized_variant()
             .context("not a synchronized proof role")?;
-        if let Some(sources) = &x3 {
-            sources.compile(&bb, &namespace.join(variant.as_str()), profile, *circuit)?;
-            continue;
-        }
-        let package = directory.path().join(circuit.dir_path());
-        eprintln!("Preparing {profile} {circuit}");
-        fs::create_dir_all(package.join("src"))?;
-        let source = root.join("circuits/bin").join(
-            circuit
-                .source_path(profile)
-                .context("missing sync source")?,
-        );
-        let mut manifest: toml::Value =
-            toml::from_str(&fs::read_to_string(source.join("Nargo.toml"))?)?;
-        manifest["package"]["name"] = toml::Value::String("sync_runtime_leaf".into());
-        manifest["dependencies"]["lib"]["path"] = toml::Value::String(lib.to_string_lossy().into());
-        fs::write(package.join("Nargo.toml"), toml::to_string(&manifest)?)?;
-        fs::copy(source.join("src/main.nr"), package.join("src/main.nr"))?;
-        run(Command::new("nargo").arg("compile").current_dir(&package))?;
-        let target = namespace.join(variant.as_str()).join(circuit.dir_path());
-        fs::create_dir_all(&target)?;
-        let json = target.join(format!("{}.json", circuit.as_str()));
-        fs::copy(package.join("target/sync_runtime_leaf.json"), &json)?;
-        run(Command::new(&bb)
-            .args(["write_vk", "-t", variant.verifier_target(), "-b"])
-            .arg(&json)
-            .arg("-o")
-            .arg(package.join("keys")))?;
-        for suffix in ["vk", "vk_hash"] {
-            fs::copy(
-                package.join("keys").join(suffix),
-                target.join(format!("{}.{suffix}", circuit.as_str())),
-            )?;
-        }
+        sources.compile(&bb, &namespace.join(variant.as_str()), *circuit)?;
     }
     let prover = ZkProver::new(&ZkBackend::new(
         BBPath::Custom(bb),

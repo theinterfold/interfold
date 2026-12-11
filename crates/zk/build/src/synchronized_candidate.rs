@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! DKG verifier pins for archived Minimum graphs and privately built x3 graphs.
+//! Verifier material for archived synchronized graphs and privately built x3 graphs.
 use alloy_primitives::{B256, U256};
 use anyhow::{ensure, Context, Result};
 use ark_ff::PrimeField;
@@ -8,9 +8,36 @@ use e3_committee::CiphernodesCommitteeSize::{self, Minimum};
 use e3_fhe_params::BfvProfile;
 use e3_zk_config::CircuitName;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::{collections::HashMap, fs, path::Path};
 
 type BuiltKeys = HashMap<CircuitName, (Vec<u8>, [u8; 32])>;
+
+/// Stage only the historical public key for a rejection control; no legacy circuit is needed.
+pub fn stage_archived_c6_vk(
+    root: &Path,
+    profile: BfvProfile,
+    committee: CiphernodesCommitteeSize,
+    expected_hash: [u8; 32],
+    recursive_dir: &Path,
+) -> Result<()> {
+    let path = root
+        .join("circuits/qualification")
+        .join(profile.name())
+        .join(committee.as_str())
+        .join("c6.vk");
+    let fields =
+        fs::read(&path).with_context(|| format!("Read archived C6 key {}", path.display()))?;
+    e3_zk_witness::synchronized::provenance::VerificationKey {
+        fields: &fields,
+        hash: expected_hash,
+    }
+    .validate_recursive_honk()?;
+    let role = CircuitName::ThresholdShareDecryption;
+    let directory = recursive_dir.join(role.dir_path());
+    fs::create_dir_all(&directory)?;
+    fs::write(directory.join(format!("{}.vk", role.as_str())), fields)?;
+    Ok(())
+}
 
 fn recorded_dkg_manifest(profile: BfvProfile) -> Result<Value> {
     let json = match profile {
