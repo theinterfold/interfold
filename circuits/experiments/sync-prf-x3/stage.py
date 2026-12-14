@@ -29,10 +29,12 @@ def stage(mode: str, dest: Path) -> None:
     if any(dest.iterdir()):
         raise FileExistsError(f"staging requires a new or empty directory: {dest}")
 
-    lib = dest if mode == "lib" else dest / "lib"
+    lib = dest if mode in ("lib", "legacy-lib") else dest / "lib"
     lib.mkdir(exist_ok=True)
     shutil.copyfile(source / "Nargo.toml", lib / "Nargo.toml")
     shutil.copytree(source / "src", lib / "src")
+    if mode == "legacy-lib":
+        return
     (lib / statement).write_text(original.replace(legacy, x3))
     prf = lib / statement.parent / "prf.nr"
     with prf.open("a") as out:
@@ -50,7 +52,7 @@ def stage(mode: str, dest: Path) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["lib", *PROFILES])
+    parser.add_argument("mode", choices=["lib", "legacy-lib", *PROFILES])
     parser.add_argument("destination", type=Path)
     args = parser.parse_args()
     stage(args.mode, args.destination)
