@@ -144,7 +144,7 @@ impl Configs {
         Self::new(profile, committee, &threshold, &transport)
     }
 
-    /// Path imported by the circuit entry points. Render x3 only into a privately staged library.
+    /// Path imported by the circuit entry points for this degree.
     pub fn source_path(&self) -> String {
         let module = match self.profile {
             BfvProfile::SyncDecX3Insecure64 => BfvProfile::SyncDecInsecure64,

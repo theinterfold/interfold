@@ -8,7 +8,7 @@ use e3_events::Proof;
 use e3_fhe_params::{BfvPreset, BfvProfile};
 use e3_zk_build::synchronized_x3::{build_request_dkg, StagedSources};
 use e3_zk_config::{
-    synchronized::{public_signals::PublicSignals, Configs},
+    synchronized::{public_signals::PublicSignals, verifier::X3RequestPins, Configs},
     CircuitName::{
         self, DecryptedSharesAggregation as C7, DecryptionAggregator as Outer,
         ThresholdShareDecryption as C6,
@@ -31,7 +31,6 @@ use std::{
 };
 
 const X3: &str = "x3";
-const LEGACY: &str = "legacy";
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum Action {
@@ -77,22 +76,12 @@ struct Circuit {
 }
 
 impl Circuit {
-    fn compile(
-        sources: &StagedSources,
-        prover: &ZkProver,
-        namespace: &str,
-        profile: BfvProfile,
-        role: CircuitName,
-    ) -> Result<Self> {
+    fn compile(sources: &StagedSources, prover: &ZkProver, role: CircuitName) -> Result<Self> {
         let variant = role
             .synchronized_variant()
             .context("missing verifier target")?;
-        let compiled = sources.compile(
-            prover.bb_binary(),
-            &prover.circuits_dir(variant, namespace),
-            profile,
-            role,
-        )?;
+        let compiled =
+            sources.compile(prover.bb_binary(), &prover.circuits_dir(variant, X3), role)?;
         let key = fs::read(compiled.with_extension("vk"))?;
         let hash = fs::read(compiled.with_extension("vk_hash"))?
             .try_into()
@@ -105,7 +94,7 @@ impl Circuit {
         })
     }
 
-    fn check_legacy_pin(&self, legacy_manifest: &Value, same_key: bool) -> Result<()> {
+    fn check_legacy_pin(&self, legacy_manifest: &Value, same_key: bool) -> Result<[u8; 32]> {
         let role = self.role;
         let variant = role.synchronized_variant().unwrap();
         let pin = legacy_manifest["circuits"]
@@ -129,7 +118,12 @@ impl Circuit {
                 && (digest == legacy_digest) == same_key,
             "unexpected {role} key relative to the legacy manifest"
         );
-        Ok(())
+        let mut hash = [0; 32];
+        hex::decode_to_slice(
+            legacy_hash.strip_prefix("0x").context("invalid VK hash")?,
+            &mut hash,
+        )?;
+        Ok(hash)
     }
 
     fn child_key(&self) -> VerificationKey<'_> {
@@ -195,8 +189,8 @@ fn read_proof(prover: &ZkProver, file: &Path, role: CircuitName) -> Result<Proof
 fn request_pins(root: &Path, prover: &ZkProver, cfg: &Configs, output: &Path) -> Result<()> {
     ensure!(!output.exists(), "request-pins requires a new JSON file");
     let provenance = e3_zk_build::x3_request_provenance(root, cfg.profile, cfg.committee)?;
-    let sources = StagedSources::new(root, cfg.committee, cfg.profile, true)?;
-    let compile = |role| Circuit::compile(&sources, prover, X3, cfg.profile, role);
+    let sources = StagedSources::new(root, cfg.committee, cfg.profile)?;
+    let compile = |role| Circuit::compile(&sources, prover, role);
     let hash = |value: [u8; 32]| format!("0x{}", hex::encode(value));
     let child_pin = |role| -> Result<_> {
         let circuit = compile(role)?;
@@ -250,12 +244,12 @@ fn main() -> Result<()> {
         );
     }
     let root = e3_zk_prover::test_utils::workspace_root();
-    let cfg = match action {
-        Action::RequestPins | Action::RequestDkg => {
-            ensure!(profile.is_sync_x3(), "expected the x3 request profile");
-            Configs::for_profile(profile, committee)?
-        }
-        Action::Prove | Action::Verify => Configs::for_offline_candidate(profile, committee)?,
+    let cfg = if action == Action::Verify && !profile.is_sync_x3() {
+        // The first offline x3 graphs predate the x3 request IDs.
+        Configs::for_offline_candidate(profile, committee)?
+    } else {
+        ensure!(profile.is_sync_x3(), "expected the x3 request profile");
+        Configs::for_profile(profile, committee)?
     };
     let bb =
         std::env::var_os("E3_CUSTOM_BB").context("set E3_CUSTOM_BB to the pinned bb executable")?;
@@ -283,6 +277,13 @@ fn main() -> Result<()> {
     if action == Action::RequestPins {
         return request_pins(root, &prover, &cfg, &directory);
     }
+    ensure!(
+        matches!(
+            committee,
+            CiphernodesCommitteeSize::Micro | CiphernodesCommitteeSize::Small
+        ),
+        "offline proof exports require Micro or Small"
+    );
     let roster = candidate_roster(committee)?;
     let owners = &roster[..=committee.values().threshold];
     if action == Action::Prove {
@@ -292,11 +293,11 @@ fn main() -> Result<()> {
     }
     // Secure Small's legacy C6 exceeds bb's 25-round shape. Its degree-64 sibling has the
     // same public width and outer, and a real historical legacy key for a substitution control.
-    let legacy_profile = match (committee, profile) {
-        (CiphernodesCommitteeSize::Small, BfvProfile::SyncDecSecure8192) => {
-            BfvProfile::SyncDecInsecure64
+    let legacy_profile = match (committee, profile.threshold_preset()) {
+        (CiphernodesCommitteeSize::Micro, BfvPreset::SecureThreshold8192) => {
+            BfvProfile::SyncDecSecure8192
         }
-        _ => profile,
+        _ => BfvProfile::SyncDecInsecure64,
     };
     let manifest: Value = serde_json::from_slice(&fs::read(
         root.join("circuits/qualification")
@@ -318,18 +319,22 @@ fn main() -> Result<()> {
                     .to_string(),
         "mismatched legacy comparison manifest or toolchain"
     );
-    let x3_lib = StagedSources::new(root, committee, BfvProfile::SyncDecSecure8192, true)?;
-    let c6 = Circuit::compile(&x3_lib, &prover, X3, profile, C6)?;
-    c6.check_legacy_pin(&manifest, false)?;
-    // C7 and the outer do not use the PRF. Rebuild them from the canonical library on replay.
-    let lib = if action == Action::Verify {
-        StagedSources::new(root, committee, BfvProfile::SyncDecSecure8192, false)?
-    } else {
-        x3_lib
-    };
-    let c7 = Circuit::compile(&lib, &prover, X3, profile, C7)?;
-    c7.check_legacy_pin(&manifest, legacy_profile == profile)?;
-    let outer = Circuit::compile(&lib, &prover, X3, profile, Outer)?;
+    let lib = StagedSources::new(root, committee, profile)?;
+    let c6 = Circuit::compile(&lib, &prover, C6)?;
+    let legacy_c6 = c6.check_legacy_pin(&manifest, false)?;
+    let c7 = Circuit::compile(&lib, &prover, C7)?;
+    c7.check_legacy_pin(
+        &manifest,
+        legacy_profile.threshold_preset() == profile.threshold_preset(),
+    )?;
+    if profile.is_sync_x3() {
+        let pins = X3RequestPins::for_profile(profile, committee)?.children;
+        ensure!(
+            c6.hash == pins.c6.0 && c7.hash == pins.c7.0,
+            "wrong request child keys"
+        );
+    }
+    let outer = Circuit::compile(&lib, &prover, Outer)?;
     outer.check_legacy_pin(&manifest, true)?;
     let owner_path = |id| directory.join(format!("c6-owner-{id}.json"));
     let c7_path = directory.join("c7.json");
@@ -364,15 +369,20 @@ fn main() -> Result<()> {
         let root_proof = outer.prove(&prover, input, &outer_path)?;
         (aggregate, root_proof)
     } else {
-        let legacy = Circuit::compile(&lib, &prover, LEGACY, legacy_profile, C6)?;
-        legacy.check_legacy_pin(&manifest, true)?;
+        let archived = "archived";
+        e3_zk_build::stage_archived_c6_vk(
+            root,
+            legacy_profile,
+            committee,
+            legacy_c6,
+            &prover.circuits_dir(C6.synchronized_variant().unwrap(), archived),
+        )?;
         for &owner in owners {
             let proof = read_proof(&prover, &owner_path(owner), C6)?;
             ensure!(
-                !prover.verify_proof(&proof, "legacy-rejection", owner.into(), LEGACY)?,
-                "legacy C6 accepted owner {owner}"
+                !prover.verify_proof(&proof, "archived-rejection", owner.into(), archived)?,
+                "archived C6 accepted owner {owner}"
             );
-            eprintln!("owner {owner}: verified with rebuilt x3 C6; rejected by rebuilt {legacy_profile}/{committee} legacy C6");
             partials.push(proof);
         }
         (

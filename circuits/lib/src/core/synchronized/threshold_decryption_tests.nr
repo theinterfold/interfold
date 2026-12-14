@@ -46,7 +46,7 @@ impl Case {
             shifted,
             [[0; 8]; 2],
             product,
-            [257, 769],
+            [577, 769], // Like the request presets, both CRT primes have SHARE_BIT bits.
             [1, 2],
             7,
         );

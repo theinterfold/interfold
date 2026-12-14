@@ -44,6 +44,7 @@ impl Opening<'_> {
         // Metadata from upstream DecryptionShare::into_parts, in one-based coordinates.
         (d, native_owner, coordinates): (&Poly<PowerBasis>, usize, &[usize]),
     ) -> Result<Value, WitnessError> {
+        super::require_x3(config)?;
         dealers(config, self.roster)?;
         let values = config.committee.values();
         let designated = &self.roster[..=values.threshold];

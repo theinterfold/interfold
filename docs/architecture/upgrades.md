@@ -73,20 +73,21 @@ protocol 7 does not satisfy this cutover; the source's compiled values are expli
 from SemVer.
 
 Sampler/smudging/BFV validation and non-centered C3/user-encryption/CRISP k1 scale change witnesses
-and bounds. That cutover used fhe.rs v0.4.2; the workspace now pins a v0.6.0-based revision with
-both native decryption features compiled. Production 10/2 deployments shipped with synchronized
-admission disabled. Node, client configuration IDs, circuit archives, and OpenVM guest/receipt
-identity must match; v1–v4 requests cannot be treated as v5. Runtime/SDK tooling reject old
-configuration IDs for new requests.
+and bounds. That cutover used fhe.rs v0.4.2; the workspace now pins v0.8.0 with both native
+decryption features compiled. Production 10/2 deployments shipped with synchronized admission
+disabled. Node, client configuration IDs, circuit archives, and OpenVM guest/receipt identity must
+match; v1–v4 requests cannot be treated as v5. Runtime/SDK tooling reject old configuration IDs for
+new requests.
 
-The workspace and OpenVM template currently pin
-[`7a9d87d`](https://github.com/gnosisguild/fhe.rs/pull/298) for review. In addition to the x3
-transcript, it changes the Barrett carry calculation in `Modulus::lazy_reduce_u128`, which SS uses
-too, and refactors the legacy synchronized context and evaluation. The SS arithmetic and legacy
-transcript need upstream review independently of x3 proof conformance. Before release, verify that
-the published `v0.8.0` contains the reviewed changes relative to `v0.7.0`, then switch the workspace
-and template manifests together with the root, template and guest lockfiles. Rebuild and stamp
-release pairs against the final workspace lockfile. Do not ship the template at the PR head.
+The workspace, template and guest lock the published
+[fhe.rs v0.8.0](https://github.com/gnosisguild/fhe.rs/releases/tag/v0.8.0) at `e454a38f`. It
+includes the
+[reviewed x3 transcript and Barrett carry fix](https://github.com/gnosisguild/fhe.rs/pull/298); the
+Barrett reduction is also used by SS. Interfold explicitly selects `CommitmentX3` for synchronized
+decryption. SS clients and the guest do not enable synchronized decryption. Historical request IDs
+and verifier keys remain valid for replay. Source-bound release pairs must be rebuilt against the
+final workspace lockfile. A guest rebuilt from the new lockfile needs its own executable/receipt
+identity check before rollout.
 
 **Mainnet parameter-set index 1 remains the previous secure tuple.** v0.19 registered its secure
 tuple at index **2** in the paused/drained governance batch; never overwrite/reinterpret old E3

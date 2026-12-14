@@ -74,7 +74,6 @@ pub struct Sample {
 impl Sample {
     pub fn generate(cfg: &Configs) -> Result<Self> {
         ensure!(cfg.committee == CiphernodesCommitteeSize::Minimum);
-        request_prf(cfg.profile)?;
         Self::generate_for(cfg, &OWNERS)
     }
 
@@ -88,6 +87,7 @@ impl Sample {
     }
 
     fn generate_for(cfg: &Configs, roster: &'static [u32]) -> Result<Self> {
+        request_prf(cfg.profile)?;
         let committee = cfg.committee.values();
         ensure!(committee.h == roster.len() && committee.threshold < roster.len());
         let owners = &roster[..=committee.threshold];
@@ -371,8 +371,8 @@ mod tests {
 
     #[test]
     fn small_opens_fourteen_dealers_but_only_ten_designated_partials() -> Result<()> {
-        let cfg = Configs::for_offline_candidate(
-            BfvProfile::SyncDecInsecure64,
+        let cfg = Configs::for_profile(
+            BfvProfile::SyncDecX3Insecure64,
             CiphernodesCommitteeSize::Small,
         )?;
         let sample = Sample::candidate_x3(&cfg)?;
@@ -413,7 +413,12 @@ mod tests {
 
     #[test]
     fn micro_x3_prepares_five_distinct_native_partials_for_the_sum() -> Result<()> {
-        let cfg = Configs::for_micro_candidate(BfvProfile::SyncDecInsecure64)?;
+        let legacy = Configs::for_micro_candidate(BfvProfile::SyncDecInsecure64)?;
+        assert!(Sample::micro_x3(&legacy).is_err());
+        let cfg = Configs::for_profile(
+            BfvProfile::SyncDecX3Insecure64,
+            CiphernodesCommitteeSize::Micro,
+        )?;
         let sample = Sample::micro_x3(&cfg)?;
         let openings = (0..5)
             .map(|slot| sample.c6_inputs(&cfg, slot))

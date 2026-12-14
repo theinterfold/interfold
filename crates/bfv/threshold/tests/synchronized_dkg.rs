@@ -52,7 +52,7 @@ use std::{
     process::{Command, Output},
 };
 
-const PROFILE: BfvProfile = BfvProfile::SyncDecInsecure64;
+const PROFILE: BfvProfile = BfvProfile::SyncDecX3Insecure64;
 const BINDING: SetupBinding = [0x2456, u128::MAX - 7];
 const DEALERS: [u32; 2] = [0, 2];
 
@@ -453,7 +453,7 @@ fn native_transport_and_typed_openings_bind_full_committee_slots() -> Result<()>
 
 struct CircuitJob {
     directory: tempfile::TempDir,
-    _library: Option<e3_zk_build::synchronized_x3::StagedSources>,
+    _library: e3_zk_build::synchronized_x3::StagedSources,
 }
 
 fn run(command: &mut Command) -> Result<Output> {
@@ -488,20 +488,12 @@ impl CircuitJob {
 
     fn for_profile(root: &Path, role: CircuitName, profile: BfvProfile) -> Result<Self> {
         let directory = tempfile::tempdir()?;
-        let library = profile
-            .is_sync_x3()
-            .then(|| {
-                e3_zk_build::synchronized_x3::StagedSources::new(
-                    root,
-                    CiphernodesCommitteeSize::Minimum,
-                    profile,
-                    true,
-                )
-            })
-            .transpose()?;
-        let lib = library
-            .as_ref()
-            .map_or_else(|| root.join("circuits/lib"), |s| s.library());
+        let library = e3_zk_build::synchronized_x3::StagedSources::new(
+            root,
+            CiphernodesCommitteeSize::Minimum,
+            profile,
+        )?;
+        let lib = library.library();
         fs::create_dir(directory.path().join("src"))?;
         let source = root
             .join("circuits/bin")

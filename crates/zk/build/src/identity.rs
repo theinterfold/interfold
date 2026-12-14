@@ -29,12 +29,7 @@ const SOURCE_DIRS: &[&str] = &[
     "crates/polynomial/fhe-adapter/src",
     "crates/safe/src",
 ];
-const X3_STAGE: &str = "circuits/experiments/sync-prf-x3/stage.py";
-const X3_PRF: &str = "circuits/experiments/sync-prf-x3/x3.nr";
 const SOURCE_FILES: &[&str] = &[
-    X3_STAGE,
-    X3_PRF,
-    "circuits/experiments/sync-prf-x3/Nargo.toml.in",
     "circuits/lib/Nargo.toml",
     "circuits/lib/src/lib.nr",
     "circuits/lib/src/configs/mod.nr",
@@ -234,8 +229,7 @@ pub(super) fn x3_request_provenance_with_updates(
         hash_dir(root, &root.join(path), &mut hash, "", false, updates)?;
     }
     let mut files = vec![
-        X3_STAGE,
-        X3_PRF,
+        "crates/zk/build/src/synchronized_x3.rs",
         "circuits/lib/Nargo.toml",
         "circuits/lib/src/lib.nr",
         "circuits/lib/src/configs/mod.nr",
