@@ -61,6 +61,17 @@ and the signed-DKG tree to the same request ID. The
 GiB guard, peaking at 38.72 GiB. It reproduced the archived C6 key byte for byte and used it to
 verify the saved proof. Running `request-pins` by itself derives keys; it does not replay a proof.
 
+The [v0.8.0 key rebuild](medium-request-keys.json) reproduced the request record byte for byte in
+56m 12s at 32.78 GiB peak sampled RSS. The manifest records all eleven roles, distinguishing the DKG
+and threshold `share_decryption` keys. The C6 checksum matches the historical receipt. The original
+proof and public inputs were unavailable for another replay.
+
+To repeat the key build, use the tool versions and environment above and run
+`target/debug/examples/sync_x3 --committee medium request-pins sync-x3-secure-8192 medium.json`
+under a 42 GiB process-tree limit. The example's 32 GiB guard is too low for this pair. Compare
+`medium.json` with `request-pins/medium.json`; the builder prints each role's bb VK hash and the
+SHA-256 of its VK bytes.
+
 ### Small signed-DKG publication
 
 The following checks the grouped setup off-chain. `request-dkg` compiles the ten roles for the exact
