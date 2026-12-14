@@ -357,7 +357,7 @@ describe("Synchronized DKG registry authority", function () {
           coder.encode(["bytes", "bytes32[]"], ["0x", [c6, c7, ...rows]]),
         );
       for (const other of [
-        x3Pins(size === "medium" ? "small" : size),
+        x3Pins(size),
         x3Pins(`insecure-64-${size === "micro" ? "small" : "micro"}`),
       ]) {
         await expect(
@@ -412,53 +412,65 @@ describe("Synchronized DKG registry authority", function () {
     }
   });
 
-  it("refuses both verifier registrations without a complete secure Medium pin record", async () => {
-    const { interfold, ciphernodeRegistry, mocks } =
-      await deployInterfoldSystem({ deployCircuitVerifier: true });
-    const pk = await mocks.pkVerifier.getAddress();
-    const dec = await mocks.decryptionVerifier.getAddress();
-    const honk = await mocks.circuitVerifier!.getAddress();
+  it("registers secure Medium verifiers under their own ID without admitting requests", async () => {
     const { committeeSize, n, h } = COMMITTEES.medium;
-    const { configId } = bfvRequestDefinition(
+    const { interfold, ciphernodeRegistry, mocks, request } =
+      await deployInterfoldSystem({
+        deployCircuitVerifier: true,
+        committeeThresholds: [[committeeSize, [h, n]]],
+      });
+    const honk = await mocks.circuitVerifier!.getAddress();
+    const { configId, paramSet } = bfvRequestDefinition(
       "sync-secure-8192",
       committeeSize,
     );
-    const { dkg } = x3Pins("insecure-64-medium");
-    const publication = await ethers.getContractFactory(
+    const securePins = x3Pins("medium");
+    const rehearsal = x3Pins("insecure-64-medium");
+    expect(securePins.cryptoConfigId).to.equal(configId);
+    const publication = await ethers.deployContract(
       "SynchronizedDkgPublicationVerifier",
-    );
-    await expect(
-      publication.deploy(
+      [
         honk,
         await interfold.getAddress(),
         configId,
-        dkg.tree,
-        dkg.c5,
+        securePins.dkg.tree,
+        securePins.dkg.c5,
         n,
         h,
-      ),
-    ).to.be.revertedWithCustomError(publication, "InvalidConfiguration");
-    const decryption = await ethers.getContractFactory(
-      "SynchronizedDecryptionVerifier",
+      ],
     );
+    const decryption = await ethers.deployContract(
+      "SynchronizedDecryptionVerifier",
+      [honk, await ciphernodeRegistry.getAddress(), configId],
+    );
+    expect(await decryption.C6_KEY_HASH()).to.equal(securePins.c6);
+    expect(await decryption.C7_KEY_HASH()).to.equal(securePins.c7);
+    const pk = await publication.getAddress();
+    const dec = await decryption.getAddress();
+    await interfold.setPkVerifier(configId, pk);
+    await interfold.setDecryptionVerifier(configId, dec);
+    expect(await interfold.getPkVerifier(configId)).to.equal(pk);
+    expect(await interfold.getDecryptionVerifier(configId)).to.equal(dec);
     await expect(
-      decryption.deploy(honk, await ciphernodeRegistry.getAddress(), configId),
-    ).to.be.revertedWithCustomError(decryption, "InvalidConfiguration");
-    await expect(
-      interfold.setPkVerifier(configId, pk),
+      interfold.setPkVerifier(rehearsal.cryptoConfigId, pk),
     ).to.be.revertedWithCustomError(
       ciphernodeRegistry,
       "InvalidSynchronizedDkgPublication",
     );
     await expect(
-      interfold.setDecryptionVerifier(configId, dec),
+      interfold.setDecryptionVerifier(rehearsal.cryptoConfigId, dec),
     ).to.be.revertedWithCustomError(interfold, "UnsupportedCryptoConfig");
-    expect(await interfold.getPkVerifier(configId)).to.equal(
-      ethers.ZeroAddress,
-    );
-    expect(await interfold.getDecryptionVerifier(configId)).to.equal(
-      ethers.ZeroAddress,
-    );
+    await interfold.setParamSet(paramSet, BFV_PARAMS_SECURE);
+    const now = await networkHelpers.time.latest();
+    await expect(
+      interfold.request.staticCall({
+        ...request,
+        paramSet,
+        committeeSize,
+        expectedCryptoConfigId: configId,
+        inputWindow: [now + 300, now + 600],
+      }),
+    ).to.be.revertedWithCustomError(interfold, "CryptoConfigChanged");
   });
 
   it("selects both qualified keys from the frozen Minimum identity", async () => {
