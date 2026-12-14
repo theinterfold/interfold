@@ -199,18 +199,29 @@ impl Setup {
         interfold: Address,
         profile: BfvProfile,
     ) -> Result<Self> {
+        Self::for_committee(ciphers, interfold, profile, COMMITTEE)
+    }
+
+    fn for_committee(
+        ciphers: Vec<Arc<Cipher>>,
+        interfold: Address,
+        profile: BfvProfile,
+        committee: CiphernodesCommitteeSize,
+    ) -> Result<Self> {
         let id = E3id::new(
             ((alloy::primitives::U256::from_be_slice(interfold.as_slice()) << 96usize)
                 | alloy::primitives::U256::from(245603))
             .to_string(),
             31337,
         );
-        let mut signers: Vec<_> = (0..3).map(|_| PrivateKeySigner::random()).collect();
+        let mut signers: Vec<_> = (0..committee.values().n)
+            .map(|_| PrivateKeySigner::random())
+            .collect();
         signers.sort_by_key(|signer| signer.address());
         Self::for_request(
             ciphers,
             interfold,
-            Configs::for_profile(profile, COMMITTEE)?,
+            Configs::for_profile(profile, committee)?,
             id,
             signers,
         )?

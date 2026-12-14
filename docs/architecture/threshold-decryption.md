@@ -133,15 +133,17 @@ inclusive; a missing owner after expiry follows `DecryptionTimeout`.
 `pnpm rust:test:sync-dkg:recovery` defaults to degree-64 x3 Minimum, as in CI. To run secure
 Minimum, set `BENCHMARK_MODE=sync-x3-secure-8192`.
 
-The disk-reopen case proves the Minimum x3 request from the actors' restored shares. It can read a
-pre-x3 signed export for wrong-profile substitution checks. The Anvil controller seeds the finalized
-committee and emits a ciphertext reference. The production log reader and DA coordinator retrieve
-the object from a local HTTP fixture and deliver the opening to both designated keyshare mailboxes.
-After demotion the collector reopens its commit log, sequence index and plaintext checkpoints and
-rechecks the pinned rows. The writer effect calls the production
-`InterfoldLifecycle.verifyPlaintext` and request-bound registry wrapper. This exercises orderly
-restart below admission, not Avail bridge finality, production request admission or gossip delivery.
-The [Minimum rehearsal](../../circuits/qualification/minimum-coexistence.md) records the **pre-x3**
+The Minimum and
+[Micro disk-reopen cases](../../crates/orchestration/keyshare/README.md#micro-x3-disk-recovery-and-anvil)
+prove x3 requests from the actors' restored shares. Minimum can read a pre-x3 signed export for
+wrong-profile substitution checks. The Anvil controller seeds the finalized committee and emits a
+ciphertext reference. The production log reader and DA coordinator retrieve the object from a local
+HTTP fixture and deliver the opening to all designated keyshare mailboxes. After demotion the
+collector reopens its commit log, sequence index and plaintext checkpoints and rechecks the pinned
+rows. The writer effect calls the production `InterfoldLifecycle.verifyPlaintext` and request-bound
+registry wrapper. This exercises orderly restart below admission, not Avail bridge finality,
+production request admission or gossip delivery. The
+[Minimum rehearsal](../../circuits/qualification/minimum-coexistence.md) records the **pre-x3**
 mined results. The [x3 actor run](../../crates/zk/benchmarks/README.md#secure-micro-x3-actors) ends
 at local `PlaintextAggregated`. The fixed-set and one-use policies await protocol review under
 [#2461](https://github.com/theinterfold/interfold/issues/2461).

@@ -406,19 +406,20 @@ guarantee.
 
 The private
 [disk recovery fixture](../../crates/orchestration/keyshare/src/tests/synchronized/recovery.rs)
-stops, flushes and physically reopens three independent stores and keyshare actors with fresh
-password-derived ciphers. It checks exact reissued work and saved artifacts, H `[0,2]` including an
-outside-H recipient, provisional C4 retirement and authenticated replacement after restart. Its
-explicit real-proof variant proves C4 from the restored request, then joins reopened signed
-contributions, sealed material and native PK-share bytes through C5/publication verification in Rust
-and Solidity. Selected C4 artifacts come from peers' reopened snapshots; the outside-H recipient
-uses its disk-restored C4 request and the verified publication's key/batch authority. Native H
-signatures then publish the real proof to a locally deployed registry. The fixture checks authority
-and PK-chunk readback and reopens the decoded confirmed journal. Only H consents. One outside-H
-worker is in flight at the mined controller callback: its result cannot create setup until the
-registry observations are replayed. In a separate history the worker starts after the callback and
-confirmed batch. Each exclusive setup store reopens without another worker result. The fixed-set
-decryption rehearsal uses only `[0,2]`. Both
+stops, flushes and physically reopens independent stores and keyshare actors with fresh
+password-derived ciphers. Minimum uses three stores and H `[0,2]`; the
+[opt-in Micro case](../../crates/orchestration/keyshare/README.md#micro-x3-disk-recovery-and-anvil)
+uses nine and H `[0,2,4,6,8]`. Both check exact reissued work and saved artifacts, provisional C4
+retirement and authenticated replacement after restart. The explicit real-proof variant proves C4
+from the restored request, then joins reopened signed contributions, sealed material and native
+PK-share bytes through C5/publication verification in Rust and Solidity. Selected C4 artifacts come
+from peers' reopened snapshots; outside-H recipients use their disk-restored C4 requests and the
+verified publication's key/batch authority. Native H signatures then publish the real proof to a
+locally deployed registry. The fixture checks authority and PK-chunk readback and reopens the
+decoded confirmed journal. Only H consents. One outside-H worker is in flight at the mined
+controller callback: its result cannot create setup until the registry observations are replayed. In
+separate histories all outside-H workers start after the callback and confirmed batch. Each
+exclusive setup store reopens without another worker result. Both
 [Minimum profiles](../../circuits/qualification/minimum-coexistence.md) exercised their
 request-bound registry route. Finalized selection and the lifecycle controller remain test
 harnesses. The

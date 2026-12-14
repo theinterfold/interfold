@@ -135,6 +135,26 @@ durability or repeated-decryption assurance. The local registry campaign seeds i
 committee/controller lifecycle below admission; it does not test the production request/sortition
 path.
 
+### Micro x3 disk recovery and Anvil
+
+Run the nine-actor variant separately with the same prerequisites as Minimum recovery. From the
+workspace root, with the pinned tools on `PATH`:
+
+```sh
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB="$(command -v bb)" \
+  BENCHMARK_MODE=sync-x3-secure-8192 BB_MSM_LEGACY=1 HARDWARE_CONCURRENCY=2 RAYON_NUM_THREADS=4 \
+  python3 scripts/circuits/guard-proof-rss.py cargo test --locked -p e3-keyshare --lib \
+  micro_x3_disk_reopen_to_mined_plaintext -- --ignored --nocapture --test-threads=1
+```
+
+Omitting `BENCHMARK_MODE` selects the degree-64 rehearsal. Five dealers `[0,2,4,6,8]` supply C3 rows
+for the other eight recipients each. All nine actors reopen their C4 inputs. The four outside-H
+recipients recover setup after publication; one also exercises an in-flight join. The standby must
+pin all five designated contributions, resume the same batch after demotion and replay the completed
+result with C7 offline. Anvil must accept the proof for `19 + 18 = 37`. Use a new
+`E3_SYNC_DECRYPTION_EXPORT` directory to retain the public proofs, inputs and outer verification
+keys. `E3_SYNC_OTHER_PROFILE_EXPORT` is specific to Minimum.
+
 ### Secure Micro x3 actor test
 
 With `python3` and the pinned `nargo` and `bb` on `PATH`, run this opt-in test from the workspace:

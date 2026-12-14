@@ -343,9 +343,12 @@ impl Chain {
             .as_str()
             .context("missing C5 VK pin")?
             .parse()?;
+        let shape =
+            CiphernodesCommitteeSize::from_threshold(selected.threshold_m, selected.threshold_n)?
+                .values();
         let wrapper = deploy(&self.provider,
             &artifact("contracts/verifiers/bfv/SynchronizedDkgPublicationVerifier.sol/SynchronizedDkgPublicationVerifier.json")?,
-            (verifier, self.controller, B256::from(selected.crypto_config_id), tree, c5, U256::from(3), U256::from(2)).abi_encode_params(),
+            (verifier, self.controller, B256::from(selected.crypto_config_id), tree, c5, U256::from(shape.n), U256::from(shape.h)).abi_encode_params(),
             &HashMap::new()).await?;
         let configured = FixtureController::new(self.controller, &self.provider)
             .configure(
@@ -408,7 +411,7 @@ impl Chain {
         &self,
         recovered: &[Recovered],
         recipients: &BTreeMap<u32, SynchronizedRecipientProofReady>,
-        late: &RecipientJoinWork,
+        late: &[RecipientJoinWork],
         planned: &super::publication::PlannedPublication,
         public_key: &PublicKey,
         proof: &Proof,
@@ -428,6 +431,7 @@ impl Chain {
             .iter()
             .map(|member| member.parse::<Address>())
             .collect::<Result<Vec<_>, _>>()?;
+        let start = std::time::Instant::now();
         let (registry, wrapper, mut history) =
             self.seeded_history(selected, &committee, directory).await?;
         let prefix =
@@ -636,7 +640,12 @@ impl Chain {
             .wallet(signers[0].clone())
             .connect_http(self.anvil.endpoint_url());
         let publisher = e3_evm::EthProvider::new(publisher).await?;
-        let in_flight = late_setup::dispatch(late.clone(), prover.clone(), id.clone());
+        let first = late.first().context("missing outside-H recipient")?;
+        let mut in_flight = Some(late_setup::dispatch(
+            first.clone(),
+            prover.clone(),
+            id.clone(),
+        ));
         let receipts = e3_evm::publish_synchronized_committee_definition(
             publisher.clone(),
             &writer_keys,
@@ -710,23 +719,26 @@ impl Chain {
         let bytes = public_key.to_bytes();
         // Receipt success alone did not install authority in the shared projection.
         ensure!(writer_keys.get(id).is_none());
-        let outside = late.request.context.party_id as usize;
-        ensure!(outside == 1 && !local_setups.contains_key(&outside));
         let recovered_keys = CanonicalPublicKeys::default();
-        let saved = Box::pin(late_setup::qualify(
-            late,
-            in_flight,
-            prover,
-            &recovered[outside].0,
-            &signers[outside],
-            stage,
-            &history,
-            &recovered_keys,
-            directory,
-            &bus,
-        ))
-        .await?;
-        local_setups.insert(outside, saved);
+        for work in late {
+            let outside = work.request.context.party_id as usize;
+            ensure!(!local_setups.contains_key(&outside));
+            let saved = Box::pin(late_setup::qualify(
+                work,
+                in_flight.take(),
+                prover,
+                &recovered[outside].0,
+                &signers[outside],
+                stage.clone(),
+                &history,
+                &recovered_keys,
+                directory,
+                &bus,
+            ))
+            .await?;
+            local_setups.insert(outside, saved);
+        }
+        ensure!(local_setups.keys().copied().eq(0..recovered.len()));
         ensure!(recovered_keys.public_key(id).as_deref() == Some(bytes.as_slice()));
         let key = recovered_keys
             .get(id)
@@ -769,7 +781,7 @@ impl Chain {
                     self.controller,
                     &recovered_keys,
                     anchors,
-                    &*super::cipher((owner + 1) % 3).await?
+                    &*super::cipher((owner + 1) % recovered.len()).await?
                 )
                 .is_err());
             if !setup.dealers.contains(&(owner as u32)) {
@@ -787,6 +799,10 @@ impl Chain {
             }
         }
         ensure!(recovered_keys.decryption_domains(id).is_none());
+        eprintln!(
+            "Registry publication and late setup recovery: {:.2?}",
+            start.elapsed()
+        );
         Box::pin(decryption::qualify(
             self,
             registry,

@@ -26,7 +26,7 @@ pub(super) fn dispatch(work: RecipientJoinWork, prover: ZkProver, id: E3id) -> I
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn qualify(
     work: &RecipientJoinWork,
-    in_flight: InFlight,
+    in_flight: Option<InFlight>,
     prover: &ZkProver,
     root: &ThresholdKeyshareRecoveryState,
     signer: &PrivateKeySigner,
@@ -46,8 +46,13 @@ pub(super) async fn qualify(
     let cipher = cipher(owner).await?;
     let stage = stage.into_sequenced(4);
     let mut handoff = None;
-    for (name, mut dispatched) in [("in-flight", Some(in_flight)), ("before-dispatch", None)] {
-        let path = directory.join(format!("late-setup-{name}"));
+    // Only the first outside-H worker straddles publication. All recipients exercise late start.
+    for (name, mut dispatched) in in_flight
+        .into_iter()
+        .map(|job| ("in-flight", Some(job)))
+        .chain([("before-dispatch", None)])
+    {
+        let path = directory.join(format!("late-setup-{owner}-{name}"));
         let mut original = None;
         for reopened in [false, true] {
             let store = DataStore::from_sled_store(&SledStore::new(bus, &path)?);
