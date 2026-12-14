@@ -7,6 +7,7 @@ mod identity;
 mod layouts;
 pub mod metadata;
 mod synchronized_candidate;
+pub mod synchronized_x3;
 mod toolchain;
 mod vk_commitments;
 mod vk_tree;
@@ -15,7 +16,7 @@ pub use artifacts::{
     bin_current, checksums as write_checksums, dist_current, read_active_stamp, stage_bin, Stamp,
 };
 pub use identity::{checksum, toolchain as pinned_toolchain, x3_request_provenance};
-pub use synchronized_candidate::publication_pins;
+pub use synchronized_candidate::{publication_keys, publication_pins};
 pub use toolchain::{pinned_noir_version, reports_version};
 
 use anyhow::{bail, Context, Result};

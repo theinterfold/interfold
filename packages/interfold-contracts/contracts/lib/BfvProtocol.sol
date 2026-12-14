@@ -137,6 +137,11 @@ library BfvProtocol {
                 0x22641c4c3aee9c9308873230db57bfe520e9eedc1d8637ae0f5ee6d3961834f7,
                 0x22b80edd65add3a454b4f3dd09205c20234e1dceee9eaa083e8f324df64f4fe2
             );
+        if (id == SYNC_X3_SECURE_8192_SMALL_CONFIG_ID)
+            return (
+                0x02d2c52853804eba37002ca32df937e2dd9fc3539571016b9d5e4710f948fd21,
+                0x278a97248a55fb9e7b79c98255c6082bb3fa989c6dad65163e20cc89f12dc230
+            );
         return (bytes32(0), bytes32(0));
     }
 

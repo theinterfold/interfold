@@ -3,6 +3,8 @@
 //! Independent native encrypted transport -> production encoders -> Noir leaves.
 //! The provenance child exercises draft recursive joins, not admission or canonical publication.
 
+#[path = "synchronized_dkg/candidate.rs"]
+mod candidate;
 #[path = "synchronized_dkg/decryption_aggregation.rs"]
 mod decryption_aggregation;
 #[path = "synchronized_dkg/provenance.rs"]
@@ -121,7 +123,27 @@ impl Fixture {
         roster: [u32; 2],
     ) -> Result<Self> {
         let config = Configs::for_profile(profile, CiphernodesCommitteeSize::Minimum)?;
+        let mut leaves = Vec::new();
+        let mut fixture = Self::generate(config, binding, &roster, |_, leaf| {
+            leaves.push(leaf);
+            Ok(())
+        })?;
+        fixture.leaves = leaves;
+        Ok(fixture)
+    }
+
+    // Secure fan-outs have many large private witnesses. A qualification run can consume a
+    // completed leaf immediately and keep only its verified public proof.
+    fn generate(
+        config: Configs,
+        binding: SetupBinding,
+        roster: &[u32],
+        mut emit: impl FnMut(u32, Leaf) -> Result<()>,
+    ) -> Result<Self> {
+        let profile = config.profile;
         let values = config.committee.values();
+        ensure!(roster.len() == values.h && roster.windows(2).all(|ids| ids[0] < ids[1]));
+        ensure!(roster.iter().all(|&id| (id as usize) < values.n));
         let mut rng = ChaCha8Rng::seed_from_u64(245602);
         let mut manager = ShareManager::new(values.n, values.threshold, config.threshold.clone())?;
         let keys = (0..values.n)
@@ -147,20 +169,22 @@ impl Fixture {
             .iter()
             .map(|secret| PublicKey::new(secret, &mut rng))
             .collect();
-        let mut leaves = Vec::new();
         let mut public_commitments = Vec::new();
         for (recipient, public) in recipient_public.iter().enumerate() {
             let inputs = pk::Inputs::compute(&config.pk, public)?;
             let expected =
                 compute_dkg_pk_commitment(&inputs.pk0is, &inputs.pk1is, config.pk.pk_bit);
             public_commitments.push(expected.clone());
-            leaves.push(Leaf {
-                role: CircuitName::PkBfv,
-                inputs: inputs.to_json(),
-                outputs: vec![expected],
-                prove: recipient == 2,
-                transport_slot: None,
-            });
+            emit(
+                recipient as u32,
+                Leaf {
+                    role: CircuitName::PkBfv,
+                    inputs: inputs.to_json(),
+                    outputs: vec![expected],
+                    prove: recipient == 2,
+                    transport_slot: None,
+                },
+            )?;
         }
         let mut messages = vec![Vec::new(); values.n];
         let mut message_commitments = vec![Vec::new(); values.n];
@@ -202,19 +226,22 @@ impl Fixture {
                 config.pk_generation.bits.sk_bit,
             );
             ensure!(sharing.expected_secret_commitment() == &sk_commitment);
-            leaves.push(Leaf {
-                role: CircuitName::PkGeneration,
-                inputs: generation.to_json(),
-                outputs: vec![
-                    sk_commitment,
-                    compute_threshold_pk_commitment(
-                        &generation.pk0is,
-                        config.pk_generation.bits.pk_bit,
-                    ),
-                ],
-                prove: roster.contains(&(dealer as u32)),
-                transport_slot: None,
-            });
+            emit(
+                dealer as u32,
+                Leaf {
+                    role: CircuitName::PkGeneration,
+                    inputs: generation.to_json(),
+                    outputs: vec![
+                        sk_commitment,
+                        compute_threshold_pk_commitment(
+                            &generation.pk0is,
+                            config.pk_generation.bits.pk_bit,
+                        ),
+                    ],
+                    prove: roster.contains(&(dealer as u32)),
+                    transport_slot: None,
+                },
+            )?;
             let mut packed_commitments = Vec::new();
             for recipient in 0..values.n {
                 let share = ShamirShare::new(Array2::from_shape_fn(
@@ -278,27 +305,33 @@ impl Fixture {
                     )?;
                     ensure!(inputs.pk_commitment == public_commitments[recipient]);
                     ensure!(inputs.msg_commitment == expected[limb]);
-                    leaves.push(Leaf {
-                        role: CircuitName::ShareEncryption,
-                        inputs: inputs.to_json(),
-                        outputs: vec![compute_ciphertext_commitment(
-                            &inputs.ct0is,
-                            &inputs.ct1is,
-                            config.share_encryption.bits.ct_bit,
-                        )],
-                        prove: dealer == 0 && recipient == 2,
-                        transport_slot: Some((dealer as u32, recipient as u32, limb)),
-                    });
+                    emit(
+                        dealer as u32,
+                        Leaf {
+                            role: CircuitName::ShareEncryption,
+                            inputs: inputs.to_json(),
+                            outputs: vec![compute_ciphertext_commitment(
+                                &inputs.ct0is,
+                                &inputs.ct1is,
+                                config.share_encryption.bits.ct_bit,
+                            )],
+                            prove: dealer == 0 && recipient == 2,
+                            transport_slot: Some((dealer as u32, recipient as u32, limb)),
+                        },
+                    )?;
                 }
             }
             packed_commitments.push(roots[dealer].clone());
-            leaves.push(Leaf {
-                role: CircuitName::SkShareComputation,
-                inputs: sharing.to_json(),
-                outputs: packed_commitments,
-                prove: roster.contains(&(dealer as u32)),
-                transport_slot: None,
-            });
+            emit(
+                dealer as u32,
+                Leaf {
+                    role: CircuitName::SkShareComputation,
+                    inputs: sharing.to_json(),
+                    outputs: packed_commitments,
+                    prove: roster.contains(&(dealer as u32)),
+                    transport_slot: None,
+                },
+            )?;
         }
         let mut openings = Vec::new();
         let mut aggregate_sk = Vec::new();
@@ -313,7 +346,7 @@ impl Fixture {
                 &config,
                 binding,
                 recipient as u32,
-                &roster,
+                roster,
                 &sk,
                 &outgoing[recipient],
                 &received_keys[recipient],
@@ -328,18 +361,21 @@ impl Fixture {
                 incoming_keys: received_keys[recipient].clone().into(),
             };
             let inputs = share_decryption::Inputs::compute(&config, binding, copy_opening(&data))?;
-            leaves.push(Leaf {
-                role: CircuitName::DkgShareDecryption,
-                inputs: inputs.to_json(),
-                outputs: vec![sk, bundle],
-                prove: true,
-                transport_slot: None,
-            });
+            emit(
+                recipient as u32,
+                Leaf {
+                    role: CircuitName::DkgShareDecryption,
+                    inputs: inputs.to_json(),
+                    outputs: vec![sk, bundle],
+                    prove: true,
+                    transport_slot: None,
+                },
+            )?;
             openings.push(data);
         }
         Ok(Self {
             config,
-            leaves,
+            leaves: Vec::new(),
             openings,
             recipient_public,
             threshold_shares,
@@ -588,6 +624,15 @@ impl CircuitJob {
 
 fn check_tools(root: &Path) -> Result<PathBuf> {
     let bb = PathBuf::from(std::env::var_os("E3_CUSTOM_BB").unwrap_or_else(|| "bb".into()));
+    let bb = if bb.components().count() == 1 {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|dir| dir.join(&bb))
+            .find(|path| path.is_file())
+            .context("bb is not installed; set E3_CUSTOM_BB to the pinned binary")?
+    } else {
+        bb
+    }
+    .canonicalize()?;
     let nargo = run(Command::new("nargo").arg("--version"))?;
     let expected = e3_zk_build::pinned_noir_version(&fs::read_to_string(
         root.join("crates/zk/prover/Cargo.toml"),

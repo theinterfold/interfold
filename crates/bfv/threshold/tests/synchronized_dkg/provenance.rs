@@ -19,22 +19,6 @@ pub(super) fn field(value: &BigInt) -> [u8; 32] {
     result
 }
 
-fn variant(role: CircuitName) -> CircuitVariant {
-    if matches!(
-        role,
-        CircuitName::NodeFold | CircuitName::NodesFold | CircuitName::PkAggregation
-    ) {
-        CircuitVariant::Default
-    } else if matches!(
-        role,
-        CircuitName::DkgAggregator | CircuitName::DecryptionAggregator
-    ) {
-        CircuitVariant::Evm
-    } else {
-        CircuitVariant::Recursive
-    }
-}
-
 // This is an isolated, explicitly selected proof variant, not an installable archive or a copy of
 // the release variant/marker table. Source manifests retain their canonical dependency pins.
 pub(super) fn stage(
@@ -53,12 +37,15 @@ pub(super) fn stage_profile(
     role: CircuitName,
     profile: BfvProfile,
 ) -> Result<PathBuf> {
+    let variant = role
+        .synchronized_variant()
+        .context("unknown synchronized proof role")?;
     run(Command::new("nargo")
         .arg("compile")
         .current_dir(job.directory.path()))?;
     let namespace = profile.artifacts_dir_for_committee(CiphernodesCommitteeSize::Minimum)?;
     let destination = prover
-        .circuits_dir(variant(role), &namespace)
+        .circuits_dir(variant, &namespace)
         .join(role.dir_path());
     fs::create_dir_all(&destination)?;
     let compiled = destination.join(format!("{}.json", role.as_str()));
@@ -70,7 +57,7 @@ pub(super) fn stage_profile(
     run(Command::new(bb)
         .args(["write_vk", "-b"])
         .arg(&compiled)
-        .args(["-t", variant(role).verifier_target(), "-o"])
+        .args(["-t", variant.verifier_target(), "-o"])
         .arg(&key))?;
     for suffix in ["vk", "vk_hash"] {
         fs::copy(
@@ -83,17 +70,29 @@ pub(super) fn stage_profile(
 
 fn prove_json(prover: &ZkProver, role: CircuitName, input: &Value, job: &str) -> Result<Proof> {
     let namespace = PROFILE.artifacts_dir_for_committee(CiphernodesCommitteeSize::Minimum)?;
+    prove_in(prover, &namespace, role, input, job)
+}
+
+pub(super) fn prove_in(
+    prover: &ZkProver,
+    namespace: &str,
+    role: CircuitName,
+    input: &Value,
+    job: &str,
+) -> Result<Proof> {
+    let variant = role
+        .synchronized_variant()
+        .context("unknown synchronized proof role")?;
     let path = prover
-        .circuits_dir(variant(role), &namespace)
+        .circuits_dir(variant, namespace)
         .join(role.dir_path())
         .join(format!("{}.json", role.as_str()));
     let compiled = CompiledCircuit::from_file(&path)?;
     let witness = WitnessGenerator::new()
         .generate_witness(&compiled, inputs_json_to_input_map(input)?)
         .with_context(|| format!("Witness for {role} / {job}"))?;
-    let proof =
-        prover.generate_proof_with_variant(role, &witness, job, variant(role), &namespace)?;
-    ensure!(prover.verify_proof_with_variant(&proof, job, 0, variant(role), &namespace)?);
+    let proof = prover.generate_proof_with_variant(role, &witness, job, variant, namespace)?;
+    ensure!(prover.verify_proof_with_variant(&proof, job, 0, variant, namespace)?);
     Ok(proof)
 }
 
