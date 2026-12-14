@@ -300,9 +300,9 @@ dealer-local group proofs each verify six non-self recipients' complete CRT rows
 the C3 VK hash and the ordered triples of recipient-key, message and ciphertext commitments. The
 dealer verifies those exact triples and supplies them to the same C1/C2/C3 join. The grouped dealer
 tree is `VK_HASH(C1,C2,C3Group,C3)`; both intermediate and leaf keys are anchored. The group has no
-serialized role. Large uses eleven groups of four non-self recipients: `11 × 4 × 3` verifies all 132
-C3 rows per dealer without padding. A group or dealer VK from Small cannot replace the Large entry
-in the tree. `NodeFold` remains the signed dealer join.
+serialized role. Medium uses eleven groups of four non-self recipients: `11 × 4 × 3` verifies all
+132 C3 rows per dealer without padding. A group or dealer VK from Small cannot replace the Medium
+entry in the tree. `NodeFold` remains the signed dealer join.
 
 The synchronized `NodesFold` is a **per-recipient setup join**, not an SS sequential accumulator or
 the C5/publication wrapper. It verifies H dealer joins plus that recipient's C0, C2 and C4. Its

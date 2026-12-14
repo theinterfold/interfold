@@ -36,9 +36,9 @@ pub fn candidate_roster(committee: CiphernodesCommitteeSize) -> Result<&'static 
         CiphernodesCommitteeSize::Minimum => anyhow::bail!("use the Minimum request fixture"),
         CiphernodesCommitteeSize::Micro => Ok(&MICRO_OWNERS),
         CiphernodesCommitteeSize::Small => Ok(&[0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]),
-        CiphernodesCommitteeSize::Large => {
+        CiphernodesCommitteeSize::Medium => {
             static ROSTER: std::sync::LazyLock<Vec<u32>> = std::sync::LazyLock::new(|| {
-                let shape = CiphernodesCommitteeSize::Large.values();
+                let shape = CiphernodesCommitteeSize::Medium.values();
                 std::iter::once(0)
                     .chain((shape.n - shape.h + 1) as u32..shape.n as u32)
                     .collect()
@@ -395,11 +395,11 @@ mod tests {
     }
 
     #[test]
-    fn large_x3_reconstructs_with_the_lowest_twenty_three_of_thirty_four_dealers() -> Result<()> {
-        use CiphernodesCommitteeSize::Large;
-        let cfg = Configs::for_profile(BfvProfile::SyncDecX3Insecure64, Large)?;
+    fn medium_x3_reconstructs_with_the_lowest_twenty_three_of_thirty_four_dealers() -> Result<()> {
+        use CiphernodesCommitteeSize::Medium;
+        let cfg = Configs::for_profile(BfvProfile::SyncDecX3Insecure64, Medium)?;
         let sample = Sample::candidate_x3(&cfg)?;
-        let designated = &sample.roster[..=Large.values().threshold];
+        let designated = &sample.roster[..=Medium.values().threshold];
         assert_eq!((sample.roster.len(), designated.len()), (34, 23));
         assert_eq!(sample.plaintext[0], 37);
         for (slot, &owner) in designated.iter().enumerate() {

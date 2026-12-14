@@ -16,7 +16,7 @@ contract BfvProtocolHarness {
             uint8(IInterfold.CommitteeSize.Minimum),
             uint8(IInterfold.CommitteeSize.Micro),
             uint8(IInterfold.CommitteeSize.Small),
-            uint8(IInterfold.CommitteeSize.Large)
+            uint8(IInterfold.CommitteeSize.Medium)
         ];
     }
 

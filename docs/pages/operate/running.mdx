@@ -959,7 +959,7 @@ payload byte. Shared bytes retain no spare capacity, and deferred copies compact
 shared keys and threshold shares. Each entry also reserves twice its inline event size for queue
 capacity.
 
-The limits cover four concurrent E3s with the `large` committee (N=45, H=34) and the secure
+The limits cover four concurrent E3s with the `medium` committee (N=45, H=34) and the secure
 8192-degree preset, the largest combination. The slashing recipients start at committee
 finalization. Keyshare and public-key recipients start at local selection. Only the plaintext
 recipient retains the complete local DKG history until ciphertext output arrives.

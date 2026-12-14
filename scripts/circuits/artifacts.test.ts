@@ -3,7 +3,18 @@
 import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -12,6 +23,7 @@ import {
   findArtifactRevision,
   findCompatibleRevision,
   installVerifiedArtifacts,
+  prepareCompatibleLayout,
   RELEASE_REQUIRED_PAIRS,
   requiredArtifactMarkers,
   validateArtifactSet,
@@ -100,7 +112,7 @@ test('checksums command covers exactly the staged circuit configurations', () =>
   const dir = makeCompleteMatrix()
   try {
     for (const preset of ['insecure-64', 'secure-8192']) {
-      for (const committee of ['micro', 'small', 'large']) rmSync(join(dir, preset, committee), { recursive: true })
+      for (const committee of ['micro', 'small', 'medium']) rmSync(join(dir, preset, committee), { recursive: true })
     }
     execFileSync('pnpm', ['tsx', 'scripts/circuits/artifacts.ts', 'checksums', '--dir', dir])
     const manifest = JSON.parse(readFileSync(join(dir, 'checksums.json'), 'utf8'))
@@ -287,6 +299,55 @@ test('accepts the exact supported circuit matrix', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('only the archived slot-3 catalogue can move to medium, for development reuse', (t) => {
+  const dir = makeCompleteMatrix()
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const expected = join(__dirname, '../../circuits/vk-commitments.json')
+  const catalogue = JSON.parse(readFileSync(expected, 'utf8'))
+  for (const pair of catalogue.pairs) {
+    if (pair.committee !== 'medium') continue
+    pair.committee = 'large'
+    const archived = join(dir, pair.preset, 'large')
+    renameSync(join(dir, pair.preset, 'medium'), archived)
+    writeFileSync(join(archived, 'vk-commitments.json'), JSON.stringify(pair))
+    writeFileSync(
+      join(archived, '.build-stamp.json'),
+      JSON.stringify({
+        preset: pair.preset,
+        committee: 'large',
+        sourceHash: 'published',
+        builtAt: 'original',
+      }),
+    )
+  }
+  writeFileSync(join(dir, 'vk-commitments.json'), `${JSON.stringify(catalogue, null, 2)}\n`)
+  execFileSync('pnpm', ['tsx', 'scripts/circuits/artifacts.ts', 'checksums', '--dir', dir])
+  assert.throws(() => prepareCompatibleLayout(dir, join(dir, 'secure-8192/large/vk-commitments.json')), /Incompatible/)
+  const key = 'default/dkg/pk/pk.vk'
+  writeFileSync(join(dir, 'secure-8192/large', key), 'corrupt')
+  assert.throws(() => prepareCompatibleLayout(dir, expected), /wrong digest/)
+  writeFileSync(join(dir, 'secure-8192/large', key), '{}')
+  const collision = join(dir, 'insecure-64/medium')
+  mkdirSync(collision)
+  assert.throws(() => prepareCompatibleLayout(dir, expected), /Ambiguous committee directories/)
+  rmSync(collision, { recursive: true })
+  prepareCompatibleLayout(dir, expected)
+  validateChecksums(dir)
+  for (const preset of ['insecure-64', 'secure-8192']) {
+    assert.ok(!existsSync(join(dir, preset, 'large')))
+    const medium = join(dir, preset, 'medium')
+    assert.equal(readFileSync(join(medium, key), 'utf8'), '{}')
+    assert.deepEqual(JSON.parse(readFileSync(join(medium, '.build-stamp.json'), 'utf8')), {
+      preset,
+      committee: 'medium',
+      sourceCommittee: 'large',
+      sourceHash: 'published',
+      builtAt: 'original',
+    })
+  }
+  assert.throws(() => validateReleaseArtifacts(dir, sourceHash), /Relocated development artifacts/)
 })
 
 test('rejects a pair whose build stamp is missing', () => {

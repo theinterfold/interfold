@@ -30,7 +30,7 @@ use std::{
     str::FromStr,
 };
 
-const COMMITTEES: &[&str] = &["minimum", "micro", "small", "large"];
+const COMMITTEES: &[&str] = &["minimum", "micro", "small", "medium"];
 
 pub fn build_pairs(root: &Path) -> Result<Vec<[String; 2]>> {
     let path = root.join("scripts/circuits/build-pairs.json");

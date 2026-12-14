@@ -33,7 +33,7 @@ pub(super) fn library_configs(
 ) -> Result<[Configs; 2]> {
     use BfvProfile::*;
     let profiles = match (profile, committee) {
-        (SyncDecX3Insecure64, _) | (SyncDecX3Secure8192, CiphernodesCommitteeSize::Large) => {
+        (SyncDecX3Insecure64, _) | (SyncDecX3Secure8192, CiphernodesCommitteeSize::Medium) => {
             [SyncDecX3Insecure64, SyncDecX3Secure8192]
         }
         (SyncDecX3Secure8192, _) => [SyncDecInsecure64, SyncDecX3Secure8192],

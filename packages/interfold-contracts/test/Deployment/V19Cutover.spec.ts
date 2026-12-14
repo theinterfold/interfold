@@ -12,6 +12,7 @@ import path from "path";
 import { proxyAdminInterface } from "../../scripts/protocol/constants";
 import type { ProtocolDeployment } from "../../scripts/protocol/types";
 import { getProxyAdmin } from "../../scripts/proxy";
+import { checkedBfvRouteConfigs } from "../../scripts/upgrade/bfvRouteChecks";
 import { deployUpgradeImplementation } from "../../scripts/upgrade/safeProxyUpgrade";
 import {
   BFV_SCHEME_ID,
@@ -71,6 +72,31 @@ function names(txs: { to: string; data: string }[]): string[] {
 }
 
 describe("v0.19 cutover", function () {
+  it("reads the historical Sepolia slot-3 routes without accepting that label at another size", function () {
+    const deployment: ProtocolDeployment = JSON.parse(
+      fs.readFileSync(
+        new URL(
+          "../../deploy/protocol/sepolia-protocol.deployment.json",
+          import.meta.url,
+        ),
+        "utf8",
+      ),
+    );
+    const records = deployment.bfvVerifierRoutes!;
+    const configs = checkedBfvRouteConfigs(deployment.chainId, records);
+    const medium = configs.findIndex((config) => config.committee === "medium");
+    expect(records[medium].committeeSize).to.equal(3);
+    records[medium].committeeSize = 2;
+    expect(() => checkedBfvRouteConfigs(deployment.chainId, records)).to.throw(
+      /does not match/,
+    );
+    records[medium].committeeSize = 3;
+    records[0].committee = "large";
+    expect(() => checkedBfvRouteConfigs(deployment.chainId, records)).to.throw(
+      /does not match/,
+    );
+  });
+
   it("orders the batch: upgrade first, register before bind, release policy last", function () {
     const txs = buildV19CutoverTransactions(decisions());
     const upgradeAndCall = ethersLib
@@ -133,10 +159,10 @@ describe("v0.19 cutover", function () {
     ).to.equal(false);
   });
 
-  it("upgrades the registry right after Interfold and before the Large threshold", function () {
+  it("upgrades the registry right after Interfold and before the Medium threshold", function () {
     const txs = buildV19CutoverTransactions(decisions());
-    // A registry that predates `Large` rejects a size-3 E3 in its `E3` decode, so it must be
-    // replaced before governance can set the Large threshold.
+    // A registry that predates slot 3 rejects this E3 in its `E3` decode, so it must be
+    // replaced before governance can set the Medium threshold.
     const [interfoldUpgrade, registryUpgrade] = txs.slice(0, 2).map((tx) => ({
       to: tx.to,
       args: proxyAdminInterface.decodeFunctionData("upgradeAndCall", tx.data),
@@ -145,11 +171,11 @@ describe("v0.19 cutover", function () {
     expect([...interfoldUpgrade.args]).to.deep.equal([addr(1), addr(3), "0x"]);
     expect(registryUpgrade.to).to.equal(addr(11));
     expect([...registryUpgrade.args]).to.deep.equal([addr(10), addr(12), "0x"]);
-    const large = txs.findIndex((tx) => {
+    const medium = txs.findIndex((tx) => {
       const parsed = interfoldInterface.parseTransaction({ data: tx.data });
       return parsed?.name === "setCommitteeThresholds" && parsed.args[0] === 3n;
     });
-    expect(large).to.be.greaterThan(1);
+    expect(medium).to.be.greaterThan(1);
   });
 
   it("leaves out the steps that the chain already satisfies", function () {

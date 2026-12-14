@@ -32,11 +32,11 @@ configuration generation belongs to `pnpm build:circuits`.
 ### Synchronized PRF conformance and sizing
 
 `pnpm test:sync-prf` checks each owner's Noir mask against `CommitmentX3` in the locked `fhe.rs`.
-Cases include both historical mixed-modulus tails and non-prefix sets. The Large differential checks
-all 23 owners at degree 64 and at degree 8 with the secure CRT moduli and full-width keys; the
-latter is a mask test, not a degree-8192 C6. Bare sizing names and their `x3-` spelling both use x3.
-The fixture uses synthetic keys and an isolated Nargo package outside artifact discovery. To measure
-a single owner's mask with real proving, run from the root:
+Cases include both historical mixed-modulus tails and non-prefix sets. The Medium differential
+checks all 23 owners at degree 64 and at degree 8 with the secure CRT moduli and full-width keys;
+the latter is a mask test, not a degree-8192 C6. Bare sizing names and their `x3-` spelling both use
+x3. The fixture uses synthetic keys and an isolated Nargo package outside artifact discovery. To
+measure a single owner's mask with real proving, run from the root:
 
 ```sh
 probe=$(mktemp -d)/prf

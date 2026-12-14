@@ -110,7 +110,7 @@ export const COMMITTEES = {
   minimum: committee("minimum"),
   micro: committee("micro"),
   small: committee("small"),
-  large: committee("large"),
+  medium: committee("medium"),
 };
 export const SUPPORTED_BFV_BUILD_PAIRS = config.buildPairs;
 

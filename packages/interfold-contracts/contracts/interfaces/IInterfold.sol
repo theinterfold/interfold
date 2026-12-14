@@ -41,7 +41,7 @@ interface IInterfold {
         Minimum,
         Micro,
         Small,
-        Large
+        Medium
     }
 
     /// @notice BFV encryption parameter sets.

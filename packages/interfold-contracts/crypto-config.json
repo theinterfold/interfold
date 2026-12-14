@@ -134,9 +134,9 @@
             "admissionEnabled": true
           },
           {
-            "committee": "large",
+            "committee": "medium",
             "cryptoConfigId": "0xf7cd0828ce1f727085f5553ae162547513928ca5dc58d3799a49fa1e4591ce77",
-            "artifactsDir": "insecure-64/large",
+            "artifactsDir": "insecure-64/medium",
             "admissionEnabled": true
           }
         ]
@@ -189,9 +189,9 @@
             "admissionEnabled": true
           },
           {
-            "committee": "large",
+            "committee": "medium",
             "cryptoConfigId": "0xf8ddf924e1ef60bf63d14a2bb39c7c259b4b054e75f6e2baf07bb268462d13ed",
-            "artifactsDir": "secure-8192/large",
+            "artifactsDir": "secure-8192/medium",
             "admissionEnabled": true
           }
         ]
@@ -318,9 +318,9 @@
             "admissionEnabled": false
           },
           {
-            "committee": "large",
+            "committee": "medium",
             "cryptoConfigId": "0x0cc4c2a54f461f5aeebdbef45541c3bcd2d4b7c18a7551a72f19e8a36b38fe57",
-            "artifactsDir": "sync-x3-secure-8192/large",
+            "artifactsDir": "sync-x3-secure-8192/medium",
             "admissionEnabled": false
           }
         ]
@@ -373,9 +373,9 @@
             "admissionEnabled": false
           },
           {
-            "committee": "large",
+            "committee": "medium",
             "cryptoConfigId": "0xda39e51e124dc1a82156609107c6655ddb8bc847c30054a2ab18a2666d56bf89",
-            "artifactsDir": "sync-x3-insecure-64/large",
+            "artifactsDir": "sync-x3-insecure-64/medium",
             "admissionEnabled": false
           }
         ]
@@ -452,7 +452,7 @@
       "h": 14
     },
     {
-      "name": "large",
+      "name": "medium",
       "committeeSize": 3,
       "n": 45,
       "t": 22,
@@ -474,7 +474,7 @@
     ],
     [
       "insecure-64",
-      "large"
+      "medium"
     ],
     [
       "secure-8192",
@@ -490,7 +490,7 @@
     ],
     [
       "secure-8192",
-      "large"
+      "medium"
     ]
   ]
 }
