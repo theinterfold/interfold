@@ -35,15 +35,14 @@ python3 scripts/circuits/guard-proof-rss.py target/debug/examples/sync_x3 \
 diff "circuits/experiments/sync-prf-x3/request-pins/insecure-64-$size.json" "$size.json"
 ```
 
-The original secure records remain at `request-pins/{minimum,micro,small}.json`. Use
-`BB_MSM_LEGACY=1` for the secure Small rebuild with bb 6.0.0. Minimum and Micro use the direct
-dealer tree; secure Small's signed publication below verifies its grouped tree. No x3 pair is
-admitted or packaged. The sample rosters below are fixtures; a request derives its designated owners
-from its own confirmed H-roster. [#2597](https://github.com/theinterfold/interfold/issues/2597)
-tracks decryption under the same published key and reuse of the designated contributions across
-takeover and reopen.
+The secure records are named `request-pins/<committee>.json`. Use `BB_MSM_LEGACY=1` for the secure
+Small rebuild with bb 6.0.0. Minimum and Micro use the direct dealer tree; secure Small's signed
+publication below verifies its grouped tree. No x3 pair is admitted or packaged. The sample rosters
+below are fixtures; a request derives its designated owners from its own confirmed H-roster.
+[#2597](https://github.com/theinterfold/interfold/issues/2597) tracks decryption under the same
+published key and reuse of the designated contributions across takeover and reopen.
 
-### Medium: one keyed rehearsal pair
+### Medium request keys
 
 Medium has 45 parties, 34 confirmed dealers and 23 designated owners. Each dealer joins all 132
 non-self C3 rows as eleven four-recipient groups. Native degree-64 reconstruction recovered `37`
@@ -57,8 +56,11 @@ No end-to-end request proof, actor run or on-chain plaintext was measured for ei
 Secure Medium has its own request ID, 256-bit key transport and a 145-bit C6 noise bound (146 bits
 shifted). The first compile stopped at the 32 GiB guard. A later run at `76fa4138` under a 42 GiB
 guard compiled and keyed the unchunked C6 (`logN = 25`); owner 0's 14,656-byte proof verified with
-all 44 public fields. That leaf alone does not supply the C7 or signed-DKG pins: there is no
-complete request pin record and neither verifier can be registered for this ID.
+all 44 public fields. The [secure Medium record](request-pins/medium.json) binds that C6 key, C7, C5
+and the signed-DKG tree to the same request ID. `request-pins sync-x3-secure-8192` with
+`--committee medium` took 49m 40s under a 42 GiB guard. It peaked at 38.72 GiB, above the example
+guard's 32 GiB limit. The rebuilt C6 key is byte-identical to the archived key and verified the
+saved proof. This run generated no new proofs.
 
 ### Small signed-DKG publication
 

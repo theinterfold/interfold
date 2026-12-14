@@ -99,11 +99,10 @@ fallback.
 The
 [x3 request pins](../../circuits/experiments/sync-prf-x3/README.md#disabled-x3-request-definitions)
 are key-only records. Rust and the Solidity bindings select C6/C7, the signed-DKG tree and C5 by
-exact profile and committee. All four degree-64 committees and the first three secure committees
-have records. The
-[secure Medium C6 leaf proof](../../circuits/experiments/sync-prf-x3/README.md#medium-one-keyed-rehearsal-pair)
-verified, but its C7 and signed-DKG pins are missing; both verifier registrations reject that ID.
-The records include the Nargo and bb versions and a SHA-256 over the x3 staging inputs, shared Noir
+exact profile and committee. All four committees have records at both degrees. The
+[secure Medium key build](../../circuits/experiments/sync-prf-x3/README.md#medium-request-keys)
+reproduced the C6 key used for the archived proof; neither Medium pair has a mined plaintext. The
+records include the Nargo and bb versions and a SHA-256 over the x3 staging inputs, shared Noir
 code, rendered committee profiles, entry points and verifier targets. The bindings check rejects
 stale records without generating keys. For a grouped dealer the digest includes both the C3 group
 and the dealer circuit that verifies it. An independent secure Small ten-role build reproduced the
