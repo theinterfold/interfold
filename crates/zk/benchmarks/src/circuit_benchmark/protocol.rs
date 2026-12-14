@@ -28,6 +28,7 @@ pub(crate) struct Configuration {
 pub(super) enum Input<'a> {
     SsActors,
     X3Actors {
+        profile: e3_fhe_params::BfvProfile,
         request_pins: &'a serde_json::Value,
         test: &'a str,
     },
@@ -489,7 +490,7 @@ pub(super) fn collect(
                     .map(|_| ())
                 },
             )?,
-            Input::X3Actors { test, .. } => {
+            Input::X3Actors { test, profile, .. } => {
                 anyhow::ensure!(!gas, "the x3 actor benchmark ends at local plaintext");
                 let bb = cfg
                     .bb_binary
@@ -497,13 +498,16 @@ pub(super) fn collect(
                     .context("missing validated BB for x3 actors")?;
                 results.integration.actor_export(
                     keyshare_command(root, bb, test)
+                        .env("BENCHMARK_MODE", profile.name())
                         .env("E3_ZK_PROVER_SKIP_FIXTURE_BUILD", "1")
                         .env(
                             "BENCHMARK_SUMMARY_OUTPUT",
                             output.join("integration_summary.json"),
                         ),
                     output,
-                    |document| super::x3_actors::validate_export(document, cfg.committee, test),
+                    |document| {
+                        super::x3_actors::validate_export(document, profile, cfg.committee, test)
+                    },
                 )?
             }
         };

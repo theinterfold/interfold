@@ -75,14 +75,8 @@ library ActiveCryptoConfig {
 
     function configIdForRequest(
         uint8 paramSet,
-        uint8 committeeSize,
-        bytes32 requested
+        uint8 committeeSize
     ) internal pure returns (bytes32) {
-        if (
-            requested == BfvProtocol.SYNC_SECURE_8192_MINIMUM_CONFIG_ID &&
-            paramSet == SECURE_PARAM_SET &&
-            committeeSize == MINIMUM_COMMITTEE_SIZE
-        ) return requested;
         if (paramSet == INSECURE_PARAM_SET) {
             return
                 _configIdForCommittee(

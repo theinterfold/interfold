@@ -34,12 +34,9 @@
  */
 
 import { execFileSync, execSync } from 'child_process'
-import { createHash } from 'crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { basename, dirname, join, resolve } from 'path'
-import secureDkg from '../../circuits/qualification/sync-secure-8192/minimum/dkg-publication.json'
-import secureDecryption from '../../circuits/qualification/sync-secure-8192/minimum/manifest.json'
 import {
   ALL_COMMITTEES,
   ALL_GROUPS,
@@ -97,7 +94,6 @@ interface CircuitInfo {
   group: CircuitGroup
   path: string
   packageName: string
-  publishedSource?: string
 }
 
 interface GenerateOptions {
@@ -163,7 +159,6 @@ class VerifierGenerator {
   /** Reads `.active-preset.json::committee` or falls back to the canonical committee. */
   private targetCommittee(): CircuitCommittee {
     if (this.options.committee) return this.options.committee
-    if (this.targetPreset() === secureDkg.profile) return 'minimum'
     const activePath = join(this.circuitsDir, '.active-preset.json')
     if (existsSync(activePath)) {
       try {
@@ -183,23 +178,19 @@ class VerifierGenerator {
     console.log(`🔮 ${mode} Solidity verifiers from Noir circuits...\n`)
 
     const targetPreset = this.targetPreset()
+    if (!ALL_PRESETS.some((preset) => preset === targetPreset)) throw new Error(`Unsupported verifier preset: ${targetPreset}`)
+    this.checkTool('nargo --version', 'nargo')
+    this.checkTool('bb --version', 'bb')
+
     const targetCommittee = this.targetCommittee()
-    const synchronized = targetPreset === secureDkg.profile
-    if (synchronized && targetCommittee !== 'minimum') throw new Error('Synchronized verifiers support Minimum only')
-    if (!synchronized) {
-      this.checkTool('nargo --version', 'nargo')
-      this.checkTool('bb --version', 'bb')
-    }
 
     if (!this.options.dryRun) {
       this.assertPresetBuilt(targetPreset)
-      if (!synchronized) {
-        this.assertCircuitsBinActivePreset(targetPreset)
-        this.assertCircuitsBinActiveCommittee(targetCommittee)
-      }
+      this.assertCircuitsBinActivePreset(targetPreset)
+      this.assertCircuitsBinActiveCommittee(targetCommittee)
     }
 
-    const circuits = synchronized ? this.synchronizedVerifiers() : this.discoverCircuits()
+    const circuits = this.discoverCircuits()
     const found = new Set(circuits.map((circuit) => circuit.name))
     const missing = [...new Set(this.options.circuits || [])].filter((name) => !found.has(name))
     if (missing.length > 0) {
@@ -218,7 +209,7 @@ class VerifierGenerator {
     }
 
     // Clean stale nargo build caches unless caller just ran build:circuits (--no-compile / --no-clean-targets).
-    if (!synchronized && !this.options.noCleanTargets && this.options.compile !== false) {
+    if (!this.options.noCleanTargets && this.options.compile !== false) {
       this.cleanTargetDirs(circuits)
     }
 
@@ -322,25 +313,6 @@ class VerifierGenerator {
   // Discovery
   // -------------------------------------------------------------------------
 
-  private synchronizedVerifiers(): CircuitInfo[] {
-    const pair = join(this.rootDir, 'dist/circuits', secureDkg.profile, 'minimum')
-    const circuits = []
-    for (const entry of [...secureDkg.circuits, ...secureDecryption.circuits]) {
-      if (!entry.soliditySha256 || !this.options.groups!.includes('recursive_aggregation')) continue
-      if (this.options.circuits?.length && !this.options.circuits.includes(entry.role)) continue
-      const path = join(pair, entry.path)
-      let publishedSource
-      if (!this.options.dryRun) {
-        publishedSource = readFileSync(join(path, 'SynchronizedHonk.sol'), 'utf8')
-        if (createHash('sha256').update(publishedSource).digest('hex') !== entry.soliditySha256) {
-          throw new Error(`Published source does not match the recorded ${entry.role} verifier`)
-        }
-      }
-      circuits.push({ name: entry.role, group: CIRCUIT_GROUPS.AGGREGATION, path, packageName: entry.role, publishedSource })
-    }
-    return circuits
-  }
-
   private discoverCircuits(): CircuitInfo[] {
     const circuits: CircuitInfo[] = []
     if (!existsSync(this.circuitsDir)) return circuits
@@ -381,17 +353,19 @@ class VerifierGenerator {
   // -------------------------------------------------------------------------
 
   private generateVerifier(circuit: CircuitInfo): { content: string; outputPath: string } {
-    const { name, group } = circuit
+    const { name, group, packageName } = circuit
+
+    // 1. Compile if needed
+    const jsonFile = this.ensureCompiled(circuit)
+
+    // 2. Generate VK
+    const targetDir = this.findTargetDir(circuit, packageName)
+    const vkPath = this.ensureVk(jsonFile, targetDir, packageName)
+
     const contractName = this.toContractName(name)
     const outputFileName = `${contractName}.sol`
     const outputPath = join(this.verifierDir, outputFileName)
-    let solidity = circuit.publishedSource
-    if (solidity === undefined) {
-      const jsonFile = this.ensureCompiled(circuit)
-      const targetDir = this.findTargetDir(circuit, circuit.packageName)
-      const vkPath = this.ensureVk(jsonFile, targetDir, circuit.packageName)
-      solidity = this.renderFromKey(vkPath, name, outputPath)
-    }
+    const solidity = this.renderFromKey(vkPath, name, outputPath)
 
     if (!this.options.check) {
       writeFileSync(outputPath, solidity)
@@ -761,7 +735,7 @@ async function main() {
     } else if (arg === '--preset') {
       const value = args[++i]
       if (!value || value.startsWith('--')) {
-        console.error(`Error: --preset requires a value (${ALL_PRESETS.join(' | ')})`)
+        console.error('Error: --preset requires a value (insecure-64 | secure-8192)')
         process.exit(1)
       }
       if (!ALL_PRESETS.includes(value as (typeof ALL_PRESETS)[number])) {
@@ -822,7 +796,7 @@ current circuit VKs is surfaced as a failure rather than a silent rewrite.
 Options:
   --check                Verify committed verifiers match current VKs (no writes).
                          Exits non-zero on drift. Used by test/benchmark/CI flows.
-  --preset <name>        BFV artifact namespace (${ALL_PRESETS.join(' | ')}).
+  --preset <name>        BFV preset for circuits/bin (insecure-64 | secure-8192).
                          Defaults to insecure-64. Check mode compares the committed verifier
                          for the selected preset and committee.
   --committee <name>     Committee size (minimum | micro | small | large). When omitted, read from

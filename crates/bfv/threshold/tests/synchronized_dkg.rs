@@ -12,11 +12,10 @@ mod provenance;
 #[path = "synchronized_dkg/threshold_decryption.rs"]
 mod threshold_decryption;
 
-// Keep this independent experiment out of the threshold_decryption:: publication campaign.
 #[test]
-#[ignore = "requires pinned nargo and bb; proves the isolated x3 C6 for both designated owners"]
+#[ignore = "requires pinned nargo and bb; proves both designated native x3 C6s and independently checks the secure Minimum request key"]
 fn x3_native_partials_match_c6_proofs() -> Result<()> {
-    threshold_decryption::qualify(fhe::trbfv::SynchronizedPrf::CommitmentX3)
+    threshold_decryption::qualify(true)
 }
 
 use anyhow::{ensure, Context, Result};
@@ -454,21 +453,13 @@ fn native_transport_and_typed_openings_bind_full_committee_slots() -> Result<()>
 
 struct CircuitJob {
     directory: tempfile::TempDir,
+    _library: Option<e3_zk_build::synchronized_x3::StagedSources>,
 }
 
 fn run(command: &mut Command) -> Result<Output> {
-    let start = std::time::Instant::now();
     let output = command
         .output()
         .with_context(|| format!("Start {command:?}"))?;
-    if std::env::var("E3_SYNC_SECURE_QUALIFICATION").as_deref() == Ok("1") {
-        eprintln!(
-            "{} {:?}: {:.2}s",
-            command.get_program().to_string_lossy(),
-            command.get_args().next(),
-            start.elapsed().as_secs_f64()
-        );
-    }
     let diagnostic = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
@@ -497,6 +488,20 @@ impl CircuitJob {
 
     fn for_profile(root: &Path, role: CircuitName, profile: BfvProfile) -> Result<Self> {
         let directory = tempfile::tempdir()?;
+        let library = profile
+            .is_sync_x3()
+            .then(|| {
+                e3_zk_build::synchronized_x3::StagedSources::new(
+                    root,
+                    CiphernodesCommitteeSize::Minimum,
+                    profile,
+                    true,
+                )
+            })
+            .transpose()?;
+        let lib = library
+            .as_ref()
+            .map_or_else(|| root.join("circuits/lib"), |s| s.library());
         fs::create_dir(directory.path().join("src"))?;
         let source = root
             .join("circuits/bin")
@@ -504,8 +509,7 @@ impl CircuitJob {
         let mut manifest: toml::Value =
             toml::from_str(&fs::read_to_string(source.join("Nargo.toml"))?)?;
         manifest["package"]["name"] = toml::Value::String("sync_leaf".into());
-        manifest["dependencies"]["lib"]["path"] =
-            toml::Value::String(root.join("circuits/lib").to_string_lossy().into());
+        manifest["dependencies"]["lib"]["path"] = toml::Value::String(lib.to_string_lossy().into());
         fs::write(
             directory.path().join("Nargo.toml"),
             toml::to_string(&manifest)?,
@@ -514,7 +518,10 @@ impl CircuitJob {
             source.join("src/main.nr"),
             directory.path().join("src/main.nr"),
         )?;
-        Ok(Self { directory })
+        Ok(Self {
+            directory,
+            _library: library,
+        })
     }
 
     fn write(&self, input: &Value) -> Result<()> {

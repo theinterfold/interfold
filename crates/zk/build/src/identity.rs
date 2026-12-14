@@ -5,7 +5,7 @@ pub use crate::reports_version;
 use anyhow::{bail, Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::{BfvDecryptionProtocol, BfvProfile};
-use e3_zk_config::{synchronized::Configs, CircuitName};
+use e3_zk_config::CircuitName;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
@@ -35,9 +35,6 @@ const SOURCE_FILES: &[&str] = &[
     X3_STAGE,
     X3_PRF,
     "circuits/experiments/sync-prf-x3/Nargo.toml.in",
-    "circuits/experiments/sync-prf-x3/request-pins/minimum.json",
-    "circuits/experiments/sync-prf-x3/request-pins/micro.json",
-    "circuits/experiments/sync-prf-x3/request-pins/small.json",
     "circuits/lib/Nargo.toml",
     "circuits/lib/src/lib.nr",
     "circuits/lib/src/configs/mod.nr",
@@ -57,6 +54,14 @@ const SOURCE_FILES: &[&str] = &[
     "packages/interfold-contracts/crypto-config.json",
     "Cargo.lock",
 ];
+
+fn source_files() -> impl Iterator<Item = &'static str> {
+    SOURCE_FILES.iter().copied().chain(
+        e3_zk_config::synchronized::verifier::X3RequestPins::RECORDS
+            .iter()
+            .map(|record| record.path),
+    )
+}
 
 pub fn toolchain(root: &Path) -> Result<(String, String)> {
     let manifest_path = root.join("crates/zk/prover/Cargo.toml");
@@ -202,27 +207,22 @@ fn hash_record(hash: &mut Sha256, tag: u8, name: &str, contents: &[u8]) {
 /// this excludes the resulting pins and uses the two profile modules rendered for this committee.
 pub fn x3_request_provenance(
     root: &Path,
+    profile: BfvProfile,
     committee: CiphernodesCommitteeSize,
 ) -> Result<serde_json::Value> {
-    x3_request_provenance_with_updates(root, committee, &[])
+    x3_request_provenance_with_updates(root, profile, committee, &[])
 }
 
 pub(super) fn x3_request_provenance_with_updates(
     root: &Path,
+    profile: BfvProfile,
     committee: CiphernodesCommitteeSize,
     updates: &[(PathBuf, String)],
 ) -> Result<serde_json::Value> {
-    let profile = BfvProfile::SyncDecX3Secure8192;
-    let secure = Configs::for_profile(profile, committee)?;
-    let rehearsal = BfvProfile::SyncDecInsecure64;
-    let shared = if rehearsal.supports_committee(committee) {
-        Configs::for_profile(rehearsal, committee)?
-    } else {
-        Configs::for_offline_candidate(rehearsal, committee)?
-    };
+    anyhow::ensure!(profile.is_sync_x3(), "expected an x3 request profile");
     let mut hash = Sha256::new();
     hash.update(b"interfold:x3-request-sources:v1\0");
-    for config in [shared, secure] {
+    for config in crate::synchronized_x3::library_configs(profile, committee)? {
         hash_record(
             &mut hash,
             b'f',
@@ -474,7 +474,7 @@ pub fn source_hash_with_updates(
     let (nargo, bb) = toolchain(root)?;
     hash_record(&mut hash, b't', "nargo", nargo.as_bytes());
     hash_record(&mut hash, b't', "bb", bb.as_bytes());
-    for &path in SOURCE_FILES {
+    for path in source_files() {
         let mut source = match updates.iter().find(|(file, _)| *file == root.join(path)) {
             Some((_, text)) => text.clone(),
             None => fs::read_to_string(root.join(path))
@@ -544,7 +544,7 @@ pub(crate) mod tests {
             );
             fs::create_dir_all(root.join(path)).unwrap();
         }
-        for path in SOURCE_FILES {
+        for path in source_files() {
             let dest = root.join(path);
             fs::create_dir_all(dest.parent().unwrap()).unwrap();
             if !dest.exists() {
@@ -562,7 +562,7 @@ pub(crate) mod tests {
         let request = crate::tests::request();
         let hash = || source_hash(&root, &request, Some("insecure-64"), Some("minimum"));
         hash().unwrap();
-        for path in SOURCE_DIRS.iter().chain(SOURCE_FILES).copied().chain([
+        for path in SOURCE_DIRS.iter().copied().chain(source_files()).chain([
             "circuits/lib/src/configs/insecure",
             "circuits/lib/src/configs/committee/minimum",
             "crates/zk/prover/Cargo.toml",

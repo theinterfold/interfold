@@ -266,7 +266,7 @@
             "committee": "minimum",
             "cryptoConfigId": "0xe3996b372327803ad96baca6ffd6f0b506ee6015d2d7241818bfb20117cc09f7",
             "artifactsDir": "sync-secure-8192/minimum",
-            "admissionEnabled": true
+            "admissionEnabled": false
           }
         ]
       },
@@ -315,6 +315,67 @@
             "committee": "small",
             "cryptoConfigId": "0xc835ca94333a5a6ccee677940e640c0ae85d4250f2849e553164ee554a4faca6",
             "artifactsDir": "sync-x3-secure-8192/small",
+            "admissionEnabled": false
+          },
+          {
+            "committee": "large",
+            "cryptoConfigId": "0x0cc4c2a54f461f5aeebdbef45541c3bcd2d4b7c18a7551a72f19e8a36b38fe57",
+            "artifactsDir": "sync-x3-secure-8192/large",
+            "admissionEnabled": false
+          }
+        ]
+      },
+      {
+        "profile": "sync-x3-insecure-64",
+        "protocol": "synchronized",
+        "statementVersion": "interfold-bfv-v5-sync-prf-commitment-x3-v1",
+        "paramSet": 4,
+        "threshold": {
+          "name": "INSECURE_THRESHOLD_64",
+          "degree": "64",
+          "plaintextModulus": "17000000",
+          "moduli": [
+            "134217089",
+            "134215681",
+            "134215553"
+          ],
+          "error1Variance": "70779033600"
+        },
+        "dkg": {
+          "name": "INSECURE_SYNCHRONIZED_DKG_64",
+          "degree": "64",
+          "plaintextModulus": "268434178",
+          "moduli": [
+            "536869633",
+            "536870273"
+          ],
+          "error1Variance": "10"
+        },
+        "thresholdParameterHash": "0x2898f8a9fbc317e2812695161febb2c738bf0548327f4805d0329c6f6bb3a844",
+        "dkgParameterHash": "0x01d5e5e1a61ff5d31cc17874e4ea6753b3870f7a4e6e2cb4dc6c4304b933e45c",
+        "configurations": [
+          {
+            "committee": "minimum",
+            "cryptoConfigId": "0xbd301718e2bc48594c7d731e6b6410de4039ed88477743e16828a445b3a9c09b",
+            "artifactsDir": "sync-x3-insecure-64/minimum",
+            "admissionEnabled": false
+          },
+          {
+            "committee": "micro",
+            "cryptoConfigId": "0xe9e946c950c3de1eb3975c1364aef740b4c464ab0ba0f27e54f9758f61c052b4",
+            "artifactsDir": "sync-x3-insecure-64/micro",
+            "admissionEnabled": false
+          },
+          {
+            "committee": "small",
+            "cryptoConfigId": "0x487afbf4c1d43c49223d48a7e87ac5662c1e78a185136c53a83ec42947cbcf96",
+            "artifactsDir": "sync-x3-insecure-64/small",
+            "admissionEnabled": false
+          },
+          {
+            "committee": "large",
+            "cryptoConfigId": "0xda39e51e124dc1a82156609107c6655ddb8bc847c30054a2ab18a2666d56bf89",
+            "artifactsDir": "sync-x3-insecure-64/large",
             "admissionEnabled": false
           }
         ]
@@ -430,10 +491,6 @@
     [
       "secure-8192",
       "large"
-    ],
-    [
-      "sync-secure-8192",
-      "minimum"
     ]
   ]
 }

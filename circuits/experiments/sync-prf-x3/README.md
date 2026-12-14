@@ -3,20 +3,22 @@
 The standalone Minimum leaves and the offline Micro and Small graphs use the normal synchronized
 witness and public ABI with the
 [x3 transcript](../../../docs/architecture/proof-statements.md#synchronized-prf-and-experimental-c6).
-Existing `sync-secure-8192/minimum` requests and saved contributions use the legacy PRF.
+New synchronized selections use the x3 request identity for the selected degree. An archived pre-x3
+`sync-secure-8192/minimum` proof still identifies its original transcript and verifier.
 
 The frozen artifact checksum includes Noir source text and debug metadata as well as ACIR. To keep
 it reproducible, `stage.py` copies the canonical entry point and library to a new directory and
 replaces just the C6 mask call there. The replacement consumes the ciphertext commitment already
-checked by C6. Run `python3 stage.py sync-secure-8192 NEW_DIRECTORY` from this directory to inspect
-or compile the secure Minimum leaf.
+checked by C6. `python3 stage.py sync-secure-8192 NEW_DIRECTORY` stages the **offline** Minimum leaf
+with its historical configuration ID. Use the request-pins command below for the x3 request ID.
 
-## Disabled secure request definitions
+## Disabled x3 request definitions
 
-`sync-x3-secure-8192` uses statement version `interfold-bfv-v5-sync-prf-commitment-x3-v1`. The
-[request pins](request-pins/) bind separate Minimum, Micro and Small IDs to their C6/C7 keys. C6 and
-the signed-DKG key commitments compile in the request ID. A proof made with an offline definition
-cannot be moved into the request namespace, even when it uses x3 and the same BFV tuple.
+`sync-x3-secure-8192` and rehearsal-only `sync-x3-insecure-64` use statement version
+`interfold-bfv-v5-sync-prf-commitment-x3-v1`. Each has a separate ID for Minimum, Micro, Small and
+Large. A [request pin record](request-pins/) binds one exact ID to both verifier graphs. C6 and the
+signed-DKG key commitments compile in the request ID. A proof made with an offline definition cannot
+be moved into the request namespace, even when it uses x3 and the same BFV tuple.
 `pnpm check:crypto-bindings` compares each record's source digest and tool versions without
 rebuilding keys.
 
@@ -24,19 +26,38 @@ To reproduce a record without generating a witness, proof or archive, use the pi
 
 ```bash
 export E3_CUSTOM_BB="$(command -v bb)" E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1
+export HARDWARE_CONCURRENCY=4 RAYON_NUM_THREADS=4 BB_MSM_LEGACY=1
 cargo build --locked -p e3-zk-benchmarks --example sync_x3
-size=micro  # minimum or small also supported
-if [[ "$size" == small ]]; then export BB_MSM_LEGACY=1; fi
-target/debug/examples/sync_x3 --committee "$size" request-pins sync-x3-secure-8192 "$size.json"
-diff "circuits/experiments/sync-prf-x3/request-pins/$size.json" "$size.json"
+size=micro
+profile=sync-x3-insecure-64
+python3 scripts/circuits/guard-proof-rss.py target/debug/examples/sync_x3 \
+  --committee "$size" request-pins "$profile" "$size.json"
+diff "circuits/experiments/sync-prf-x3/request-pins/insecure-64-$size.json" "$size.json"
 ```
 
-All three records also pin the signed-DKG tree and C5. Minimum and Micro use the direct dealer tree;
-Small pins the grouped tree verified by the signed publication below. None of the three is admitted
-or packaged. The sample rosters below are fixtures; a request derives its designated owners from its
-own confirmed H-roster. [#2597](https://github.com/theinterfold/interfold/issues/2597) tracks
-decryption under the same published key and reuse of the designated contributions across takeover
-and reopen.
+The original secure records remain at `request-pins/{minimum,micro,small}.json`. Use
+`BB_MSM_LEGACY=1` for the secure Small rebuild with bb 6.0.0. Minimum and Micro use the direct
+dealer tree; secure Small's signed publication below verifies its grouped tree. No x3 pair is
+admitted or packaged. The sample rosters below are fixtures; a request derives its designated owners
+from its own confirmed H-roster. [#2597](https://github.com/theinterfold/interfold/issues/2597)
+tracks decryption under the same published key and reuse of the designated contributions across
+takeover and reopen.
+
+### Large: one keyed rehearsal pair
+
+Large has 45 parties, 34 confirmed dealers and 23 designated owners. Each dealer joins all 132
+non-self C3 rows as eleven four-recipient groups. Native degree-64 reconstruction recovered `37`
+from the lowest 23 owners of a non-prefix roster. The
+[degree-64 Large record](request-pins/insecure-64-large.json) was derived at 31.99 GiB peak sampled
+RSS. With Nargo `1.0.0-rc.3` and bb `6.0.0`, C6 measured 335,924 gates; the recipient join measured
+28,158,576. The signed-publication and decryption EVM outers measured 26,041,369 and 18,373,512
+gates, respectively. Both VKs have `logN = 25`, the bb 6.0.0 limit. These are key builds; no Large
+proof, actor run or on-chain plaintext was measured.
+
+Secure Large has its own request ID, 256-bit key transport and a 145-bit C6 noise bound (146 bits
+shifted). The full degree-8192 C6 type-checked, but the guarded Nargo compile stopped after 2,762.4
+seconds at 32.15 GiB sampled RSS, before emitting ACIR. Its bb round count is unknown. It has no
+request pin record; neither verifier can be registered for that ID.
 
 ### Small signed-DKG publication
 
@@ -81,10 +102,9 @@ export E3_CUSTOM_BB="$(command -v bb)" E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1
 cargo test --locked -p e3-trbfv --test synchronized_dkg x3_native_partials_match_c6_proofs -- --exact --ignored
 ```
 
-Set `E3_SYNC_SECURE_QUALIFICATION=1` on the last command for degree 8192; the default is 64. The
-test uses synthetic encrypted inputs, proves both designated owners, then recompiles the
-experimental and legacy C6s in separate temporary directories. The rebuilt x3 key must verify each
-proof; the key matching the frozen Minimum pin must reject it.
+The last command uses degree 8192 and the x3 Minimum request ID. It proves both designated owners,
+then verifies each proof against an independently rebuilt x3 C6 key and checks rejection under the
+archived pre-x3 key. The degree-64 test vectors are offline transcript comparisons.
 
 ## Offline Micro graph
 
