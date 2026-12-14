@@ -30,8 +30,8 @@ altered native share in ACVM. This decryption-only run used native setup opening
 the insecure case had signed registry/authority wrapper integration. The two outer VKs coincide
 because the Minimum recursive verifier has the same shape; the C6 and C7 VKs differ and must be
 pinned independently. See the [versioned manifests](../qualification/README.md) and
-[reproduction commands](../../scripts/circuits/README.md#synchronized-decryption-candidates). Secure
-Micro/Small [PRF-only measurements](synchronized-prf.md) do not qualify decryption.
+[historical reproduction commands](https://github.com/theinterfold/interfold/blob/1d993ae187d4349fdf83a11f95205e0cc7257b17/scripts/circuits/README.md#synchronized-decryption-candidates).
+Secure Micro/Small [PRF-only measurements](synchronized-prf.md) do not qualify decryption.
 
 ## Secure Minimum rerun — 2026-11-25 (#2461)
 
@@ -49,7 +49,8 @@ field. Inputs were native synchronized setup openings.
 
 ## Signed DKG through mined plaintext — 2026-11-26 (#2549)
 
-The [signed Minimum runner](../../scripts/circuits/README.md#synchronized-decryption-candidates)
+The
+[historical signed Minimum runner](https://github.com/theinterfold/interfold/blob/1d993ae187d4349fdf83a11f95205e0cc7257b17/scripts/circuits/README.md#synchronized-decryption-candidates)
 measures both synchronized profiles. The [SS benchmark runner](../../crates/zk/benchmarks/README.md)
 selects the archived SS pairs with `--mode insecure` or `--mode secure`. For comparisons, keep the
 signed rehearsal's debug wall time and full transaction gas separate from the SS runner's release

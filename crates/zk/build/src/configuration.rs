@@ -4,9 +4,7 @@ use super::{bindings, preset_name, run, tier, Request};
 use alloy_primitives::B256;
 use anyhow::{bail, Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
-use e3_fhe_params::{
-    bfv_parameter_hash, encode_bfv_params, BfvDecryptionProtocol, BfvPreset, BfvProfile,
-};
+use e3_fhe_params::{bfv_parameter_hash, encode_bfv_params, BfvPreset, BfvProfile};
 use e3_zk_config::{dkg, threshold};
 use fhe::bfv::BfvParameters;
 use regex::Regex;
@@ -247,19 +245,11 @@ pub fn bound_updates(
         .collect()
 }
 
-pub fn sync_profile(
+pub fn sync_preset(
     root: &Path,
-    profile: BfvProfile,
+    preset: BfvPreset,
     committee: CiphernodesCommitteeSize,
 ) -> Result<()> {
-    if profile.protocol() == BfvDecryptionProtocol::Synchronized {
-        return publish_changes(formatted_noir_changes(
-            root,
-            &root.join("circuits/lib"),
-            synchronized_sources(root, profile, committee)?,
-        )?);
-    }
-    let preset = profile.threshold_preset();
     let material = PresetMaterial::new(preset)?;
     publish_changes(formatted_noir_changes(
         root,
@@ -282,22 +272,6 @@ fn synchronized_sources(
         root.join(config.source_path()),
         format!("{HEADER}\n{}", config.render()?),
     )])
-}
-
-pub fn prepare_profile(
-    root: &Path,
-    profile: BfvProfile,
-    committee: CiphernodesCommitteeSize,
-    skip_utils: bool,
-) -> Result<Selection> {
-    profile.validate_committee(committee)?;
-    if profile.protocol() == BfvDecryptionProtocol::Synchronized {
-        return Ok(Selection {
-            noir: synchronized_sources(root, profile, committee)?,
-            protocol: Vec::new(),
-        });
-    }
-    prepare_selection(root, profile.threshold_preset(), committee, skip_utils)
 }
 
 pub fn preset_updates(

@@ -478,6 +478,14 @@ jobs:
         if: matrix.suite == 'doc'
         run: cargo test --doc
 
+      - name: Check BFV and circuit identities and synchronized key transport
+        if: matrix.suite == 'doc'
+        run: |
+          cargo test --locked \
+            -p e3-zk-config --test circuit_identity \
+            -p e3-fhe-params --features e3-fhe-params/abi-encoding --test profile_identity \
+            -p e3-trbfv --test synchronized
+
       - name: Check SDK capability exports
         if: matrix.suite == 'lib' && matrix.partition == 1
         run: |
@@ -1231,7 +1239,7 @@ jobs:
 
   # Proves with the newest published circuit set without a local SOURCE_HASH match.
   # Source builds still compile and check their selected pair. Releases verify the complete matrix.
-  # Offline x3 graphs and DKG provenance each need their own bounded proof leg.
+  # Run the offline x3 graphs, DKG provenance and the node/Anvil recovery rehearsal on separate runners.
   zk_prover_e2e:
     needs: [detect_changes]
     if: needs.detect_changes.outputs.zk == 'true'
@@ -1243,7 +1251,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [suites, node-fold, sync-dkg-proofs, sync-dkg-recovery]
+        leg: [suites, node-fold, sync-dkg-proofs, sync-dkg-provenance, sync-dkg-recovery]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
 
@@ -1380,19 +1388,27 @@ jobs:
             pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts test mocha --no-compile test/SynchronizedX3Decryption.spec.ts
           done
 
+      # Secure degree-8192 C6 proofs exceed the 16 GiB runner; run those two tests explicitly.
       - name: Prove synchronized DKG leaves and provenance and verify their publication in Solidity
-        if: matrix.leg == 'sync-dkg-recovery'
+        if: matrix.leg == 'sync-dkg-provenance'
         run: |
           E3_CUSTOM_BB=$(command -v bb) pnpm rust:test:sync-dkg:proofs \
-            --skip x3_native_partials_match_c6_proofs --skip threshold_decryption::
+            --skip x3_native_partials_match_c6_proofs \
+            --skip threshold_decryption::native_partials_match_c4_c6_and_c7_proofs
 
-      # Secure x3 C6 compilation exceeds the 16 GiB proof runner. Keep its two real-proof
-      # scenarios opt-in; exercise the ordinary recovery cases and prepared DKG proofs here.
-      - name: Check synchronized recovery, native contributions and prepared DKG proofs
+      - name: Install Anvil for recovered synchronized publication
         if: matrix.leg == 'sync-dkg-recovery'
-        run:
-          E3_CUSTOM_BB=$(command -v bb) pnpm rust:test:sync-dkg:qualification --skip secure_x3_request_worker_real_c6_and_signed_reuse
-          --skip synchronized_disk_reopen_uses_real_proofs_and_restored_private_inputs
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1
+
+      - name: Build registry and controller artifacts
+        if: matrix.leg == 'sync-dkg-recovery'
+        run: pnpm evm:build
+
+      - name: Prove Minimum x3 worker contributions, reopen the collector and publish plaintext on Anvil
+        if: matrix.leg == 'sync-dkg-recovery'
+        env:
+          BENCHMARK_MODE: sync-x3-insecure-64
+        run: E3_CUSTOM_BB=$(command -v bb) pnpm rust:test:sync-dkg:qualification
 
       - name: Run ZK prover e2e tests
         if: matrix.leg == 'suites'

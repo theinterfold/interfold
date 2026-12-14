@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import { expect } from "chai";
+import { network } from "hardhat";
 import { readFileSync } from "node:fs";
 
 import {
@@ -37,6 +38,73 @@ const field = (value: number) => ethers.toBeHex(value, 32);
 const profile = BFV_PROFILES["sync-x3-secure-8192"];
 
 describe("Secure x3 request definitions below admission", function () {
+  for (const chainId of [31337, 1]) {
+    it(`checks x3 verifier routing on simulated chain ${chainId}`, async function () {
+      const connection = await network.connect({
+        network: "hardhat",
+        override: { chainId },
+      });
+      try {
+        const evm = connection.ethers;
+        expect((await evm.provider.getNetwork()).chainId).to.equal(
+          BigInt(chainId),
+        );
+        const lifecycle = await evm.deployContract("InterfoldLifecycle");
+        const route = await evm.deployContract("SynchronizedRouteHarness", [], {
+          libraries: { InterfoldLifecycle: await lifecycle.getAddress() },
+        });
+        const controller = await route.getAddress();
+        const errors = await evm.getContractAt("IInterfold", controller);
+        const verifier = await evm.deployContract("MockCircuitVerifier");
+        const registry = await verifier.getAddress();
+        const { cryptoConfigId: id, dkg } = pinsFor("micro");
+        const pk = await evm.deployContract(
+          "SynchronizedDkgPublicationVerifier",
+          [
+            registry,
+            controller,
+            id,
+            dkg.tree,
+            dkg.c5,
+            COMMITTEES.micro.n,
+            COMMITTEES.micro.h,
+          ],
+        );
+        const dec = await evm.deployContract("SynchronizedDecryptionVerifier", [
+          registry,
+          registry,
+          id,
+        ]);
+        const pkAddress = await pk.getAddress();
+        const decAddress = await dec.getAddress();
+        const bind = (requestRegistry: string) =>
+          route.bind.staticCall(BFV_ENCRYPTION_SCHEME_ID, id, requestRegistry);
+        if (chainId === 31337) {
+          await route.setPk(id, pkAddress);
+          await route.setDecryption(id, decAddress, registry);
+          expect(await bind(registry)).to.deep.equal([pkAddress, decAddress]);
+          await expect(bind(controller)).to.be.revertedWithCustomError(
+            errors,
+            "UnsupportedCryptoConfig",
+          );
+        } else {
+          await expect(
+            route.setPk(id, pkAddress),
+          ).to.be.revertedWithCustomError(errors, "UnsupportedCryptoConfig");
+          await expect(
+            route.setDecryption(id, decAddress, registry),
+          ).to.be.revertedWithCustomError(errors, "UnsupportedCryptoConfig");
+          await expect(bind(registry)).to.be.revertedWithCustomError(
+            errors,
+            "UnsupportedCryptoConfig",
+          );
+        }
+      } finally {
+        await connection.close();
+      }
+    });
+  }
+
   it("quotes the committee fee but rejects an inactive x3 ID at request admission", async function () {
     const { interfold, request } = await deployInterfoldSystem({
       committeeThresholds: sizes.map((size) => {

@@ -42,16 +42,31 @@ struct Inputs {
 
 // Real native DKG openings and signer; synthetic C6 body. Proof verification belongs to the worker.
 fn inputs(setup: &Setup) -> Result<Inputs> {
-    let owner = 2;
+    inputs_for(setup, &DEALERS.into(), 2)
+}
+
+fn inputs_for(setup: &Setup, dealers: &BTreeSet<u64>, owner: usize) -> Result<Inputs> {
     let selected = &setup.selected[owner];
     let id = &selected.e3_id;
-    let DecryptionKeyPlan::Proceed {
-        synchronized: Some(material),
-        ..
-    } = setup.plan(owner)?
-    else {
-        unreachable!()
-    };
+    let mut rows = BTreeMap::new();
+    for &party in dealers {
+        let DecryptionKeyPlan::Proceed {
+            synchronized: Some(row),
+            ..
+        } = setup.plan_for(party as usize, dealers)?
+        else {
+            anyhow::bail!("missing dealer {party}");
+        };
+        rows.insert(party, row);
+    }
+    let sk_agg_commits = rows
+        .values()
+        .map(|row| row.sk_commitment.unwrap())
+        .collect();
+    let key_bundle_commits = rows.values().map(|row| row.key_bundle.unwrap()).collect();
+    let material = rows
+        .remove(&(owner as u64))
+        .context("owner is not in the published roster")?;
     let verdict = super::publication::result(setup, &material, owner)?;
     let a = &verdict.setup;
     let pk = material.publication_key(selected, a)?.to_bytes();
@@ -64,13 +79,6 @@ fn inputs(setup: &Setup) -> Result<Inputs> {
     let keys = CanonicalPublicKeys::default();
     keys.remember_synchronized_context(id.clone(), context)?;
     let committee: Vec<_> = setup.signers.iter().map(|s| s.address()).collect();
-    let DecryptionKeyPlan::Proceed {
-        synchronized: Some(other_material),
-        ..
-    } = setup.plan(0)?
-    else {
-        unreachable!()
-    };
     let key = CanonicalPublicKey {
         pk_commitment: e3_bfv_client::compute_pk_commitment(
             pk.clone(),
@@ -78,7 +86,10 @@ fn inputs(setup: &Setup) -> Result<Inputs> {
             params.plaintext(),
             params.moduli().to_vec(),
         )?,
-        honest_committee: vec![committee[0], committee[2]],
+        honest_committee: dealers
+            .iter()
+            .map(|&party| committee[party as usize])
+            .collect(),
         committee,
         params_profile: setup.config.profile,
         committee_size: setup.config.committee,
@@ -93,8 +104,8 @@ fn inputs(setup: &Setup) -> Result<Inputs> {
             dealer_batch: a.dealer_batch,
             party_ids: a.dealers.clone(),
             threshold_pk_commits: a.threshold_keys.clone(),
-            sk_agg_commits: vec![other_material.sk_commitment.unwrap(), a.sk_commitment],
-            key_bundle_commits: vec![other_material.key_bundle.unwrap(), a.key_bundle],
+            sk_agg_commits,
+            key_bundle_commits,
         }),
     };
     keys.insert_synchronized_dkg_authority(id.clone(), key.clone())?;
@@ -125,12 +136,11 @@ fn inputs(setup: &Setup) -> Result<Inputs> {
         setup.config.share_bit,
         params.degree(),
     );
-    let fields = vec![
-        scalar(a.binding[0])?,
-        scalar(a.binding[1])?,
-        scalar(owner)?,
-        scalar(0)?,
-        scalar(2)?,
+    let mut fields = vec![scalar(a.binding[0])?, scalar(a.binding[1])?, scalar(owner)?];
+    for &dealer in dealers {
+        fields.push(scalar(dealer)?);
+    }
+    fields.extend([
         scalar(domain.hi)?,
         scalar(domain.lo)?,
         a.sk_commitment,
@@ -138,7 +148,7 @@ fn inputs(setup: &Setup) -> Result<Inputs> {
         commitment,
         scalar(share_hash)?,
         e3_bfv_client::client::validate_synchronized_ciphertext(&ct, params, commitment)?,
-    ];
+    ]);
     let signed_bundle = DecryptionshareCreated {
         e3_id: id.clone(),
         party_id: owner as u64,
@@ -159,7 +169,7 @@ fn inputs(setup: &Setup) -> Result<Inputs> {
         &setup.cipher,
     )?;
     let mut wrong = fields;
-    wrong[9] = scalar(3)?;
+    wrong[7 + dealers.len()] = scalar(3)?;
     let mut wrong_row = signed_bundle.clone();
     wrong_row.signed_decryption_proofs = vec![signed(
         setup,

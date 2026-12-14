@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-use super::{artifacts, configuration, preset, profile, run, tier, Request};
+use super::{artifacts, configuration, preset, run, tier, Request};
 pub use crate::reports_version;
 use anyhow::{bail, Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
-use e3_fhe_params::{BfvDecryptionProtocol, BfvProfile};
+use e3_fhe_params::BfvProfile;
 use e3_zk_config::CircuitName;
 use regex::Regex;
 use sha2::{Digest, Sha256};
@@ -398,12 +398,7 @@ pub fn source_hash_with_updates(
     let mut hash = Sha256::new();
     hash.update(b"interfold:zk-source:v2\0");
     if let Some(name) = selected_preset {
-        let selected = profile(name)?;
-        let tier = if selected.protocol() == BfvDecryptionProtocol::Synchronized {
-            "synchronized"
-        } else {
-            tier(preset(name)?)
-        };
+        let tier = tier(preset(name)?);
         hash_record(&mut hash, b'p', name, tier.as_bytes());
         hash_dir(
             root,
@@ -425,42 +420,10 @@ pub fn source_hash_with_updates(
             updates,
         )?;
     }
-    let mut selected_request = request.clone();
-    if let Some(name) = selected_preset {
-        selected_request.preset = super::PresetSelection::Single(profile(name)?);
-    }
-    let mut circuits = artifacts::discover(root, &selected_request)?;
+    let mut circuits = artifacts::discover(root, request)?;
     circuits.sort_by(|left, right| left.path.cmp(&right.path));
-    let mut workspaces = std::collections::BTreeSet::new();
     for circuit in circuits {
-        // The shared outers and rehearsal packages live in workspaces; the secure leaves
-        // are standalone packages whose Nargo.toml is already included below.
-        if circuit
-            .path
-            .starts_with(root.join("circuits/bin/synchronized"))
-        {
-            workspaces.insert(
-                circuit
-                    .path
-                    .parent()
-                    .context("Missing circuit workspace")?
-                    .join("Nargo.toml"),
-            );
-        }
         hash_dir(root, &circuit.path, &mut hash, "", false, updates)?;
-    }
-    for path in workspaces {
-        let source = fs::read(&path)
-            .with_context(|| format!("Read required workspace {}", path.display()))?;
-        hash_record(
-            &mut hash,
-            b'f',
-            &path
-                .strip_prefix(root)?
-                .to_string_lossy()
-                .replace('\\', "/"),
-            &source,
-        );
     }
     for path in SOURCE_DIRS {
         hash_dir(root, &root.join(path), &mut hash, "", false, updates)?;

@@ -11,6 +11,7 @@ const MAX_RUNTIME_BYTES = EIP170_LIMIT_BYTES - REQUIRED_HEADROOM_BYTES;
 
 const RELEASE_CONTRACTS = [
   "Interfold",
+  "InterfoldLifecycle",
   "BondingRegistry",
   "CiphernodeRegistryOwnable",
   "DkgPublicationLib",

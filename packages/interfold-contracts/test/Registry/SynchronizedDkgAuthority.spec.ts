@@ -68,8 +68,15 @@ describe("Synchronized DKG registry authority", function () {
     return setupProfile(config);
   }
 
-  async function setupProfile(config: string) {
-    const dkg = config === secure.cryptoConfigId ? secureDkg : insecureDkg;
+  const micro = x3Pins("micro");
+  async function setupProfile(config: string, seedNodeCount?: number) {
+    const { n, h } =
+      config === micro.cryptoConfigId ? COMMITTEES.micro : COMMITTEES.minimum;
+    const legacy = config === secure.cryptoConfigId ? secureDkg : insecureDkg;
+    const dkg =
+      config === micro.cryptoConfigId
+        ? micro.dkg
+        : { tree: legacy.setupTreeHash, c5: legacy.c5KeyHash };
     const circuit = await ethers.deployContract("MockCircuitVerifier");
     await circuit.setReturnValue(true);
     const controller = await ethers.deployContract(
@@ -80,11 +87,14 @@ describe("Synchronized DKG registry authority", function () {
       "PoseidonT3",
       "RegistrySortitionLib",
       "DkgPublicationLib",
-      "SynchronizedDkgSeedLib",
     ]) {
       const library = await ethers.deployContract(name);
       libraries[name] = await library.getAddress();
     }
+    const seed = await ethers.deployContract("SynchronizedDkgSeedLib", [], {
+      libraries: { DkgPublicationLib: libraries.DkgPublicationLib! },
+    });
+    libraries.SynchronizedDkgSeedLib = await seed.getAddress();
     const factory = await ethers.getContractFactory(
       "SynchronizedDkgRegistryHarness",
       { libraries },
@@ -96,22 +106,18 @@ describe("Synchronized DKG registry authority", function () {
         await circuit.getAddress(),
         await controller.getAddress(),
         config,
-        dkg.setupTreeHash,
-        dkg.c5KeyHash,
-        3,
-        2,
+        dkg.tree,
+        dkg.c5,
+        n,
+        h,
       ],
     );
     const signers = (await ethers.getSigners())
-      .slice(0, 3)
+      .slice(0, n)
       .sort((a, b) =>
         a.address.toLowerCase().localeCompare(b.address.toLowerCase()),
       );
-    const nodes = signers.map((signer) => signer.address) as [
-      string,
-      string,
-      string,
-    ];
+    const nodes = signers.map((signer) => signer.address);
     const e3Id = (1n << 200n) + 8n;
     await controller.configure(
       e3Id,
@@ -120,26 +126,32 @@ describe("Synchronized DKG registry authority", function () {
       config,
     );
     const contextReceipt: ContractTransactionReceipt | null = await (
-      await registry.seed(e3Id, await controller.getAddress(), nodes)
+      await registry.seed(
+        e3Id,
+        await controller.getAddress(),
+        nodes.slice(0, seedNodeCount),
+      )
     ).wait();
     const { chainId } = await ethers.provider.getNetwork();
     const binding = await wrapper.setupBinding(e3Id, nodes);
-    const ids = [0, 2];
+    const ids = Array.from({ length: h }, (_, row) => 2 * row);
+    const dealerBatch = field(71);
+    const pkCommitment = field(70);
+    const thresholdPkCommits = ids.map((_, row) => field(20 + row));
+    const skAggCommits = ids.map((_, row) => field(30 + row));
+    const keyBundleCommits = ids.map((_, row) => field(40 + row));
     // Synthetic public fields and a mock circuit outcome test authority, not proof validity.
     const fields = [
-      dkg.setupTreeHash,
-      dkg.c5KeyHash,
+      dkg.tree,
+      dkg.c5,
       field(BigInt(binding) >> 128n),
       field(BigInt(binding) & ((1n << 128n) - 1n)),
       ...ids.map(field),
-      field(71),
-      field(20),
-      field(21),
-      field(30),
-      field(31),
-      field(40),
-      field(41),
-      field(70),
+      dealerBatch,
+      ...thresholdPkCommits,
+      ...skAggCommits,
+      ...keyBundleCommits,
+      pkCommitment,
     ];
     return {
       registry,
@@ -154,6 +166,11 @@ describe("Synchronized DKG registry authority", function () {
       e3Id,
       ids,
       fields,
+      dealerBatch,
+      pkCommitment,
+      thresholdPkCommits,
+      skAggCommits,
+      keyBundleCommits,
       contextReceipt,
     };
   }
@@ -191,7 +208,7 @@ describe("Synchronized DKG registry authority", function () {
     domainChanges: Partial<TypedDataDomain> = {},
   ) {
     const signatures: string[] = [];
-    const pkCommitment = f.fields[13]!;
+    const { pkCommitment, dealerBatch } = f;
     for (let row = 0; row < f.ids.length; ++row) {
       const partyId = f.ids[row]!;
       signatures.push(
@@ -210,11 +227,11 @@ describe("Synchronized DKG registry authority", function () {
             cryptoConfigId: f.config,
             setupBinding: f.binding,
             rosterHash: ethers.keccak256(coder.encode(["uint256[]"], [f.ids])),
-            dealerBatch: f.fields[6],
+            dealerBatch,
             pkCommitment,
             partyId,
-            skAggCommit: f.fields[9 + row],
-            keyBundleCommit: f.fields[11 + row],
+            skAggCommit: f.skAggCommits[row],
+            keyBundleCommit: f.keyBundleCommits[row],
             ...changes,
           },
         ),
@@ -222,7 +239,7 @@ describe("Synchronized DKG registry authority", function () {
     }
     return {
       pkCommitment,
-      dealerBatch: f.fields[6]!,
+      dealerBatch,
       partyIds: f.ids,
       proof: coder.encode(["bytes", "bytes32[]"], ["0x01", f.fields]),
       signatures,
@@ -259,8 +276,8 @@ describe("Synchronized DKG registry authority", function () {
       ...f.ids.map(field),
       field(0),
       domain,
-      f.fields[9 + i]!,
-      f.fields[11 + i]!,
+      f.skAggCommits[i]!,
+      f.keyBundleCommits[i]!,
       ct,
       field(23),
       field(24),
@@ -591,6 +608,45 @@ describe("Synchronized DKG registry authority", function () {
       "MessageCoefficientOutOfRange",
     );
   }
+
+  it("requires the full Micro committee and exactly H rows for registry authority", async () => {
+    const { n, h } = COMMITTEES.micro;
+    const short = await setupProfile(micro.cryptoConfigId, n - 1);
+    await expect(
+      short.registry.publishSynchronizedCommittee(
+        short.e3Id,
+        await publication(short),
+      ),
+    ).to.be.revertedWithCustomError(
+      short.registry,
+      "InvalidSynchronizedDkgPublication",
+    );
+    await unchanged(short);
+
+    const f = await setupProfile(micro.cryptoConfigId);
+    const candidate = await publication(f);
+    await expect(
+      f.registry.publishSynchronizedCommittee(f.e3Id, {
+        ...candidate,
+        partyIds: candidate.partyIds.slice(1),
+        signatures: candidate.signatures.slice(1),
+      }),
+    ).to.be.revertedWithCustomError(
+      f.registry,
+      "InvalidSynchronizedDkgPublication",
+    );
+    await unchanged(f);
+    await f.registry.publishSynchronizedCommittee(f.e3Id, candidate);
+    const authority = await f.registry.getSynchronizedDkgAuthority(f.e3Id);
+    expect(authority.cryptoConfigId).to.equal(micro.cryptoConfigId);
+    expect(authority.partyIds).to.have.length(h);
+    expect([...authority.partyIds]).to.deep.equal(f.ids.map(BigInt));
+    expect([...authority.thresholdPkCommits]).to.deep.equal(
+      f.thresholdPkCommits,
+    );
+    expect([...authority.skAggCommits]).to.deep.equal(f.skAggCommits);
+    expect([...authority.keyBundleCommits]).to.deep.equal(f.keyBundleCommits);
+  });
 
   it("publishes distinct immutable anchors with consent of every selected recipient", async () => {
     const f = await networkHelpers.loadFixture(setup);

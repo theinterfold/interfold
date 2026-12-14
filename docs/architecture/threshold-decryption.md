@@ -130,7 +130,10 @@ pins and the confirmed request before submitting the local intent. The existing 
 starts at `CiphertextReady`, independently of collector readiness. The decryption deadline is
 inclusive; a missing owner after expiry follows `DecryptionTimeout`.
 
-The real-proof `pnpm rust:test:sync-dkg:recovery` case selects secure x3 Minimum. It can read a
+`pnpm rust:test:sync-dkg:recovery` defaults to degree-64 x3 Minimum, as in CI. To run secure
+Minimum, set `BENCHMARK_MODE=sync-x3-secure-8192`.
+
+The disk-reopen case proves the Minimum x3 request from the actors' restored shares. It can read a
 pre-x3 signed export for wrong-profile substitution checks. The Anvil controller seeds the finalized
 committee and emits a ciphertext reference. The production log reader and DA coordinator retrieve
 the object from a local HTTP fixture and deliver the opening to both designated keyshare mailboxes.

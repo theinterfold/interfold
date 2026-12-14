@@ -6,6 +6,7 @@
 
 use actix::{Actor, Addr, Recipient};
 use anyhow::Result;
+use e3_committee::CiphernodesCommitteeSize;
 use e3_data::{InMemEventLog, InMemSequenceIndex, InMemStore};
 use e3_event_system::test_support::EventFixture;
 use e3_events::{
@@ -14,7 +15,7 @@ use e3_events::{
     InterfoldEvent, InterfoldEventData, Seed, SeqAgg, StoreKeys, Unsequenced,
 };
 use e3_fhe_params::{
-    build_bfv_params_arc, create_deterministic_crp_from_default_seed, BfvParamSet,
+    build_bfv_params_arc, create_deterministic_crp_from_default_seed, BfvParamSet, BfvProfile,
     DEFAULT_BFV_PRESET,
 };
 use e3_test_support::{create_seed_from_u64, create_shared_rng_from_u64};
@@ -52,23 +53,38 @@ pub(crate) fn synchronized_opening(
     e3_request::canonical_key::CanonicalPublicKeys,
     InterfoldEvent,
 )> {
+    synchronized_opening_for(
+        id,
+        BfvProfile::SyncDecInsecure64,
+        CiphernodesCommitteeSize::Minimum,
+        &[0, 2],
+    )
+}
+
+pub(crate) fn synchronized_opening_for(
+    id: &e3_events::E3id,
+    profile: BfvProfile,
+    size: CiphernodesCommitteeSize,
+    roster: &[u32],
+) -> Result<(
+    e3_request::canonical_key::CanonicalPublicKeys,
+    InterfoldEvent,
+)> {
     use alloy::primitives::{keccak256, Address};
-    use e3_committee::CiphernodesCommitteeSize;
     use e3_committee_hash::{hash_committee_addresses, DkgSetupContext};
     use e3_events::{CiphertextOutputPublished, EventSource, SynchronizedDkgContext};
-    use e3_fhe_params::BfvProfile;
     use e3_request::canonical_key::{
         CanonicalDkgAnchors, CanonicalPublicKey, CanonicalPublicKeys, SynchronizedDkgAuthority,
     };
-    let profile = BfvProfile::SyncDecInsecure64;
-    let size = CiphernodesCommitteeSize::Minimum;
     let (params, _) = profile.build_pair()?;
     let (n, t, q) = (params.degree(), params.plaintext(), params.moduli());
     let pk = e3_bfv_client::client::generate_public_key(n, t, q.to_vec())?;
     let pk_commitment = e3_bfv_client::compute_pk_commitment(pk.clone(), n, t, q.to_vec())?;
     let ct = e3_bfv_client::bfv_encrypt(vec![7u64], pk, n, t, q)?;
     let commitment = e3_bfv_client::compute_ct_commitment_with_params(&ct, &params)?;
-    let committee: Vec<_> = (1..=3).map(Address::repeat_byte).collect();
+    let committee: Vec<_> = (1..=size.values().n)
+        .map(|i| Address::repeat_byte(i as u8))
+        .collect();
     let interfold_address = Address::repeat_byte(4);
     let context = SynchronizedDkgContext {
         registry: Address::repeat_byte(5),
@@ -86,7 +102,10 @@ pub(crate) fn synchronized_opening(
         id.clone(),
         CanonicalPublicKey {
             pk_commitment,
-            honest_committee: vec![committee[0], committee[2]],
+            honest_committee: roster
+                .iter()
+                .map(|&party| committee[party as usize])
+                .collect(),
             committee,
             params_profile: profile,
             committee_size: size,
@@ -96,10 +115,10 @@ pub(crate) fn synchronized_opening(
                 context,
                 setup_binding: binding.hash(id.chain_id(), id.clone().try_into()?).0,
                 dealer_batch: [1; 32],
-                party_ids: vec![0, 2],
-                threshold_pk_commits: vec![[2; 32]; 2],
-                sk_agg_commits: vec![[3; 32]; 2],
-                key_bundle_commits: vec![[4; 32]; 2],
+                party_ids: roster.to_vec(),
+                threshold_pk_commits: vec![[2; 32]; roster.len()],
+                sk_agg_commits: vec![[3; 32]; roster.len()],
+                key_bundle_commits: vec![[4; 32]; roster.len()],
             }),
         },
     )?;

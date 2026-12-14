@@ -487,22 +487,19 @@ pub fn execute(root: &Path, request: &Request) -> Result<()> {
             github_output(&format!("source_hash={hash}\n"))?;
         }
         Operation::SyncConfig => {
-            let profile = request.single_profile()?;
-            if profile.protocol() != BfvDecryptionProtocol::SecretShared {
-                bail!("Synchronized deployment bindings are not implemented");
-            }
+            let preset = request.single_profile()?.threshold_preset();
             let params = configuration::OperationParams::both()?;
             configuration::sync_protocol(
                 root,
-                profile.threshold_preset(),
+                preset,
                 request.single_committee()?,
                 request.skip_utils_patch,
                 &params,
             )?
         }
-        Operation::SyncPreset => configuration::sync_profile(
+        Operation::SyncPreset => configuration::sync_preset(
             root,
-            request.single_profile()?,
+            request.single_profile()?.threshold_preset(),
             request.single_committee()?,
         )?,
         Operation::Check => configuration::check(root, request)?,

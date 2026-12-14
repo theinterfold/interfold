@@ -12,6 +12,13 @@ Shared constraints belong in `lib/src/`; `bin/` packages expose their witness/pu
 - Files inside discovered `bin/` packages and hashed shared-source directories contribute to source
   identity, including any README there. Avoid incidental churn in those paths and report intentional
   hash changes. Do not hand-restamp artifacts to hide a changed source identity.
+- The x3 request-pin check hashes all of `lib/src/{core,math}` (including SS-only code and
+  in-library tests) and the entire `crates/zk/build/src/synchronized_x3.rs` staging file. Editing
+  any of them invalidates all eight records, even if the VKs stay identical. Rederive them with the
+  [request-pin builder](experiments/sync-prf-x3/README.md#disabled-x3-request-definitions) before
+  pushing. The 16 GiB CI runners compare provenance; they cannot rebuild secure Medium. Allow
+  roughly 50 minutes and a host with room for a 42 GiB process-tree guard for that pair (33–39 GiB
+  observed). The example's 32 GiB guard is too low for it.
 - `pnpm noir:lint` can skip when nargo is absent and deletes generated `Prover.toml` files in
   checked packages. `pnpm noir:test` temporarily rewrites active committee/preset selectors and
   restores them on exit; neither is safe to run concurrently with another preset build in this

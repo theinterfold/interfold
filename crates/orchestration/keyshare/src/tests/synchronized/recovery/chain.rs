@@ -39,7 +39,7 @@ sol! {
     }
     #[sol(rpc)]
     interface FixtureRegistry {
-        function seed(uint256 e3Id, address controller, address[3] nodes) external;
+        function seed(uint256 e3Id, address controller, address[] nodes) external;
     }
 }
 
@@ -361,13 +361,7 @@ impl Chain {
             .await?;
         ensure!(configured.status());
         let receipt = FixtureRegistry::new(registry, &self.provider)
-            .seed(
-                numeric_id,
-                self.controller,
-                committee
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("N differs"))?,
-            )
+            .seed(numeric_id, self.controller, committee.to_vec())
             .send()
             .await
             .context("seed finalized qualification committee")?
@@ -565,11 +559,7 @@ impl Chain {
                 .get_receipt()
                 .await?;
             let finalized = FixtureRegistry::new(registry, &self.provider)
-                .seed(
-                    other,
-                    self.controller,
-                    committee.clone().try_into().unwrap(),
-                )
+                .seed(other, self.controller, committee.clone())
                 .send()
                 .await?
                 .get_receipt()

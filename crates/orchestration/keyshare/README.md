@@ -89,7 +89,7 @@ preparation independently of request admission:
 ```sh
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo test --locked -p e3-keyshare --lib synchronized
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(which bb) cargo test --locked -p e3-keyshare --lib synchronized_prepared_runtime_requests_prove_with_real_crypto -- --ignored
-E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(which bb) cargo test --locked -p e3-keyshare --lib secure_x3_request_worker_real_c6_and_signed_reuse -- --ignored
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(which bb) cargo test --locked -p e3-keyshare --lib x3_request_worker_real_c6_and_signed_reuse -- --ignored
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(which bb) pnpm rust:test:sync-dkg:recovery
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(which bb) pnpm rust:test:sync-dkg:qualification
 ```
@@ -114,16 +114,17 @@ stop/flush/cache eviction/reopen, exact saved work, non-prefix H `[0,2]`, self/o
 and authenticated replacement. Its ordinary variant and provisional negatives use synthetic signed
 statements, not valid proofs.
 
-The qualification command includes the secure x3 real-proof worker, recovery and a complementary
-durable-log replay test. The secure C6 exceeds a 16 GiB runner's memory. The durable-log test
+The qualification command runs the Minimum x3 worker and disk-reopen scenarios at degree 64 by
+default, as in CI. Set `BENCHMARK_MODE=sync-x3-secure-8192` to run the same scenarios with the
+secure Minimum request pins; secure C6 exceeds a 16 GiB runner's memory. The durable-log test
 reopens actual commit logs through `EventSystem` and production startup sync, preserves aggregate
 sequence despite decreasing HLC, filters stale boot controls and records authenticated replacements
 without effects until this boot's fresh enable signal. Snapshot persistence assertions follow an
 acknowledged drain; event-log flush alone does not drain buffered snapshots.
 
-The real-proof disk recovery command stages secure x3 Minimum and seeds a finalized committee below
-admission. `E3_SYNC_OTHER_PROFILE_EXPORT` can supply an archived pre-x3 Minimum signed export for
-independent wrong-profile checks. The saved ID and child pins must match that archive.
+The real-proof disk recovery command seeds a finalized committee below admission.
+`E3_SYNC_OTHER_PROFILE_EXPORT` can supply an archived pre-x3 Minimum signed export for independent
+wrong-profile checks. The saved ID and child pins must match that archive.
 
 These private fixtures load checkpoints through production repositories/payloads below the
 extension-hydration and generation/calculation dispatch guards. Replay supplies empty historical
