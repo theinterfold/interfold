@@ -8,11 +8,13 @@ use super::{
     request_binding,
 };
 use crate::{circuits::vk, ZkProver};
-use anyhow::{ensure, Result};
+use anyhow::{ensure, Context, Result};
 use e3_events::{E3id, Proof, SynchronizedProofContext};
+use e3_fhe_params::BfvProfile;
 use e3_zk_config::{
     synchronized::{
         public_signals::{Field, PublicSignals},
+        verifier::X3RequestPins,
         Configs,
     },
     CircuitName, CircuitVariant,
@@ -108,15 +110,46 @@ struct PublicationKeys {
 
 impl PublicationKeys {
     fn load(prover: &ZkProver, config: &Configs) -> Result<Self> {
+        let expected = if config.profile == BfvProfile::SyncDecX3Secure8192 {
+            Some(
+                X3RequestPins::for_committee(config.committee)?
+                    .dkg
+                    .context("no signed-DKG tree pinned for this x3 request")?,
+            )
+        } else {
+            None
+        };
         let directory = config
             .profile
             .artifacts_dir_for_committee(config.committee)?;
         let default = prover.circuits_dir(CircuitVariant::Default, &directory);
-        Ok(Self {
+        let children = Keys::load(prover, config)?;
+        let children = children.as_inputs();
+        let keys = Self {
             setup: vk::load_vk_artifacts(&default, CircuitName::NodesFold)?,
-            descendants: Keys::load(prover, config)?.as_inputs().setup_tree()?,
+            descendants: children.setup_tree()?,
             c5: vk::load_vk_artifacts(&default, CircuitName::PkAggregation)?,
-        })
+        };
+        if let Some(expected) = expected {
+            let inputs = keys.inputs();
+            for key in [
+                children.c0,
+                children.c1,
+                children.c2,
+                children.c3,
+                children.c4,
+                children.node,
+                inputs.setup,
+                inputs.c5,
+            ] {
+                key.validate_recursive_honk()?;
+            }
+            ensure!(
+                keys.inputs().tree()? == expected.tree.0 && keys.c5.key_hash_bytes == expected.c5.0,
+                "installed signed-DKG tree or C5 differs from the x3 request pins"
+            );
+        }
+        Ok(keys)
     }
 
     fn inputs(&self) -> encoding::VerificationKeys<'_> {

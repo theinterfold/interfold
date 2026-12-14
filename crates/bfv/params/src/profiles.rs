@@ -40,6 +40,8 @@ pub enum BfvProfile {
     SyncDecInsecure64,
     #[serde(rename = "sync-secure-8192")]
     SyncDecSecure8192,
+    #[serde(rename = "sync-x3-secure-8192")]
+    SyncDecX3Secure8192,
 }
 
 #[derive(Debug, Error)]
@@ -65,11 +67,12 @@ pub enum BfvProfileError {
 
 impl BfvProfile {
     /// Definition order is also the deterministic metadata export order.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::SsInsecure64,
         Self::SsSecure8192,
         Self::SyncDecInsecure64,
         Self::SyncDecSecure8192,
+        Self::SyncDecX3Secure8192,
     ];
 
     pub fn name(self) -> &'static str {
@@ -78,13 +81,14 @@ impl BfvProfile {
             Self::SsSecure8192 => "ss-secure-8192",
             Self::SyncDecInsecure64 => "sync-insecure-64",
             Self::SyncDecSecure8192 => "sync-secure-8192",
+            Self::SyncDecX3Secure8192 => "sync-x3-secure-8192",
         }
     }
 
     pub fn protocol(self) -> BfvDecryptionProtocol {
         match self {
             Self::SsInsecure64 | Self::SsSecure8192 => BfvDecryptionProtocol::SecretShared,
-            Self::SyncDecInsecure64 | Self::SyncDecSecure8192 => {
+            Self::SyncDecInsecure64 | Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
                 BfvDecryptionProtocol::Synchronized
             }
         }
@@ -93,7 +97,9 @@ impl BfvProfile {
     pub fn threshold_preset(self) -> BfvPreset {
         match self {
             Self::SsInsecure64 | Self::SyncDecInsecure64 => BfvPreset::InsecureThreshold64,
-            Self::SsSecure8192 | Self::SyncDecSecure8192 => BfvPreset::SecureThreshold8192,
+            Self::SsSecure8192 | Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
+                BfvPreset::SecureThreshold8192
+            }
         }
     }
 
@@ -109,7 +115,9 @@ impl BfvProfile {
             Self::SsInsecure64 => BfvPreset::InsecureDkg64.name(),
             Self::SsSecure8192 => BfvPreset::SecureDkg8192.name(),
             Self::SyncDecInsecure64 => BfvPreset::InsecureSyncDkg64.name(),
-            Self::SyncDecSecure8192 => BfvPreset::SecureSyncDkg8192.name(),
+            Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
+                BfvPreset::SecureSyncDkg8192.name()
+            }
         }
     }
 
@@ -118,7 +126,9 @@ impl BfvProfile {
             Self::SsInsecure64 => BfvPreset::InsecureDkg64.into(),
             Self::SsSecure8192 => BfvPreset::SecureDkg8192.into(),
             Self::SyncDecInsecure64 => BfvPreset::InsecureSyncDkg64.into(),
-            Self::SyncDecSecure8192 => BfvPreset::SecureSyncDkg8192.into(),
+            Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
+                BfvPreset::SecureSyncDkg8192.into()
+            }
         }
     }
 
@@ -130,7 +140,7 @@ impl BfvProfile {
                 .dkg_counterpart()
                 .ok_or(BfvProfileError::UnsupportedDkgPreset(self.name())),
             Self::SyncDecInsecure64 => Ok(BfvPreset::InsecureSyncDkg64),
-            Self::SyncDecSecure8192 => Ok(BfvPreset::SecureSyncDkg8192),
+            Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => Ok(BfvPreset::SecureSyncDkg8192),
         }
     }
 
@@ -153,13 +163,16 @@ impl BfvProfile {
     pub fn prf_key_bits(self) -> Option<usize> {
         match self {
             Self::SyncDecInsecure64 => Some(insecure_64::DEGREE.min(256)),
-            Self::SyncDecSecure8192 => Some(256),
+            Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => Some(256),
             Self::SsInsecure64 | Self::SsSecure8192 => None,
         }
     }
 
     pub fn statement_version(self) -> &'static str {
-        INTERFOLD_BFV_VERSION
+        match self {
+            Self::SyncDecX3Secure8192 => "interfold-bfv-v5-sync-prf-commitment-x3-v1",
+            _ => INTERFOLD_BFV_VERSION,
+        }
     }
 
     pub fn supports_committee(self, committee: CiphernodesCommitteeSize) -> bool {
@@ -174,6 +187,11 @@ impl BfvProfile {
             ) | (
                 Self::SyncDecInsecure64 | Self::SyncDecSecure8192,
                 CiphernodesCommitteeSize::Minimum
+            ) | (
+                Self::SyncDecX3Secure8192,
+                CiphernodesCommitteeSize::Minimum
+                    | CiphernodesCommitteeSize::Micro
+                    | CiphernodesCommitteeSize::Small
             )
         )
     }
@@ -202,7 +220,7 @@ impl BfvProfile {
     pub fn admission_enabled(self) -> bool {
         match self {
             Self::SsInsecure64 | Self::SsSecure8192 | Self::SyncDecSecure8192 => true,
-            Self::SyncDecInsecure64 => false,
+            Self::SyncDecInsecure64 | Self::SyncDecX3Secure8192 => false,
         }
     }
 
@@ -220,6 +238,7 @@ impl BfvProfile {
             Self::SsSecure8192 => "secure-8192",
             Self::SyncDecInsecure64 => "sync-insecure-64",
             Self::SyncDecSecure8192 => "sync-secure-8192",
+            Self::SyncDecX3Secure8192 => "sync-x3-secure-8192",
         }
     }
 
@@ -242,8 +261,8 @@ impl BfvProfile {
         self.definition_crypto_config_id(committee)
     }
 
-    /// Also identifies the unadmitted Micro and Small circuit definitions. This does not
-    /// identify a PRF suite or qualify a request; request lookup only uses `crypto_config_id`.
+    /// Also identifies historical Micro and Small offline definitions. Only `crypto_config_id`
+    /// participates in request lookup; the historical definition IDs cannot authorize x3.
     #[cfg(feature = "abi-encoding")]
     pub fn definition_crypto_config_id(
         self,
@@ -279,16 +298,25 @@ impl BfvProfile {
             .ok_or_else(|| BfvProfileError::UnsupportedConfiguration(crypto_config_id.to_string()))
     }
 
-    /// Resolve a frozen signing context which carries the full configuration ID but no paramSet.
+    /// Resolve a frozen signing context that can precede the request and committee observations.
+    #[cfg(feature = "abi-encoding")]
+    pub fn configuration_pair(
+        crypto_config_id: alloy_primitives::B256,
+    ) -> Option<(Self, CiphernodesCommitteeSize)> {
+        SUPPORTED_CRYPTO_CONFIG_IDS
+            .iter()
+            .find(|(_, _, id)| *id == crypto_config_id)
+            .map(|&(profile, committee, _)| (profile, committee))
+    }
+
     #[cfg(feature = "abi-encoding")]
     pub fn for_committee_config_id(
         committee: CiphernodesCommitteeSize,
         crypto_config_id: alloy_primitives::B256,
     ) -> Option<Self> {
-        SUPPORTED_CRYPTO_CONFIG_IDS
-            .iter()
-            .find(|(_, supported, id)| *supported == committee && *id == crypto_config_id)
-            .map(|(profile, _, _)| *profile)
+        Self::configuration_pair(crypto_config_id)
+            .filter(|&(_, size)| size == committee)
+            .map(|(profile, _)| profile)
     }
 }
 

@@ -132,6 +132,7 @@ RUN cargo build --locked --release
 COPY ./crates .
 COPY circuits/qualification/sync-insecure-64/minimum/manifest.json /build/circuits/qualification/sync-insecure-64/minimum/manifest.json
 COPY circuits/qualification/sync-secure-8192/minimum/ /build/circuits/qualification/sync-secure-8192/minimum/
+COPY circuits/experiments/sync-prf-x3/request-pins/ /build/circuits/experiments/sync-prf-x3/request-pins/
 
 RUN find . -name "*.rs" -exec touch {} +
 ARG E3_CIRCUITS_ARCHIVE_SHA256

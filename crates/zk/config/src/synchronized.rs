@@ -6,7 +6,7 @@ use crate::{dkg, field::join_display, threshold, CircuitName, ConfigError};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::{
     utils::{compute_modulus_bit, compute_native_crt_coeff_bit},
-    BfvDecryptionProtocol, BfvProfile, ParameterType,
+    BfvDecryptionProtocol, BfvPreset, BfvProfile, ParameterType,
 };
 use fhe::bfv::BfvParameters;
 use std::sync::Arc;
@@ -56,11 +56,14 @@ impl Configs {
         committee: CiphernodesCommitteeSize,
     ) -> Result<Self, ConfigError> {
         if !matches!(
+            profile,
+            BfvProfile::SyncDecInsecure64 | BfvProfile::SyncDecSecure8192
+        ) || !matches!(
             committee,
             CiphernodesCommitteeSize::Micro | CiphernodesCommitteeSize::Small
         ) {
             return Err(ConfigError::Other(
-                "expected a Micro or Small candidate".into(),
+                "expected a historical Micro or Small synchronized candidate".into(),
             ));
         }
         let (threshold, transport) = profile
@@ -141,10 +144,15 @@ impl Configs {
         Self::new(profile, committee, &threshold, &transport)
     }
 
+    /// Path imported by the circuit entry points. Render x3 only into a privately staged library.
     pub fn source_path(&self) -> String {
+        let module = match self.profile {
+            BfvProfile::SyncDecX3Secure8192 => BfvProfile::SyncDecSecure8192,
+            profile => profile,
+        };
         format!(
             "circuits/lib/src/configs/synchronized/{}.nr",
-            self.profile.artifacts_namespace().replace('-', "_")
+            module.artifacts_namespace().replace('-', "_")
         )
     }
 
@@ -206,7 +214,7 @@ impl Configs {
         let decode =
             threshold::decrypted_shares_aggregation::Configs::new(&self.threshold, self.committee)?;
         let bound = &generation.bounds.e_sm_bound;
-        let noise = if self.profile == BfvProfile::SyncDecSecure8192 {
+        let noise = if self.profile.threshold_preset() == BfvPreset::SecureThreshold8192 {
             format!(
                 "pub global C6_NOISE_BOUND: Field = {bound};\npub global C6_NOISE_BIT: u32 = {};\npub global C6_SHIFTED_NOISE_BIT: u32 = {};",
                 bound.bits(), (bound << 1u32).bits()
