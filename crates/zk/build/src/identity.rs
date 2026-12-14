@@ -3,7 +3,9 @@
 use super::{artifacts, configuration, preset, profile, run, tier, Request};
 pub use crate::reports_version;
 use anyhow::{bail, Context, Result};
-use e3_fhe_params::BfvDecryptionProtocol;
+use e3_committee::CiphernodesCommitteeSize;
+use e3_fhe_params::{BfvDecryptionProtocol, BfvProfile};
+use e3_zk_config::{synchronized::Configs, CircuitName};
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
@@ -27,7 +29,15 @@ const SOURCE_DIRS: &[&str] = &[
     "crates/polynomial/fhe-adapter/src",
     "crates/safe/src",
 ];
+const X3_STAGE: &str = "circuits/experiments/sync-prf-x3/stage.py";
+const X3_PRF: &str = "circuits/experiments/sync-prf-x3/x3.nr";
 const SOURCE_FILES: &[&str] = &[
+    X3_STAGE,
+    X3_PRF,
+    "circuits/experiments/sync-prf-x3/Nargo.toml.in",
+    "circuits/experiments/sync-prf-x3/request-pins/minimum.json",
+    "circuits/experiments/sync-prf-x3/request-pins/micro.json",
+    "circuits/experiments/sync-prf-x3/request-pins/small.json",
     "circuits/lib/Nargo.toml",
     "circuits/lib/src/lib.nr",
     "circuits/lib/src/configs/mod.nr",
@@ -186,6 +196,94 @@ fn hash_record(hash: &mut Sha256, tag: u8, name: &str, contents: &[u8]) {
     hash.update(name.as_bytes());
     hash.update((contents.len() as u64).to_be_bytes());
     hash.update(contents);
+}
+
+/// Identity of the inputs to request key generation. Unlike an installable pair's source hash,
+/// this excludes the resulting pins and uses the two profile modules rendered for this committee.
+pub fn x3_request_provenance(
+    root: &Path,
+    committee: CiphernodesCommitteeSize,
+) -> Result<serde_json::Value> {
+    x3_request_provenance_with_updates(root, committee, &[])
+}
+
+pub(super) fn x3_request_provenance_with_updates(
+    root: &Path,
+    committee: CiphernodesCommitteeSize,
+    updates: &[(PathBuf, String)],
+) -> Result<serde_json::Value> {
+    let profile = BfvProfile::SyncDecX3Secure8192;
+    let secure = Configs::for_profile(profile, committee)?;
+    let rehearsal = BfvProfile::SyncDecInsecure64;
+    let shared = if rehearsal.supports_committee(committee) {
+        Configs::for_profile(rehearsal, committee)?
+    } else {
+        Configs::for_offline_candidate(rehearsal, committee)?
+    };
+    let mut hash = Sha256::new();
+    hash.update(b"interfold:x3-request-sources:v1\0");
+    for config in [shared, secure] {
+        hash_record(
+            &mut hash,
+            b'f',
+            &config.source_path(),
+            config.render()?.as_bytes(),
+        );
+    }
+    for path in ["circuits/lib/src/core", "circuits/lib/src/math"] {
+        hash_dir(root, &root.join(path), &mut hash, "", false, updates)?;
+    }
+    let mut files = vec![
+        X3_STAGE,
+        X3_PRF,
+        "circuits/lib/Nargo.toml",
+        "circuits/lib/src/lib.nr",
+        "circuits/lib/src/configs/mod.nr",
+        "circuits/lib/src/configs/protocol.nr",
+        "circuits/lib/src/configs/synchronized/mod.nr",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect::<Vec<_>>();
+    let mut roles = vec![
+        CircuitName::ThresholdShareDecryption,
+        CircuitName::DecryptedSharesAggregation,
+    ];
+    if committee != CiphernodesCommitteeSize::Small {
+        roles.extend(
+            CircuitName::SYNCHRONIZED_DKG
+                .into_iter()
+                .filter(|&r| r != CircuitName::DkgAggregator),
+        );
+    }
+    for role in roles {
+        let package = role
+            .source_path(profile)
+            .context("missing x3 request entry point")?;
+        let target = role
+            .synchronized_variant()
+            .context("missing x3 verifier target")?
+            .verifier_target();
+        hash_record(&mut hash, b'r', &package, target.as_bytes());
+        let package = Path::new("circuits/bin").join(package);
+        files.extend([package.join("Nargo.toml"), package.join("src/main.nr")]);
+    }
+    for file in files {
+        let path = root.join(&file);
+        let bytes = match updates.iter().find(|(updated, _)| updated == &path) {
+            Some((_, text)) => text.as_bytes().to_vec(),
+            None => fs::read(&path)
+                .with_context(|| format!("Read x3 request input {}", path.display()))?,
+        };
+        hash_record(
+            &mut hash,
+            b'f',
+            file.to_str().context("non-UTF-8 request source path")?,
+            &bytes,
+        );
+    }
+    let (nargo, bb) = toolchain(root)?;
+    Ok(serde_json::json!({"sourceSha256": hex::encode(hash.finalize()), "nargo": nargo, "bb": bb}))
 }
 
 fn hash_dir(

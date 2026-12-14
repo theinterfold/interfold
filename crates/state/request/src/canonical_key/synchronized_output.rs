@@ -17,7 +17,7 @@ pub(super) struct Publication {
     plan: Arc<std::sync::OnceLock<SynchronizedDecryptionPlan>>,
 }
 
-/// Read-only Minimum C6 definition derived from confirmed facts. Never deserialize a plan
+/// Read-only C6 definition derived from confirmed facts. Never deserialize a plan
 /// from a peer or snapshot to authorize work: rederive it, then compare the local record.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct SynchronizedDecryptionPlan {
@@ -86,6 +86,14 @@ impl SynchronizedDecryptionPlan {
 
     pub fn ciphertext_commitment(&self) -> [u8; 32] {
         self.ciphertext_commitment
+    }
+
+    pub fn check_ciphertext(&self, bytes: &[u8]) -> Result<()> {
+        ensure!(
+            keccak256(bytes) == self.ciphertext_hash,
+            "ciphertext differs from confirmed publication"
+        );
+        Ok(())
     }
 
     /// The original derivation checked the level, both polynomials and c0. Rechecking their

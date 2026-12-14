@@ -48,6 +48,15 @@ library BfvProtocol {
     bytes32 internal constant SYNC_SECURE_8192_MINIMUM_CONFIG_ID =
         0xe3996b372327803ad96baca6ffd6f0b506ee6015d2d7241818bfb20117cc09f7;
 
+    bytes32 internal constant SYNC_X3_SECURE_8192_MINIMUM_CONFIG_ID =
+        0x9cfffbd64cf89e384815add80f320a782a62ff0f4989ca5bd95b5ff89bdda633;
+
+    bytes32 internal constant SYNC_X3_SECURE_8192_MICRO_CONFIG_ID =
+        0x3d0ef7f9d79ddec7b1f88c5d501c0ffd0947f2687c509da9ca9ca6cc1332a971;
+
+    bytes32 internal constant SYNC_X3_SECURE_8192_SMALL_CONFIG_ID =
+        0xc835ca94333a5a6ccee677940e640c0ae85d4250f2849e553164ee554a4faca6;
+
     uint8 internal constant MINIMUM_COMMITTEE_SIZE = 0;
     uint32 internal constant MINIMUM_T = 1;
     uint32 internal constant MINIMUM_H = 2;
@@ -84,13 +93,28 @@ library BfvProtocol {
     uint256 internal constant DEC_DOMAIN_LO_IDX = 5;
     uint256 internal constant DEC_CIPHERTEXT_COMMITMENT_IDX = 6;
 
-    function isSynchronizedMinimum(bytes32 id) internal pure returns (bool) {
-        return
-            id == SYNC_INSECURE_64_MINIMUM_CONFIG_ID ||
-            id == SYNC_SECURE_8192_MINIMUM_CONFIG_ID;
+    function synchronizedDimensions(
+        bytes32 id
+    ) internal pure returns (uint32 n, uint32 h, uint32 t) {
+        if (id == SYNC_INSECURE_64_MINIMUM_CONFIG_ID)
+            return (MINIMUM_N, MINIMUM_H, MINIMUM_T);
+        if (id == SYNC_SECURE_8192_MINIMUM_CONFIG_ID)
+            return (MINIMUM_N, MINIMUM_H, MINIMUM_T);
+        if (id == SYNC_X3_SECURE_8192_MINIMUM_CONFIG_ID)
+            return (MINIMUM_N, MINIMUM_H, MINIMUM_T);
+        if (id == SYNC_X3_SECURE_8192_MICRO_CONFIG_ID)
+            return (MICRO_N, MICRO_H, MICRO_T);
+        if (id == SYNC_X3_SECURE_8192_SMALL_CONFIG_ID)
+            return (SMALL_N, SMALL_H, SMALL_T);
+        return (0, 0, 0);
     }
 
-    function synchronizedMinimumDkgKeys(
+    function isSynchronized(bytes32 id) internal pure returns (bool) {
+        (uint32 n, , ) = synchronizedDimensions(id);
+        return n != 0;
+    }
+
+    function synchronizedDkgKeys(
         bytes32 id
     ) internal pure returns (bytes32, bytes32) {
         if (id == SYNC_INSECURE_64_MINIMUM_CONFIG_ID)
@@ -103,10 +127,20 @@ library BfvProtocol {
                 0x2c03ccf4c9bdea2b992ba58d20292b2afea5a83e3f98980c30ccff9ec487dfb6,
                 0x06b8b089ed341146e56c7a3feca5458eaf002fe9471a473edc8d6f704a0cb608
             );
+        if (id == SYNC_X3_SECURE_8192_MINIMUM_CONFIG_ID)
+            return (
+                0x0abfbd059e38a62148395e80d68643f4ef28259c74460a48ad8b1b5799192883,
+                0x06b8b089ed341146e56c7a3feca5458eaf002fe9471a473edc8d6f704a0cb608
+            );
+        if (id == SYNC_X3_SECURE_8192_MICRO_CONFIG_ID)
+            return (
+                0x22641c4c3aee9c9308873230db57bfe520e9eedc1d8637ae0f5ee6d3961834f7,
+                0x22b80edd65add3a454b4f3dd09205c20234e1dceee9eaa083e8f324df64f4fe2
+            );
         return (bytes32(0), bytes32(0));
     }
 
-    function synchronizedMinimumChildKeys(
+    function synchronizedChildKeys(
         bytes32 id
     ) internal pure returns (bytes32, bytes32) {
         if (id == SYNC_INSECURE_64_MINIMUM_CONFIG_ID)
@@ -118,6 +152,21 @@ library BfvProtocol {
             return (
                 0x075592c054e5bc09e4a7488c078460b607f78e601619eefc1768f5c83239e470,
                 0x1ce8f5c3d31d52edfdc905884917a67ef2025f0654151e5cd48f8932c735a4f8
+            );
+        if (id == SYNC_X3_SECURE_8192_MINIMUM_CONFIG_ID)
+            return (
+                0x0f9d1831a8999809e93780e1cbd4e06cf5bb60dc950cbea578224437b2d0d976,
+                0x1ce8f5c3d31d52edfdc905884917a67ef2025f0654151e5cd48f8932c735a4f8
+            );
+        if (id == SYNC_X3_SECURE_8192_MICRO_CONFIG_ID)
+            return (
+                0x1714db656d949b87d52efaa61b64a81619e5ace9c24bb8f5a7c2ea58731bc422,
+                0x2d5fca9178c22dee529cdd940547bc73a20f4906ad0ecbc734b81ed8c6f68a0a
+            );
+        if (id == SYNC_X3_SECURE_8192_SMALL_CONFIG_ID)
+            return (
+                0x2c5c637ca79ded2db5c7433df82a48e422150841317fbfdc4de3783a38bd6ec9,
+                0x214f700ac37cd3bab791adb92c645cc1e3f812e2175531f75bdc583711733b41
             );
         return (bytes32(0), bytes32(0));
     }

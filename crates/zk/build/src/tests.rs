@@ -52,13 +52,7 @@ fn source_refresh_normalizes_matrix_selections_without_touching_artifacts() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    seed_sync_entrypoints(&repo, root);
-    artifacts::copy_tree(
-        &repo.join("circuits/lib"),
-        &root.join("circuits/lib"),
-        &["target", "Prover.toml", "Witness.toml"],
-    )
-    .unwrap();
+    seed_sync_sources(&repo, root);
     for file in [
         "scripts/circuits/build-pairs.json",
         "packages/interfold-contracts/scripts/utils.ts",
@@ -66,7 +60,6 @@ fn source_refresh_normalizes_matrix_selections_without_touching_artifacts() {
     ] {
         write(root, file, fs::read(repo.join(file)).unwrap());
     }
-    write_pins(root);
     write(
         root,
         "dist/circuits/saved/.build-stamp.json",
@@ -336,6 +329,18 @@ fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
     secure.validate(&repo).unwrap();
     assert!(BfvProfile::SyncDecSecure8192.admission_enabled());
     assert!(!BfvProfile::SyncDecInsecure64.admission_enabled());
+    secure.preset = PresetSelection::Single(BfvProfile::SyncDecX3Secure8192);
+    for size in [
+        CiphernodesCommitteeSize::Minimum,
+        CiphernodesCommitteeSize::Micro,
+        CiphernodesCommitteeSize::Small,
+    ] {
+        secure.committee = CommitteeSelection::Single(size);
+        assert!(
+            secure.validate(&repo).is_err(),
+            "no x3 release pair for {size}"
+        );
+    }
 }
 
 #[test]
@@ -1143,20 +1148,13 @@ fn full_source_checks_detect_stale_missing_and_wrong_alias_declarations_without_
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    seed_sync_entrypoints(&repo, root);
-    artifacts::copy_tree(
-        &repo.join("circuits/lib"),
-        &root.join("circuits/lib"),
-        &["target", "Prover.toml", "Witness.toml"],
-    )
-    .unwrap();
+    seed_sync_sources(&repo, root);
     for path in [
         "packages/interfold-contracts/scripts/utils.ts",
         "packages/interfold-contracts/contracts/lib/BfvProtocol.sol",
     ] {
         write(root, path, fs::read(repo.join(path)).unwrap());
     }
-    write_pins(root);
     configuration::check(root, &request()).expect("unmodified sources must pass");
     let threshold = root.join("circuits/lib/src/configs/insecure/threshold.nr");
     let original = fs::read_to_string(&threshold).unwrap();
@@ -1199,20 +1197,21 @@ fn full_source_checks_detect_stale_missing_and_wrong_alias_declarations_without_
     assert_eq!(snapshot(root), before);
 }
 
-fn seed_sync_entrypoints(repo: &Path, root: &Path) {
-    for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
-        for role in e3_zk_config::CircuitName::SYNCHRONIZED_DKG {
-            let path = Path::new("circuits/bin").join(role.source_path(profile).unwrap());
-            for name in ["Nargo.toml", "src/main.nr"] {
-                let file = path.join(name);
-                write(
-                    root,
-                    file.to_str().unwrap(),
-                    fs::read(repo.join(&file)).unwrap(),
-                );
-            }
-        }
+pub(crate) fn seed_sync_sources(repo: &Path, root: &Path) {
+    for path in [
+        "circuits/lib",
+        "circuits/bin/synchronized",
+        "circuits/bin/synchronized_secure",
+        "circuits/experiments/sync-prf-x3",
+    ] {
+        artifacts::copy_tree(
+            &repo.join(path),
+            &root.join(path),
+            &["target", "Prover.toml", "Witness.toml"],
+        )
+        .unwrap();
     }
+    write_pins(root);
 }
 
 #[cfg(unix)]

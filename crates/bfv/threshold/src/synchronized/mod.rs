@@ -11,5 +11,5 @@ mod sealed_keys;
 
 pub use keys::{pack_key, unpack_key, PrfKey};
 pub use noise::contribution_noise_v1;
-pub use partial::weighted_share;
+pub use partial::{reconstruct_from_openings, request_prf, weighted_share};
 pub use sealed_keys::SealedPrfKeys;
