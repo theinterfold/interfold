@@ -211,14 +211,21 @@ pnpm test:integration --no-prebuild
 				</a>
 			</td>
 			<td align="center">
+				<a href="https://github.com/neogiacomo">
+					<img src="https://avatars.githubusercontent.com/u/20580910?v=4" width="100;" alt="neogiacomo"/>
+					<br />
+					<sub><b>Giacomo Corrias</b></sub>
+				</a>
+			</td>
+		</tr>
+		<tr>
+			<td align="center">
 				<a href="https://github.com/zahrajavar">
 					<img src="https://avatars.githubusercontent.com/u/81833289?v=4" width="100;" alt="zahrajavar"/>
 					<br />
 					<sub><b>Zara</b></sub>
 				</a>
 			</td>
-		</tr>
-		<tr>
 			<td align="center">
 				<a href="https://github.com/0xkeygen">
 					<img src="https://avatars.githubusercontent.com/u/211014662?v=4" width="100;" alt="0xkeygen"/>
@@ -245,13 +252,6 @@ pnpm test:integration --no-prebuild
 					<img src="https://avatars.githubusercontent.com/u/312806154?v=4" width="100;" alt="leonschh"/>
 					<br />
 					<sub><b>Ethan</b></sub>
-				</a>
-			</td>
-			<td align="center">
-				<a href="https://github.com/neogiacomo">
-					<img src="https://avatars.githubusercontent.com/u/20580910?v=4" width="100;" alt="neogiacomo"/>
-					<br />
-					<sub><b>Giacomo Corrias</b></sub>
 				</a>
 			</td>
 			<td align="center">
