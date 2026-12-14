@@ -19,8 +19,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PROFILE: BfvProfile = BfvProfile::SyncDecX3Secure8192;
-
 pub(in super::super::super) async fn x3_actor_request(
     committee: CiphernodesCommitteeSize,
 ) -> Result<()> {
@@ -29,12 +27,20 @@ pub(in super::super::super) async fn x3_actor_request(
         committee,
         CiphernodesCommitteeSize::Minimum | CiphernodesCommitteeSize::Micro
     ));
-    ensure!(!PROFILE.admission_enabled());
+    let profile = match std::env::var("BENCHMARK_MODE") {
+        Ok(name) => name.parse()?,
+        Err(std::env::VarError::NotPresent) => BfvProfile::SyncDecX3Secure8192,
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        profile.is_sync_x3() && !profile.admission_enabled(),
+        "expected an exact private x3 actor profile"
+    );
     let plaintext_timeout = benchmark::plaintext_flow_timeout()?;
     let mut timings = Timings::default();
     let build = Instant::now();
     let (_work, prover) = request_prover(
-        PROFILE,
+        profile,
         committee,
         &CircuitName::synchronized_definitions().collect::<Vec<_>>(),
     )?;
@@ -52,7 +58,7 @@ pub(in super::super::super) async fn x3_actor_request(
         ciphers.push(cipher(owner).await?);
     }
     let selection = SynchronizedDkgSelection {
-        params_profile: PROFILE,
+        params_profile: profile,
         committee_size: committee,
         interfold_address: controller,
         committee: signers.iter().map(|s| s.address()).collect(),
@@ -60,7 +66,7 @@ pub(in super::super::super) async fn x3_actor_request(
     let context = SynchronizedDkgContext {
         registry: Address::repeat_byte(0x22),
         verifying_contract: Address::repeat_byte(0x33),
-        crypto_config_id: PROFILE.crypto_config_id(committee)?.0,
+        crypto_config_id: profile.crypto_config_id(committee)?.0,
     };
     let keys = CanonicalPublicKeys::default();
     keys.remember_synchronized_selection(id.clone(), selection.clone())?;
@@ -74,7 +80,7 @@ pub(in super::super::super) async fn x3_actor_request(
     let setup = Setup::for_request(
         ciphers,
         controller,
-        Configs::for_profile(PROFILE, committee)?,
+        Configs::for_profile(profile, committee)?,
         id.clone(),
         signers,
     )?;
@@ -121,7 +127,16 @@ pub(in super::super::super) async fn x3_actor_request(
     );
     let checked = actix::clock::timeout(
         plaintext_timeout,
-        decrypt_sum(committee, &nodes, &id, keys, &rt, &pk, &mut timings),
+        decrypt_sum(
+            profile,
+            committee,
+            &nodes,
+            &id,
+            keys,
+            &rt,
+            &pk,
+            &mut timings,
+        ),
     )
     .await
     .with_context(|| {
@@ -317,6 +332,7 @@ async fn prepared_c4_must_match_the_actor_anchored_dealer_messages() -> Result<(
 }
 
 async fn decrypt_sum(
+    profile: BfvProfile,
     committee: CiphernodesCommitteeSize,
     nodes: &[Node],
     id: &E3id,
@@ -343,7 +359,7 @@ async fn decrypt_sum(
     );
     keys.remember_synchronized_opening(id, &bytes, opening.get_ctx(), true)?;
     let plan = keys
-        .synchronized_decryption_definition(id, PROFILE, &bytes)?
+        .synchronized_decryption_definition(id, profile, &bytes)?
         .context("missing confirmed decryption plan")?;
     ensure!(
         plan.committee() == committee

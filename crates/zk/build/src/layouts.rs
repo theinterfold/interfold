@@ -121,38 +121,8 @@ pub fn check(root: &Path, request: &Request) -> Result<()> {
             .join(committee)
             .join("evm/recursive_aggregation/decryption_aggregator/decryption_aggregator.json");
         let artifact: Value = serde_json::from_slice(&fs::read(&path).with_context(|| format!("Read {}; prepare this pair with pnpm build:circuits --preset {preset} --committee {committee}", path.display()))?)?;
-        let count = if preset == "sync-secure-8192" {
-            use e3_zk_config::{synchronized::Configs, CircuitName::DecryptionAggregator};
-            let config = Configs::for_profile(crate::profile(preset)?, committee.parse()?)?;
-            let count = config
-                .public_inputs(DecryptionAggregator)
-                .context("synchronized aggregator width")?;
-            let public: Vec<_> = artifact["abi"]["parameters"]
-                .as_array()
-                .context("aggregator ABI")?
-                .iter()
-                .filter(|p| p["visibility"] == "public")
-                .collect();
-            ensure!(
-                public.len() == 3
-                    && public[0]["name"] == "c6_key_hash"
-                    && public[0]["type"]["kind"] == "field"
-                    && public[1]["name"] == "c7_key_hash"
-                    && public[1]["type"]["kind"] == "field"
-                    && public[2]["name"] == "c7_public"
-                    && field_array(&public[2]["type"], count - 2)
-                    && artifact["abi"]["return_type"].is_null(),
-                "Wrong synchronized Minimum decryption layout"
-            );
-            validate_honk_count(
-                &fs::read_to_string(path.with_file_name("SynchronizedHonk.sol"))?,
-                count,
-            )?;
-            count
-        } else {
-            validate_abi(&artifact["abi"], threshold)
-                .with_context(|| format!("{preset}/{committee} compiled decryption ABI"))?
-        };
+        let count = validate_abi(&artifact["abi"], threshold)
+            .with_context(|| format!("{preset}/{committee} compiled decryption ABI"))?;
         // The development/CI pair occupies honk/ itself; other pairs coexist below it.
         let base = root.join("packages/interfold-contracts/contracts/verifiers/bfv/honk");
         let directory = if preset == "insecure-64" && committee == "minimum" {
@@ -282,42 +252,5 @@ mod tests {
         let before = crate::tests::snapshot(root);
         assert!(check(root, &crate::tests::request()).is_err());
         assert_eq!(crate::tests::snapshot(root), before);
-    }
-
-    #[test]
-    fn secure_minimum_checks_both_the_archived_and_committed_verifier_widths() {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let pair = "sync-secure-8192/minimum";
-        let mut request = crate::tests::request();
-        request.preset = "sync-secure-8192".parse().unwrap();
-        crate::tests::write(
-            root,
-            "scripts/circuits/build-pairs.json",
-            r#"[["sync-secure-8192","minimum"]]"#,
-        );
-        let dir = format!("dist/circuits/{pair}/evm/recursive_aggregation/decryption_aggregator");
-        let abi = json!({"abi": {"parameters": [
-            {"name":"c6_key_hash", "visibility":"public", "type":{"kind":"field"}},
-            {"name":"c7_key_hash", "visibility":"public", "type":{"kind":"field"}},
-            {"name":"c7_public", "visibility":"public", "type":{"kind":"array","length":74,"type":{"kind":"field"}}}
-        ], "return_type": null}});
-        crate::tests::write(
-            root,
-            &format!("{dir}/decryption_aggregator.json"),
-            abi.to_string(),
-        );
-        let archived = format!("{dir}/SynchronizedHonk.sol");
-        let committed = format!("packages/interfold-contracts/contracts/verifiers/bfv/honk/{pair}/DecryptionAggregatorVerifier.sol");
-        let valid = "uint256 constant NUMBER_OF_PUBLIC_INPUTS = 84;";
-        for path in [&archived, &committed] {
-            crate::tests::write(root, path, valid);
-        }
-        check(root, &request).unwrap();
-        for path in [&committed, &archived] {
-            crate::tests::write(root, path, "uint256 constant NUMBER_OF_PUBLIC_INPUTS = 85;");
-            assert!(check(root, &request).is_err(), "{path}");
-            crate::tests::write(root, path, valid);
-        }
     }
 }

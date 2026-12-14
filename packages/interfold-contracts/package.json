@@ -185,7 +185,6 @@
     "coverage": "pnpm test --coverage",
     "deploy": "hardhat run scripts/run.ts",
     "deploy:mocks": "export DEPLOY_MOCKS=true && pnpm clean:deployments && hardhat run scripts/run.ts --network localhost",
-    "stage:minimum-routes": "hardhat run scripts/stageMinimumRoutes.ts --network localhost",
     "configure:slashing-policies": "hardhat run scripts/runConfigureSlashingPolicies.ts --network localhost",
     "deploy:verifiers": "hardhat run scripts/deployVerifiers.ts",
     "deploy:faucet": "hardhat run scripts/deployFaucet.ts --network sepolia",

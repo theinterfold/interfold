@@ -513,14 +513,17 @@ impl E3Extension for RestoredMetaProbe {
 async fn finished_contexts_of_a_disabled_profile_complete_on_restart() -> Result<()> {
     let e3_id = E3id::new("31", 31337);
     // A later release can disable a profile while a node still holds contexts of its E3s.
-    assert!(!BfvProfile::SyncDecInsecure64.admission_enabled());
+    let retired = BfvProfile::SyncDecSecure8192;
+    assert!(!retired.admission_enabled());
     let meta = E3Meta::from(&request_configuration(
         e3_id.clone(),
-        BfvProfile::SyncDecInsecure64,
+        retired,
         CiphernodesCommitteeSize::Minimum,
     ));
     let mut another_id = meta.clone();
-    another_id.crypto_config_id = [42; 32];
+    another_id.crypto_config_id = BfvProfile::SyncDecX3Secure8192
+        .crypto_config_id(CiphernodesCommitteeSize::Minimum)?
+        .0;
     let finished = HashSet::from([e3_id.clone()]);
     let kept_failure = HashMap::from([(e3_id.clone(), E3Stage::CiphertextReady)]);
     for (name, meta, complete_on_restart, fail_on_restart, error) in [
@@ -596,10 +599,7 @@ async fn finished_contexts_of_a_disabled_profile_complete_on_restart() -> Result
         }
         let router = result?;
         // The context hydrates with its metadata, so the other extensions can restore it.
-        assert_eq!(
-            *restored.lock().unwrap(),
-            vec![(true, Some(BfvProfile::SyncDecInsecure64))]
-        );
+        assert_eq!(*restored.lock().unwrap(), vec![(true, Some(retired))]);
         send_in_order(&router, vec![(EffectsEnabled::new().into(), 1)]).await?;
         bus.flush_event_pipeline().await?;
         let completed = async {

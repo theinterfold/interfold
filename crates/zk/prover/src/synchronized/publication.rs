@@ -8,9 +8,8 @@ use super::{
     request_binding,
 };
 use crate::{circuits::vk, ZkProver};
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use e3_events::{E3id, Proof, SynchronizedProofContext};
-use e3_fhe_params::BfvProfile;
 use e3_zk_config::{
     synchronized::{
         public_signals::{Field, PublicSignals},
@@ -110,12 +109,8 @@ struct PublicationKeys {
 
 impl PublicationKeys {
     fn load(prover: &ZkProver, config: &Configs) -> Result<Self> {
-        let expected = if config.profile == BfvProfile::SyncDecX3Secure8192 {
-            Some(
-                X3RequestPins::for_committee(config.committee)?
-                    .dkg
-                    .context("no signed-DKG tree pinned for this x3 request")?,
-            )
+        let expected = if config.profile.is_sync_x3() {
+            Some(X3RequestPins::for_profile(config.profile, config.committee)?.dkg)
         } else {
             None
         };
@@ -284,7 +279,9 @@ pub(super) fn verify_publication_result(
 #[ignore = "requires E3_X3_DKG_REBUILD with the secure Small request-dkg keys"]
 fn small_publication_checks_installed_group_and_c5_keys() -> Result<()> {
     use crate::{BBPath, ZkBackend};
+    use anyhow::Context;
     use e3_committee::CiphernodesCommitteeSize::Small;
+    use e3_fhe_params::BfvProfile;
     use std::{fs, path::PathBuf};
     use CircuitName::{DkgAggregator, NodeFold, PkAggregation, SynchronizedC3Group};
 

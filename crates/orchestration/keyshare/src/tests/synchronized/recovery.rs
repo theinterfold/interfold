@@ -722,17 +722,7 @@ async fn exercise(
     let controller = chain
         .as_ref()
         .map_or(Address::repeat_byte(0x11), |chain| chain.controller);
-    let mut setup = match chain.as_ref().and_then(|chain| chain.cli.as_ref()) {
-        Some(request) => Setup::for_request(
-            ciphers,
-            controller,
-            Configs::for_profile(profile, COMMITTEE)?,
-            request.id.clone(),
-            request.signers.clone(),
-        )?
-        .with_test_statements()?,
-        None => Setup::with_ciphers_at(ciphers, controller, profile).await?,
-    };
+    let mut setup = Setup::with_ciphers_at(ciphers, controller, profile).await?;
     let artifacts = artifacts(&mut setup, prover).await?;
     let mut plans = calculations(&setup, &DEALERS.into())?;
     let mut successful = plans.clone();
@@ -1105,20 +1095,7 @@ async fn synchronized_disk_reopen_restores_actor_work_and_releases_rejected_slot
 #[ignore = "requires pinned nargo/bb, solc 0.8.28, Anvil, pnpm and built contract artifacts; restored setup through DKG and plaintext publication"]
 async fn synchronized_disk_reopen_uses_real_proofs_and_restored_private_inputs() -> Result<()> {
     let circuits: Vec<_> = CircuitName::synchronized_definitions().collect();
-    let profile = if std::env::var("E3_SYNC_SECURE_QUALIFICATION").as_deref() == Ok("1") {
-        let other = std::env::var_os("E3_SYNC_OTHER_PROFILE_EXPORT").context(
-            "secure signed qualification requires the insecure signed rehearsal's public export",
-        )?;
-        for file in ["publication.json", "proof", "public_inputs"] {
-            ensure!(
-                Path::new(&other).join(file).is_file(),
-                "missing insecure signed export: {file}"
-            );
-        }
-        BfvProfile::SyncDecSecure8192
-    } else {
-        PROFILE
-    };
+    let profile = BfvProfile::SyncDecX3Secure8192;
     let (directory, prover) = real_prover(profile, &circuits)?;
     async {
         let chain = chain::Chain::start().await?;
@@ -1132,25 +1109,4 @@ async fn synchronized_disk_reopen_uses_real_proofs_and_restored_private_inputs()
             evidence.display()
         ))
     })
-}
-
-#[actix::test]
-#[ignore = "optimized local committee:new request with pinned synchronized candidates; use pnpm bench:circuits request"]
-async fn synchronized_cli_request_to_plaintext() -> Result<()> {
-    use e3_zk_prover::{BBPath, ZkBackend};
-    let profile: BfvProfile = std::env::var("E3_BENCHMARK_PROFILE")?.parse()?;
-    let artifacts = std::path::PathBuf::from(std::env::var("E3_BENCHMARK_ARTIFACTS")?);
-    let work = tempfile::tempdir()?;
-    let prover = ZkProver::new(&ZkBackend::new(
-        BBPath::Custom(std::env::var("E3_CUSTOM_BB")?.into()),
-        artifacts.clone(),
-        work.path().into(),
-    ));
-    let chain = chain::Chain::request(
-        profile,
-        &artifacts.join(profile.artifacts_dir_for_committee(COMMITTEE)?),
-        work.path(),
-    )
-    .await?;
-    exercise(profile, Some(&prover), Some(chain)).await
 }

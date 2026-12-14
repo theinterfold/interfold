@@ -6,7 +6,6 @@
 
 use crate::config::{verify_checksum, BbTarget, ChecksumManifest, CircuitInfo, VersionInfo};
 use crate::error::ZkError;
-use e3_zk_config::synchronized::verifier::secure_minimum_checksums;
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use indicatif::{ProgressBar, ProgressStyle};
@@ -39,11 +38,8 @@ const MAX_DOWNLOAD_BYTES: u64 = 1 << 30;
 
 // Release validation and installation use the same per-configuration inventory.
 const REQUIRED_ARTIFACTS: &str = include_str!("../../required-artifacts.json");
-const SYNC_MINIMUM: (&str, &str) = ("sync-secure-8192", "minimum");
-
-// Published SS-only release assets. A new archive (even one labelled with the same version)
-// cannot opt out of the secure graph by leaving its entire directory out of checksums.json.
-const SS_ONLY_ARCHIVES: &[&str] = &[
+// Old version.json had no installation pin. Only these published archives used that inventory.
+const PRE_INVENTORY_ARCHIVES: &[&str] = &[
     "d0092ada875d50af1d958950b1504509489580d22573e2923915052e8403c118", // 0.18.0
     "1a8c71783eb0f5f528e2b85c3d16fa0682a916aaf471b0d8d2367dc13bae30e7", // 0.19.0
     "bef6534635215bdca979ddf5c3314977ceb529af93a479d9348e522ff6287611", // 0.20.0
@@ -52,14 +48,6 @@ const SS_ONLY_ARCHIVES: &[&str] = &[
 fn supported_configurations() -> Vec<(&'static str, &'static str)> {
     serde_json::from_str(include_str!("../../supported-configurations.json"))
         .expect("invalid supported circuit configuration inventory")
-}
-
-fn archive_configurations(digest: &str) -> Vec<(&'static str, &'static str)> {
-    let mut pairs = supported_configurations();
-    if SS_ONLY_ARCHIVES.contains(&digest) {
-        pairs.retain(|pair| *pair != SYNC_MINIMUM);
-    }
-    pairs
 }
 
 fn valid_configurations(configurations: &[(&str, &str)]) -> bool {
@@ -79,10 +67,7 @@ fn circuit_manifest_candidates(circuits_dir: &Path, rel_path: &str) -> Vec<PathB
     let Some(next) = parts.next() else {
         return candidates;
     };
-    if preset == SYNC_MINIMUM.0
-        || COMMITTEE_SUBDIRS.contains(&next)
-        || !CIRCUIT_VARIANT_DIRS.contains(&next)
-    {
+    if COMMITTEE_SUBDIRS.contains(&next) || !CIRCUIT_VARIANT_DIRS.contains(&next) {
         return candidates;
     }
     let suffix = parts.collect::<Vec<_>>().join("/");
@@ -141,42 +126,16 @@ fn is_plain_relative_path(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-/// Look up each compiled-in pin by its canonical path, independent of how the filesystem compares
-/// names. Installation has hashed the file at `record.file`; readiness uses that recorded digest.
-fn missing_secure_minimum_pin(inventory: &HashMap<String, CircuitInfo>) -> Option<String> {
-    secure_minimum_checksums().iter().find_map(|(file, pin)| {
-        let path = format!("{}/{}/{file}", SYNC_MINIMUM.0, SYNC_MINIMUM.1);
-        let pinned = inventory
-            .get(&path)
-            .is_some_and(|record| record.file == path && &record.checksum == pin);
-        (!pinned).then_some(path)
-    })
-}
-
 /// Check required pairs and any extra supported pair on disk. Both callers have checked the
 /// presence of *every* file recorded in `inventory`, including files from legacy SS layouts.
-fn missing_required_artifact(
-    circuits_dir: &Path,
-    required: &[(&str, &str)],
-    inventory: &HashMap<String, CircuitInfo>,
-) -> Option<String> {
+fn missing_required_artifact(circuits_dir: &Path, required: &[(&str, &str)]) -> Option<String> {
     let artifacts: Vec<&str> = serde_json::from_str(REQUIRED_ARTIFACTS)
         .expect("invalid required circuit artifact inventory");
-    let sync = circuits_dir.join(SYNC_MINIMUM.0).join(SYNC_MINIMUM.1);
-    if required.contains(&SYNC_MINIMUM) || sync.is_dir() {
-        if let Some(missing) = missing_secure_minimum_pin(inventory) {
-            return Some(missing);
-        }
-    }
     let mut configurations: HashSet<PathBuf> = required
         .iter()
-        .filter(|pair| **pair != SYNC_MINIMUM)
         .map(|(preset, committee)| circuits_dir.join(preset).join(committee))
         .collect();
     for (preset, committee) in supported_configurations() {
-        if preset == SYNC_MINIMUM.0 {
-            continue;
-        }
         let preset_dir = circuits_dir.join(preset);
         let pair_dir = preset_dir.join(committee);
         if pair_dir.is_dir() {
@@ -214,6 +173,8 @@ impl ZkBackend {
         let recorded = version_info.circuits.iter().all(|(key, circuit)| {
             let valid = is_plain_relative_path(key)
                 && is_plain_relative_path(&circuit.file)
+                && !key.starts_with("sync-")
+                && !circuit.file.starts_with("sync-")
                 && self.circuits_dir.join(&circuit.file).is_file();
             if !valid {
                 warn!(artifact = %circuit.file, "recorded circuit artifact is missing or invalid");
@@ -229,7 +190,10 @@ impl ZkBackend {
             .get(&self.config.required_circuits_version);
         let required = if version_info.circuits_configurations.is_empty() {
             // Legacy inventories did not distinguish a local subset from a release installation.
-            archive_configurations(pin.map(String::as_str).unwrap_or_default())
+            if pin.is_some_and(|digest| !PRE_INVENTORY_ARCHIVES.contains(&digest.as_str())) {
+                return false;
+            }
+            supported_configurations()
         } else {
             if version_info.circuits_install_pin.as_ref() != pin {
                 warn!("circuit archive pin has changed since installation");
@@ -246,7 +210,7 @@ impl ZkBackend {
             }
             pairs
         };
-        match missing_required_artifact(&self.circuits_dir, &required, &version_info.circuits) {
+        match missing_required_artifact(&self.circuits_dir, &required) {
             Some(artifact) => {
                 warn!(%artifact, "installed circuits lack a required artifact");
                 false
@@ -348,14 +312,8 @@ impl ZkBackend {
     }
 
     pub async fn download_circuits(&self) -> Result<(), ZkError> {
-        let pin = self
-            .config
-            .circuits_checksums
-            .get(&self.config.required_circuits_version);
-        self.download_circuits_for_configurations(&archive_configurations(
-            pin.map(String::as_str).unwrap_or(""),
-        ))
-        .await
+        self.download_circuits_for_configurations(&supported_configurations())
+            .await
     }
 
     /// Download circuits for an explicit subset of supported preset/committee pairs.
@@ -427,7 +385,6 @@ impl ZkBackend {
         configurations: Option<&[(&str, &str)]>,
         allow_unpinned: bool,
     ) -> Result<(), ZkError> {
-        use sha2::{Digest, Sha256};
         let bytes = fs::read(path).await?;
         let version = &self.config.required_circuits_version;
         let archive_name = format!("circuits-{version}.tar.gz");
@@ -443,12 +400,7 @@ impl ZkBackend {
         let configurations = if let Some(selected) = configurations {
             selected
         } else {
-            let digest = if allow_unpinned {
-                hex::encode(Sha256::digest(&bytes))
-            } else {
-                self.config.circuits_checksums[version].clone()
-            };
-            default = archive_configurations(&digest);
+            default = supported_configurations();
             &default
         };
         let mut version_info = self.load_version_info().await;
@@ -730,30 +682,15 @@ async fn verify_circuits_dir(
 
     let mut circuit_infos = HashMap::new();
     let mut verified_paths = HashSet::new();
-    let sync_prefix = format!("{}/{}/", SYNC_MINIMUM.0, SYNC_MINIMUM.1);
 
     for (rel_path, expected_hash) in &manifest.files {
         if !is_plain_relative_path(rel_path) {
             return Err(invalid_circuit_archive_path(Path::new(rel_path)));
         }
         if rel_path.starts_with("sync-") {
-            let file = rel_path.strip_prefix(&sync_prefix).ok_or_else(|| {
-                ZkError::InvalidInput(format!(
-                    "unsupported synchronized configuration: {rel_path}"
-                ))
-            })?;
-            if file != ".build-stamp.json" {
-                let pinned = secure_minimum_checksums().get(file).ok_or_else(|| {
-                    ZkError::InvalidInput(format!("unexpected synchronized artifact: {rel_path}"))
-                })?;
-                if pinned != expected_hash {
-                    return Err(ZkError::ChecksumMismatch {
-                        file: rel_path.clone(),
-                        expected: pinned.clone(),
-                        actual: expected_hash.clone(),
-                    });
-                }
-            }
+            return Err(ZkError::InvalidInput(format!(
+                "unsupported synchronized configuration: {rel_path}"
+            )));
         }
         let path = locate_manifest_artifact(circuits_dir, rel_path, expected_hash).await?;
         let installed_file = path
@@ -772,18 +709,22 @@ async fn verify_circuits_dir(
         );
     }
 
-    if let Some(missing) =
-        missing_required_artifact(circuits_dir, required_configurations, &circuit_infos)
-    {
+    if let Some(missing) = missing_required_artifact(circuits_dir, required_configurations) {
         return Err(ZkError::CircuitNotFound(missing));
     }
 
     for entry in WalkDir::new(circuits_dir) {
         let entry = entry.map_err(|error| ZkError::IoError(error.into()))?;
+        let rel_path = entry.path().strip_prefix(circuits_dir).unwrap();
+        if rel_path.to_string_lossy().starts_with("sync-") {
+            return Err(ZkError::InvalidInput(format!(
+                "unsupported synchronized configuration: {}",
+                rel_path.display()
+            )));
+        }
         if !entry.file_type().is_file() {
             continue;
         }
-        let rel_path = entry.path().strip_prefix(circuits_dir).unwrap();
         // Build stamps and root manifests are metadata, not prover artifacts.
         if matches!(
             rel_path.to_str(),
@@ -930,7 +871,7 @@ pub(super) mod tests {
 
     fn fixture_artifacts() -> Vec<String> {
         let artifacts: Vec<&str> = serde_json::from_str(REQUIRED_ARTIFACTS).unwrap();
-        ss_configurations()
+        supported_configurations()
             .into_iter()
             .flat_map(|(preset, committee)| {
                 artifacts
@@ -938,49 +879,6 @@ pub(super) mod tests {
                     .map(move |artifact| format!("{preset}/{committee}/{artifact}"))
             })
             .collect()
-    }
-
-    fn ss_configurations() -> Vec<(&'static str, &'static str)> {
-        archive_configurations(SS_ONLY_ARCHIVES[2])
-    }
-
-    #[test]
-    fn secure_minimum_inventory_binds_each_canonical_file_and_digest() {
-        let mut inventory: HashMap<_, _> = secure_minimum_checksums()
-            .iter()
-            .map(|(name, pin)| {
-                let file = format!("sync-secure-8192/minimum/{name}");
-                let record = CircuitInfo {
-                    file: file.clone(),
-                    checksum: pin.clone(),
-                };
-                (file, record)
-            })
-            .collect();
-        assert_eq!(missing_secure_minimum_pin(&inventory), None);
-
-        let path = "sync-secure-8192/minimum/manifest.json";
-        let mut record = inventory.remove(path).unwrap();
-        inventory.insert("manifest.json".into(), record.clone());
-        assert_eq!(
-            missing_secure_minimum_pin(&inventory).as_deref(),
-            Some(path)
-        );
-
-        record.file = "manifest.json".into();
-        inventory.insert(path.into(), record.clone());
-        assert_eq!(
-            missing_secure_minimum_pin(&inventory).as_deref(),
-            Some(path)
-        );
-
-        record.file = path.into();
-        record.checksum = sha256_hex(b"previous release");
-        inventory.insert(path.into(), record);
-        assert_eq!(
-            missing_secure_minimum_pin(&inventory).as_deref(),
-            Some(path)
-        );
     }
 
     #[tokio::test]
@@ -995,9 +893,9 @@ pub(super) mod tests {
                 .circuits_checksums
                 .insert("candidate".into(), digest.into());
         };
-        pin(&mut backend, SS_ONLY_ARCHIVES[2]);
+        pin(&mut backend, PRE_INVENTORY_ARCHIVES[2]);
         backend
-            .install_circuits_dir(&source, &ss_configurations())
+            .install_circuits_dir(&source, &supported_configurations())
             .await
             .unwrap();
         let installed = backend.load_version_info().await;
@@ -1014,25 +912,19 @@ pub(super) mod tests {
         assert!(!backend.circuits_files_exist(&legacy));
         assert!(!backend.circuits_files_exist(&installed));
         backend
-            .install_circuits_dir(&source, &ss_configurations())
+            .install_circuits_dir(&source, &supported_configurations())
             .await
             .unwrap();
         assert!(backend.circuits_files_exist(&backend.load_version_info().await));
     }
 
     #[tokio::test]
-    async fn new_archive_cannot_drop_or_substitute_the_synchronized_graph() {
+    async fn synchronized_artifacts_are_rejected_even_with_a_valid_checksum() {
         let temp = TempDir::new().unwrap();
         let backend = test_backend(&temp);
         let previous_version = seed_installation(&backend).await;
         let source = temp.path().join("source");
         write_circuits_dir(&source, b"circuit");
-        let result = backend
-            .install_circuits_dir(&source, &supported_configurations())
-            .await;
-        assert!(
-            matches!(result, Err(ZkError::CircuitNotFound(p)) if p.starts_with("sync-secure-8192/minimum/"))
-        );
         let swapped =
             "sync-secure-8192/minimum/recursive/threshold/share_decryption/share_decryption.vk";
         write_file(&source, swapped, b"other key");
@@ -1049,9 +941,9 @@ pub(super) mod tests {
             .unwrap(),
         );
         let result = backend
-            .install_circuits_dir(&source, &ss_configurations())
+            .install_circuits_dir(&source, &supported_configurations())
             .await;
-        assert!(matches!(result, Err(ZkError::ChecksumMismatch { file, .. }) if file == swapped));
+        assert!(matches!(result, Err(ZkError::InvalidInput(message)) if message.contains(swapped)));
         assert_installation_unchanged(&backend, &previous_version);
     }
 
@@ -1219,7 +1111,7 @@ pub(super) mod tests {
         write_circuits_dir(&source, b"circuit");
 
         backend
-            .install_circuits_dir(&source, &ss_configurations())
+            .install_circuits_dir(&source, &supported_configurations())
             .await
             .unwrap();
 
@@ -1245,7 +1137,7 @@ pub(super) mod tests {
         let source = temp.path().join("source");
         write_circuits_dir(&source, b"circuit");
         backend
-            .install_circuits_dir(&source, &ss_configurations())
+            .install_circuits_dir(&source, &supported_configurations())
             .await
             .unwrap();
 
@@ -1268,7 +1160,7 @@ pub(super) mod tests {
         assert!(!backend.circuits_files_exist(&version));
 
         backend
-            .install_circuits_dir(&source, &ss_configurations())
+            .install_circuits_dir(&source, &supported_configurations())
             .await
             .unwrap();
         assert!(backend.circuits_files_exist(&backend.load_version_info().await));
@@ -1338,7 +1230,7 @@ pub(super) mod tests {
             backend.config.circuits_download_url = url;
 
             let result = backend
-                .download_circuits_for_configurations(&ss_configurations())
+                .download_circuits_for_configurations(&supported_configurations())
                 .await;
             server.await.unwrap();
 
@@ -1378,7 +1270,7 @@ pub(super) mod tests {
             backend.config.circuits_download_url = url;
 
             let result = backend
-                .download_circuits_for_configurations(&ss_configurations())
+                .download_circuits_for_configurations(&supported_configurations())
                 .await;
             server.await.unwrap();
             assert!(
@@ -1413,7 +1305,7 @@ pub(super) mod tests {
         backend.config.circuits_download_url = url;
 
         let result = backend
-            .download_circuits_for_configurations(&ss_configurations())
+            .download_circuits_for_configurations(&supported_configurations())
             .await;
         server.await.unwrap();
 
@@ -1503,19 +1395,9 @@ pub(super) mod tests {
             assert_installation_unchanged(&backend, &previous_version);
         }
 
-        let (url, server) = serve_archive(genuine.clone()).await;
-        backend.config.circuits_download_url = url;
-        let incomplete = backend.download_circuits().await;
-        server.await.unwrap();
-        assert!(
-            matches!(incomplete, Err(ZkError::CircuitNotFound(file)) if file.starts_with("sync-secure-8192/minimum/"))
-        );
         let (url, server) = serve_archive(genuine).await;
         backend.config.circuits_download_url = url;
-        backend
-            .download_circuits_for_configurations(&ss_configurations())
-            .await
-            .unwrap();
+        backend.download_circuits().await.unwrap();
         server.await.unwrap();
         assert_eq!(
             fs::read(
@@ -1563,7 +1445,7 @@ pub(super) mod tests {
         let (url, server) = serve_archive(archive).await;
         backend.config.circuits_download_url = url;
         let result = backend
-            .download_circuits_for_configurations(&ss_configurations())
+            .download_circuits_for_configurations(&supported_configurations())
             .await;
         server.await.unwrap();
         assert!(matches!(result, Err(ZkError::IoError(_))), "{result:?}");
@@ -1634,7 +1516,7 @@ pub(super) mod tests {
 
         let mut staging_dir = None;
         let mut injected = false;
-        let ss = ss_configurations();
+        let ss = supported_configurations();
         let result = run_with_filesystem_changes(
             &runtime,
             backend.download_circuits_for_configurations(&ss),
@@ -1776,7 +1658,11 @@ pub(super) mod tests {
         )
         .unwrap();
         backend
-            .install_circuits_archive_for_configurations(&archive_path, &ss_configurations(), true)
+            .install_circuits_archive_for_configurations(
+                &archive_path,
+                &supported_configurations(),
+                true,
+            )
             .await
             .unwrap();
         let info = backend.load_version_info().await;
