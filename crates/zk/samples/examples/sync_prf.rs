@@ -68,6 +68,10 @@ fn main() -> Result<()> {
                 .build_arc()?,
             dimensions(Minimum),
         ),
+        "vector-insecure-small" => (
+            BfvPreset::InsecureThreshold64.build_pair()?.0,
+            dimensions(Small),
+        ),
         "vector-insecure-micro" => (
             BfvPreset::InsecureThreshold64.build_pair()?.0,
             dimensions(Micro),
@@ -84,7 +88,7 @@ fn main() -> Result<()> {
             BfvPreset::SecureThreshold8192.build_pair()?.0,
             dimensions(Micro),
         ),
-        "secure-small" => (
+        "secure-small" | "vector-secure-small" => (
             BfvPreset::SecureThreshold8192.build_pair()?.0,
             dimensions(Small),
         ),
@@ -152,14 +156,19 @@ fn main() -> Result<()> {
     // Vary ciphertext and keys independently; repeated-byte keys alone cannot test endian order.
     let variations = if case == "vector" { 4 } else { 1 };
     for variation in 0..variations {
-        let ids: Vec<_> = if matches!(case, "vector-insecure-micro" | "vector-secure-micro") {
-            e3_zk_samples::threshold::synchronized::MICRO_OWNERS
-                .map(|owner| owner as usize + 1)
-                .to_vec()
-        } else {
-            (0..=peers)
+        let roster = match case {
+            "vector-insecure-micro" | "vector-secure-micro" => Some(Micro),
+            "vector-insecure-small" | "vector-secure-small" => Some(Small),
+            _ => None,
+        };
+        let ids: Vec<_> = match roster {
+            Some(size) => e3_zk_samples::threshold::synchronized::candidate_roster(size)?[..=peers]
+                .iter()
+                .map(|&owner| owner as usize + 1)
+                .collect(),
+            None => (0..=peers)
                 .map(|i| if variation == 3 { i + 1 } else { 2 * i + 1 })
-                .collect()
+                .collect(),
         };
         let ctx = params.context_at_level(0)?;
         let ct = Ciphertext::new(
@@ -196,7 +205,11 @@ fn main() -> Result<()> {
                     }
                 } else if case == "vector" && variation < 2 {
                     seed
-                } else if matches!(case, "insecure-minimum" | "vector-insecure-micro") && b >= 8 {
+                } else if matches!(
+                    case,
+                    "insecure-minimum" | "vector-insecure-micro" | "vector-insecure-small"
+                ) && b >= 8
+                {
                     0 // only the insecure DKG transport is width-limited
                 } else {
                     seed.wrapping_add((b as u8).wrapping_mul(29))
@@ -211,7 +224,18 @@ fn main() -> Result<()> {
                 (1..=parties).map(|j| key(owner, j)).collect(),
                 (1..=parties).map(|j| key(j, owner)).collect(),
             )?)?;
-            let expected = rows(keys.mask_with_prf(&ids, &ct, prf)?.coefficients());
+            let mask = keys.mask_with_prf(&ids, &ct, prf)?;
+            // Secure Small has no legacy C6 VK. Keep a same-profile transcript control for
+            // every Small vector, holding the ciphertext, owner, set and directed keys fixed.
+            if roster == Some(Small)
+                && prf == SynchronizedPrf::CommitmentX3
+                && keys.mask(&ids, &ct)?.coefficients() == mask.coefficients()
+            {
+                return Err(
+                    format!("Small owner {owner} did not distinguish legacy from x3").into(),
+                );
+            }
+            let expected = rows(mask.coefficients());
             let others = || ids.iter().copied().filter(|&peer| peer != owner);
             let outgoing: Vec<_> = others().map(|j| key(owner, j)).collect();
             let incoming: Vec<_> = others().map(|j| key(j, owner)).collect();

@@ -31,6 +31,15 @@ use zeroize::Zeroizing;
 pub const OWNERS: [u32; 2] = [0, 2];
 /// The five non-prefix owners used by the recorded legacy Micro decryption benchmark.
 pub const MICRO_OWNERS: [u32; 5] = [0, 5, 6, 7, 8];
+/// Historical non-prefix H-rosters. Only the lowest T+1 entries are designated to decrypt.
+pub fn candidate_roster(committee: CiphernodesCommitteeSize) -> Result<&'static [u32]> {
+    match committee {
+        CiphernodesCommitteeSize::Micro => Ok(&MICRO_OWNERS),
+        CiphernodesCommitteeSize::Small => Ok(&[0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]),
+        _ => anyhow::bail!("no offline x3 roster for {committee}"),
+    }
+}
+
 const SETUP: SetupBinding = [2461, 1];
 const DOMAIN: [u128; 2] = [2461, 2];
 
@@ -42,14 +51,14 @@ struct Partial {
     share: Poly<PowerBasis>,
     coordinate: usize,
     designated: Vec<usize>,
-    sk_commitment: BigInt,
-    bundle: BigInt,
 }
 
 pub struct Sample {
     roster: &'static [u32],
     ciphertext: Ciphertext,
     commitment: BigInt,
+    sk_commitments: Vec<BigInt>,
+    bundles: Vec<BigInt>,
     partials: Vec<Partial>,
     plaintext: Vec<u64>,
 }
@@ -62,12 +71,21 @@ impl Sample {
 
     pub fn micro_x3(cfg: &Configs) -> Result<Self> {
         ensure!(cfg.committee == CiphernodesCommitteeSize::Micro);
-        Self::generate_for(cfg, &MICRO_OWNERS, SynchronizedPrf::CommitmentX3)
+        Self::candidate_x3(cfg)
+    }
+
+    pub fn candidate_x3(cfg: &Configs) -> Result<Self> {
+        Self::generate_for(
+            cfg,
+            candidate_roster(cfg.committee)?,
+            SynchronizedPrf::CommitmentX3,
+        )
     }
 
     fn generate_for(cfg: &Configs, roster: &'static [u32], prf: SynchronizedPrf) -> Result<Self> {
         let committee = cfg.committee.values();
-        ensure!(committee.h == roster.len() && committee.threshold + 1 == roster.len());
+        ensure!(committee.h == roster.len() && committee.threshold < roster.len());
+        let owners = &roster[..=committee.threshold];
         let params = &cfg.threshold;
         let mut rng = rand::rng();
         let mut manager = ShareManager::new(committee.n, committee.threshold, params.clone())?;
@@ -103,8 +121,8 @@ impl Sample {
             SynchronizedDecryptor::new(committee.n, committee.threshold, params.clone())?
                 .with_prf(prf);
         // Minimum still exercises the request's seed sampler and weighted-share adapter.
-        // Micro cannot pass their request gate; use the pinned native API for this sample.
-        let micro_noise = match prf {
+        // The offline x3 committees use the pinned native API with the same bound as C6.
+        let x3_noise = match prf {
             SynchronizedPrf::Legacy => None,
             SynchronizedPrf::CommitmentX3 => {
                 let preset = cfg.profile.threshold_preset();
@@ -121,10 +139,12 @@ impl Sample {
                 Some(generator)
             }
         };
-        let designated: Vec<_> = roster.iter().map(|&id| id as usize + 1).collect();
+        let designated: Vec<_> = owners.iter().map(|&id| id as usize + 1).collect();
+        let mut sk_commitments = Vec::with_capacity(roster.len());
+        let mut bundles = Vec::with_capacity(roster.len());
         let mut partials = Vec::new();
         let mut native = Vec::new();
-        for &owner in roster {
+        for (slot, &owner) in roster.iter().enumerate() {
             let i = owner as usize;
             let sk = Zeroizing::new(
                 manager.aggregate_collected_shares(
@@ -155,7 +175,12 @@ impl Sample {
                 &outgoing,
                 &incoming,
             )?;
-            let (share, noise) = if let Some(generator) = &micro_noise {
+            sk_commitments.push(sk_commitment);
+            bundles.push(bundle);
+            if slot >= owners.len() {
+                continue;
+            }
+            let (share, noise) = if let Some(generator) = &x3_noise {
                 // Native keys use full committee indices; the C4 opening selects its H rows.
                 let native_keys = PartyPrfKeys::from_transport(PartyPrfKeyTransport::new(
                     i + 1,
@@ -187,7 +212,7 @@ impl Sample {
                     cfg.committee,
                     owner,
                     roster,
-                    roster,
+                    owners,
                     &outgoing,
                     &incoming,
                     &sk,
@@ -206,8 +231,6 @@ impl Sample {
                 share,
                 coordinate,
                 designated,
-                sk_commitment,
-                bundle,
             });
         }
         let pt = decryptor.decrypt_from_shares(&native, &ciphertext)?;
@@ -221,6 +244,8 @@ impl Sample {
             roster,
             ciphertext,
             commitment,
+            sk_commitments,
+            bundles,
             partials,
             plaintext,
         })
@@ -237,8 +262,8 @@ impl Sample {
             domain: DOMAIN,
             owner,
             roster: self.roster,
-            expected_sk: &p.sk_commitment,
-            expected_bundle: &p.bundle,
+            expected_sk: &self.sk_commitments[index],
+            expected_bundle: &self.bundles[index],
             expected_ct: &self.commitment,
             outgoing: &p.outgoing,
             incoming: &p.incoming,
@@ -281,8 +306,8 @@ impl Sample {
         let binding = |[hi, lo]: [u128; 2]| format!("0x{hi:032x}{lo:032x}");
         serde_json::json!({
             "setup": binding(SETUP), "domain": binding(DOMAIN), "owners": self.roster,
-            "sk": self.partials.iter().map(|p| format!("0x{:064x}",p.sk_commitment)).collect::<Vec<_>>(),
-            "bundles": self.partials.iter().map(|p| format!("0x{:064x}",p.bundle)).collect::<Vec<_>>(),
+            "sk": self.sk_commitments.iter().map(|v| format!("0x{v:064x}")).collect::<Vec<_>>(),
+            "bundles": self.bundles.iter().map(|v| format!("0x{v:064x}")).collect::<Vec<_>>(),
             "ciphertext": format!("0x{:064x}",self.commitment),
             "plaintext": self.plaintext.iter().flat_map(|c| c.to_le_bytes()).collect::<Vec<_>>(),
         })
@@ -294,6 +319,31 @@ mod tests {
     use super::*;
     use e3_committee::CiphernodesCommitteeSize::Minimum;
     use e3_fhe_params::BfvProfile;
+
+    #[test]
+    fn small_opens_fourteen_dealers_but_only_ten_designated_partials() -> Result<()> {
+        let cfg = Configs::for_offline_candidate(
+            BfvProfile::SyncDecInsecure64,
+            CiphernodesCommitteeSize::Small,
+        )?;
+        let sample = Sample::candidate_x3(&cfg)?;
+        let authority = sample.public_authority();
+        let roster = [0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18];
+        assert_eq!(authority["owners"], serde_json::json!(roster));
+        for field in ["sk", "bundles"] {
+            assert_eq!(authority[field].as_array().unwrap().len(), 14);
+        }
+        for (slot, &owner) in roster[..10].iter().enumerate() {
+            let opening = sample.c6_inputs(&cfg, slot)?;
+            assert_eq!(opening["owner"], owner);
+            assert_eq!(opening["roster"], authority["owners"]);
+            assert_eq!(opening["incoming"].as_array().unwrap().len(), 14);
+            assert_eq!(opening["outgoing"].as_array().unwrap().len(), 19);
+        }
+        assert!(sample.c6_inputs(&cfg, 10).is_err());
+        assert_eq!(sample.plaintext[0], 37);
+        Ok(())
+    }
 
     #[test]
     fn micro_x3_prepares_five_distinct_native_partials_for_the_sum() -> Result<()> {
