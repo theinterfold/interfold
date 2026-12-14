@@ -83,7 +83,7 @@ const ALLOWED: Record<string, string> = {
 
   // An E3 program belongs to its application, not to the protocol. See the
   // comment on `CONTRACT_KEYS` in packages/interfold-contracts/scripts/genManifest.ts.
-  '0xeca6589a150905e7a52111b18610cb098159bc22': 'CRISPProgram, sepolia',
+  '0x1b3a9c730b3d46db0f9a57938f84ce3b58e49de4': 'CRISPProgram, sepolia',
   '0xa14f6b7fa442844cc2a914e68f1fa6da98aef9e9': 'CRISPProgram, mainnet',
   // The dashboard still lists the E3s of these earlier mainnet CRISP programs.
   '0x53fcdb21e73a461cfe6c64b19855204384b91ba3': 'CRISPProgram, mainnet, first deployment',
@@ -93,7 +93,9 @@ const ALLOWED: Record<string, string> = {
   // the CONTRACT_KEYS set). Source: packages/interfold-contracts/deploy/protocol/sepolia-protocol.deployment.json
   // and packages/crisp-contracts/deployed_contracts.json in the CRISP repository.
   '0xa3e42546bc343ef68dd9db78798d87861be8e1a5': 'MockOpenVmReceiptVerifier (CRISP), sepolia',
-  '0x258ee786cf73565eac606e09ed93d40e349481bc': 'MockCrispDataAvailabilityVerifier (CRISP), sepolia',
+  '0x7a692d2417449fc8f232df368564a6b0a25d0b23': 'AvailVectorXDataAvailabilityVerifier (CRISP), sepolia',
+  '0xa2b8c15f4cc09ad61bd10f5c4573a1327a3d2986': 'CRISPAztecProgram (CRISP), sepolia',
+  '0x6395e7646664255db0d22885bb2f7f1d564cb977': 'CRISPAztecVotesProgram (CRISP), sepolia',
   '0x6898076f676cf2121465c7989dc417de7d245d7c': 'HonkVerifier (CRISP), sepolia',
   '0xe77af9b6c13dba65ef103b9971367ca21e686ba9': 'OnchainHonkVerifier (CRISP), sepolia',
   '0x9d2bd658ab14457f6fffaacc2d5061845dd22818': 'MockVotingToken (CRISP), sepolia',
