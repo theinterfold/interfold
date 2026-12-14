@@ -64,7 +64,7 @@ impl X3RequestPins {
         record!(SyncDecX3Insecure64, Minimum, "insecure-64-minimum.json"),
         record!(SyncDecX3Insecure64, Micro, "insecure-64-micro.json"),
         record!(SyncDecX3Insecure64, Small, "insecure-64-small.json"),
-        record!(SyncDecX3Insecure64, Large, "insecure-64-large.json"),
+        record!(SyncDecX3Insecure64, Medium, "insecure-64-medium.json"),
     ];
 
     pub fn record(
@@ -228,7 +228,7 @@ mod tests {
 
     #[test]
     fn x3_pins_require_both_graphs_for_the_selected_identity() {
-        use CiphernodesCommitteeSize::{Large, Micro, Small};
+        use CiphernodesCommitteeSize::{Medium, Micro, Small};
         let json =
             include_str!("../../../../../circuits/experiments/sync-prf-x3/request-pins/small.json");
         let profile = BfvProfile::SyncDecX3Secure8192;
@@ -239,10 +239,10 @@ mod tests {
         let micro_dkg = micro.dkg;
         assert_ne!(small_dkg.tree, micro_dkg.tree);
         assert_ne!(small_dkg.c5, micro_dkg.c5);
-        assert!(X3RequestPins::for_profile(profile, Large).is_err());
-        let large = X3RequestPins::for_profile(BfvProfile::SyncDecX3Insecure64, Large).unwrap();
-        assert_ne!(large.children, small.children);
-        assert_ne!(large.dkg, small.dkg);
+        assert!(X3RequestPins::for_profile(profile, Medium).is_err());
+        let medium = X3RequestPins::for_profile(BfvProfile::SyncDecX3Insecure64, Medium).unwrap();
+        assert_ne!(medium.children, small.children);
+        assert_ne!(medium.dkg, small.dkg);
         assert!(X3RequestPins::parse(json, profile, Micro).is_err());
         assert!(X3RequestPins::parse(json, BfvProfile::SyncDecX3Insecure64, Small).is_err());
         for size in [CiphernodesCommitteeSize::Minimum, Micro, Small] {

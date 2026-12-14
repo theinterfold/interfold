@@ -16,7 +16,7 @@ const LIMBS: usize = secure_8192::threshold::MODULI.len();
 const ROW: usize = secure_8192::DEGREE * 8;
 const THRESHOLD_POLY: usize = LIMBS * ROW;
 const DKG_POLY: usize = secure_8192::dkg::MODULI.len() * ROW;
-const COMMITTEE: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Large;
+const COMMITTEE: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Medium;
 
 // Each call owns new, nonzero storage. The extra 64 bytes cover encoding and AEAD headers.
 // These are size fixtures for the router, not cryptographic proof fixtures.

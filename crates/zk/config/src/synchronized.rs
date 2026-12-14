@@ -290,7 +290,7 @@ impl Configs {
 pub(crate) fn c3_group_recipients(committee: CiphernodesCommitteeSize) -> Option<usize> {
     match committee {
         CiphernodesCommitteeSize::Small => Some(6),
-        CiphernodesCommitteeSize::Large => Some(4),
+        CiphernodesCommitteeSize::Medium => Some(4),
         _ => None,
     }
 }
@@ -301,7 +301,7 @@ mod tests {
 
     #[test]
     fn offline_definitions_do_not_create_request_or_archive_routes() {
-        use CiphernodesCommitteeSize::{Large, Micro, Small};
+        use CiphernodesCommitteeSize::{Medium, Micro, Small};
         for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
             for (size, width, outer) in [(Micro, 15, 127), (Small, 24, 292)] {
                 let cfg = Configs::for_offline_candidate(profile, size).unwrap();
@@ -319,8 +319,8 @@ mod tests {
                 assert!(Configs::for_profile(profile, size).is_err());
                 assert!(Configs::for_offline_candidate(BfvProfile::SsSecure8192, size).is_err());
             }
-            assert!(profile.definition_crypto_config_id(Large).is_err());
-            assert!(Configs::for_offline_candidate(profile, Large).is_err());
+            assert!(profile.definition_crypto_config_id(Medium).is_err());
+            assert!(Configs::for_offline_candidate(profile, Medium).is_err());
         }
     }
 
