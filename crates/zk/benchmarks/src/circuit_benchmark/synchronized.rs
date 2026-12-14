@@ -365,7 +365,12 @@ pub(super) fn replay(root: &Path, output: &Path, input: &Path, options: &Options
             .as_str()
             .context("missing saved profile")?;
         ensure!(
-            options.mode.as_deref().unwrap_or(mode) == mode
+            matches!(mode, "sync-insecure-64" | "sync-secure-8192")
+                && options.mode.as_deref().unwrap_or(mode) == mode
+                && summary["benchmark_config"]["committee"]
+                    .as_str()
+                    .unwrap_or("minimum")
+                    == "minimum"
                 && options.committee.as_deref().unwrap_or("minimum") == "minimum",
             "replay selection differs from saved candidate"
         );
@@ -471,24 +476,11 @@ pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Re
         write_json(&dest.join("manifest.json"), &manifest)?;
         write_json(&dest.join("dkg-publication.json"), &dkg)?;
         let result = protocol::run_request(
-            Command::new("cargo")
-                .args([
-                    "test",
-                    "--locked",
-                    "--release",
-                    "-p",
-                    "e3-keyshare",
-                    "--lib",
-                    "actors::threshold_keyshare::tests::synchronized::recovery::synchronized_cli_request_to_plaintext",
-                    "--",
-                    "--exact",
-                    "--ignored",
-                    "--nocapture",
-                    "--test-threads=1",
-                ])
-                .current_dir(root)
-                .env("E3_CUSTOM_BB", &bb)
-                .env("RUST_MIN_STACK", std::env::var_os("RUST_MIN_STACK").unwrap_or_else(|| "16777216".into()))
+            protocol::keyshare_command(
+                root,
+                &bb,
+                "actors::threshold_keyshare::tests::synchronized::recovery::synchronized_cli_request_to_plaintext",
+            )
                 .env("E3_BENCHMARK_PROFILE", profile.name())
                 .env("E3_BENCHMARK_ARTIFACTS", artifacts)
                 .env_remove("E3_SYNC_DECRYPTION_EXPORT")

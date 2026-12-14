@@ -44,18 +44,6 @@ async fn received(rx: &mut UnboundedReceiver<InterfoldEvent>) -> Result<Interfol
         .context("observation channel closed")
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<()>")]
-struct DriveDefinition;
-impl Handler<DriveDefinition> for ThresholdKeyshare {
-    type Result = Result<()>;
-    fn handle(&mut self, _: DriveDefinition, ctx: &mut Self::Context) -> Self::Result {
-        // Only bypass request admission. The real opening and EffectsEnabled mailboxes
-        // must have established every other prerequisite.
-        self.drive_contribution_definition(ctx)
-    }
-}
-
 struct Contributor {
     actor: actix::Addr<ThresholdKeyshare>,
     output: UnboundedReceiver<InterfoldEvent>,
@@ -193,17 +181,7 @@ pub(super) async fn qualify(
     };
     let p = &pk.params;
     // Compute one level-zero output under the published key.
-    let encrypt = |value: u64| -> Result<Ciphertext> {
-        let bytes = e3_bfv_client::bfv_encrypt(
-            vec![value],
-            pk.to_bytes(),
-            p.degree(),
-            p.plaintext(),
-            p.moduli(),
-        )?;
-        Ok(Ciphertext::from_bytes(&bytes, p)?)
-    };
-    let ct = (&encrypt(19)? + &encrypt(18)?).to_bytes();
+    let ct = encrypted_sum(pk)?;
     let commitment = e3_bfv_client::compute_ct_commitment_with_params(&ct, p)?;
     let checkpoint = Checkpoint::new(controller, &chain.provider);
     let receipt = if chain.cli.is_some() {

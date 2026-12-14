@@ -160,7 +160,15 @@ async fn synchronized_disk_log_replay_preserves_authenticated_work_until_fresh_e
         .enable_handle_with_hlc(Hlc::new(7).with_clock(|| 1))
         .await?;
     let history = bus.history();
-    let node = Node::restore(store.clone(), bus.clone(), history.clone(), owner, &setup).await?;
+    let node = Node::restore(
+        store.clone(),
+        bus.clone(),
+        history.clone(),
+        owner,
+        &setup,
+        None,
+    )
+    .await?;
     bus.subscribe(EventType::All, node.actor.clone().recipient());
     bus.event_bus().send(EventBusBarrier).await?;
     let evm_start = bus.wait_for(EventType::HistoricalEvmSyncStart);

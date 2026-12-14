@@ -7,8 +7,10 @@
 
 use super::*;
 use actix::{ActorContext, ActorFutureExt, Message, ResponseActFuture, WrapFuture};
+use adapters::fixed_set::DecryptionRuntime;
 use e3_data::{SledDb, SledStore};
 use e3_events::ComputeRequestKind;
+use e3_request::canonical_key::CanonicalPublicKeys;
 use e3_trbfv::{
     calculate_decryption_key::{CalculateDecryptionKeyRequest, CalculateDecryptionKeyResponse},
     shares::DecryptVec,
@@ -22,6 +24,9 @@ mod chain;
 mod publication;
 #[path = "recovery/replay.rs"]
 mod replay;
+#[path = "recovery/x3_actors.rs"]
+mod x3_actors;
+pub(in super::super) use x3_actors::x3_actor_request;
 
 // These are this crate's only Sled fixtures. Close all three stores before evicting the process
 // cache; serialize the variants so one cannot evict the other's still-open database handles.
@@ -56,9 +61,18 @@ struct Artifacts {
 }
 
 async fn artifacts(setup: &mut Setup, prover: Option<&ZkProver>) -> Result<Artifacts> {
+    let dealers = (0..setup.selected.len() as u64).collect();
+    dealer_artifacts(setup, prover, &dealers)
+}
+
+fn dealer_artifacts(
+    setup: &mut Setup,
+    prover: Option<&ZkProver>,
+    dealers: &BTreeSet<u64>,
+) -> Result<Artifacts> {
     let mut keys = Vec::new();
     let mut c1 = Vec::new();
-    for owner in 0..3 {
+    for owner in 0..setup.selected.len() {
         let e3 = &setup.selected[owner].e3_id;
         let public = PublicKey::from_bytes(
             &setup.encryption_keys[owner].pk_bfv,
@@ -73,7 +87,7 @@ async fn artifacts(setup: &mut Setup, prover: Option<&ZkProver>) -> Result<Artif
                 prove_prepared(
                     &e3_zk_prover::PkCircuit,
                     prover,
-                    setup.config.profile,
+                    &setup.config,
                     &setup.config.pk,
                     &public,
                     owner as u64,
@@ -114,7 +128,7 @@ async fn artifacts(setup: &mut Setup, prover: Option<&ZkProver>) -> Result<Artif
                 prove_prepared(
                     &adapters::PkGenerationCircuit,
                     prover,
-                    setup.config.profile,
+                    &setup.config,
                     &setup.config,
                     &generation,
                     owner as u64,
@@ -149,21 +163,23 @@ async fn artifacts(setup: &mut Setup, prover: Option<&ZkProver>) -> Result<Artif
             let proof = prove_prepared(
                 &adapters::ShareComputationCircuit,
                 prover,
-                setup.config.profile,
+                &setup.config,
                 &setup.config,
                 &input,
                 owner as u64,
             )?;
-            ensure!(proof.public_signals == setup.c2[&(owner as u64)].payload.proof.public_signals);
+            if let Some(expected) = setup.c2.get(&(owner as u64)) {
+                ensure!(proof.public_signals == expected.payload.proof.public_signals);
+            }
             let proof = sign_proof(setup, owner, ProofType::C2aSkShareComputation, proof)?;
             setup.c2.insert(owner as u64, proof);
         }
     }
     let mut messages = BTreeMap::new();
-    for dealer in 0..3 {
-        for recipient in (0..3).filter(|&id| id != dealer) {
-            let mut message = setup.message(dealer, recipient)?;
-            if let Some(prover) = prover {
+    for &dealer in dealers {
+        let dealer = dealer as usize;
+        for recipient in (0..setup.selected.len()).filter(|&id| id != dealer) {
+            let message = if let Some(prover) = prover {
                 let mut proofs = Vec::new();
                 for request in setup.pending[dealer]
                     .sk_share_encryption_requests
@@ -173,7 +189,7 @@ async fn artifacts(setup: &mut Setup, prover: Option<&ZkProver>) -> Result<Artif
                     let proof = prove_prepared(
                         &e3_zk_prover::ShareEncryptionCircuit,
                         prover,
-                        setup.config.profile,
+                        &setup.config,
                         &setup.config.share_encryption,
                         &setup.c3_data(dealer, request)?,
                         dealer as u64,
@@ -185,9 +201,10 @@ async fn artifacts(setup: &mut Setup, prover: Option<&ZkProver>) -> Result<Artif
                         proof,
                     )?);
                 }
-                message.signed_c3a_proofs = proofs;
-                message = message.sign(&setup.signers[dealer])?;
-            }
+                setup.signed_share(dealer, recipient, proofs)?
+            } else {
+                setup.message(dealer, recipient)?
+            };
             messages.insert((dealer, recipient), message);
         }
     }
@@ -202,8 +219,8 @@ struct Calculation {
     material: SynchronizedDkgRecovery,
 }
 
-fn calculations(setup: &Setup) -> Result<Vec<Calculation>> {
-    (0..3)
+fn calculations(setup: &Setup, dealers: &BTreeSet<u64>) -> Result<Vec<Calculation>> {
+    (0..setup.selected.len())
         .map(|owner| {
             let DecryptionKeyPlan::Proceed {
                 calc_request,
@@ -211,11 +228,11 @@ fn calculations(setup: &Setup) -> Result<Vec<Calculation>> {
                 esm_requests,
                 synchronized: Some(material),
                 honest_party_ids,
-            } = setup.plan(owner)?
+            } = setup.plan_for(owner, dealers)?
             else {
                 anyhow::bail!("missing synchronized calculation");
             };
-            ensure!(esm_requests.is_empty() && honest_party_ids == DEALERS.into());
+            ensure!(esm_requests.is_empty() && &honest_party_ids == dealers);
             Ok(Calculation {
                 response: calculate_decryption_key(&setup.ciphers[owner], calc_request.clone())?,
                 native_request: calc_request,
@@ -241,6 +258,66 @@ fn c4_message(
         signature: Default::default(),
     }
     .sign(&setup.signers[owner])
+}
+
+async fn signed_c4(
+    setup: &Setup,
+    owner: usize,
+    request: &DkgShareDecryptionProofRequest,
+    material: &SynchronizedDkgRecovery,
+    prover: Option<&ZkProver>,
+) -> Result<DecryptionKeyShared> {
+    let e3 = &setup.selected[owner].e3_id;
+    let input = prepare_share_decryption(&setup.config, request, e3, &*cipher(owner).await?)?;
+    let proof = match prover {
+        Some(prover) => sign_proof(
+            setup,
+            owner,
+            ProofType::C4aSkShareDecryption,
+            prove_prepared(
+                &adapters::ShareDecryptionCircuit,
+                prover,
+                &setup.config,
+                &setup.config,
+                &input,
+                owner as u64,
+            )?,
+        )?,
+        None => signed(
+            setup,
+            owner,
+            ProofType::C4aSkShareDecryption,
+            c4_fields(request, material, e3)?,
+        )?,
+    };
+    material.validate_c4(&setup.config, e3, owner as u32, &proof)?;
+    c4_message(setup, owner, proof)
+}
+
+fn encrypted_sum(pk: &PublicKey) -> Result<Vec<u8>> {
+    let p = &pk.params;
+    let encrypt = |value| -> Result<Ciphertext> {
+        let bytes = e3_bfv_client::bfv_encrypt(
+            vec![value],
+            pk.to_bytes(),
+            p.degree(),
+            p.plaintext(),
+            p.moduli(),
+        )?;
+        Ok(Ciphertext::from_bytes(&bytes, p)?)
+    };
+    Ok((&encrypt(19u64)? + &encrypt(18u64)?).to_bytes())
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<()>")]
+struct DriveDefinition;
+impl Handler<DriveDefinition> for ThresholdKeyshare {
+    type Result = Result<()>;
+    fn handle(&mut self, _: DriveDefinition, ctx: &mut Self::Context) -> Self::Result {
+        // The real opening and current-boot effects still authorize the allocation.
+        self.drive_contribution_definition(ctx)
+    }
 }
 
 fn provisional_c4(
@@ -301,6 +378,12 @@ impl Handler<CompleteQualifiedCalculation> for ThresholdKeyshare {
             Ok(saved)
         })?;
         self.maybe_publish_dkg_ready(ec.clone())?;
+        let dealers = input
+            .roster
+            .dealers
+            .iter()
+            .map(|dealer| dealer.party_id)
+            .collect::<BTreeSet<_>>();
         self.accept_dkg_roster(input.roster, ec.clone())?;
         ensure!(!self.state.try_get()?.dkg_roster_fixed);
         let plan = self.decryption_key_plan(None)?;
@@ -312,7 +395,7 @@ impl Handler<CompleteQualifiedCalculation> for ThresholdKeyshare {
         else {
             anyhow::bail!("restored authenticated contributions cannot produce C4 for {owner}");
         };
-        ensure!(honest_party_ids == &DEALERS.into());
+        ensure!(honest_party_ids == &dealers);
         ensure!(sk_request == &input.calculation.request);
         self.apply_decryption_key_plan(plan, ec.clone())?;
         self.effects_enabled = enabled;
@@ -406,6 +489,7 @@ impl Handler<StopForReopen> for ThresholdKeyshare {
 }
 
 struct Node {
+    bus: BusHandle,
     store: DataStore,
     repositories: Repositories,
     actor: Addr<ThresholdKeyshare>,
@@ -421,6 +505,18 @@ impl Node {
     ) -> Result<Self> {
         let (bus, history) = test_bus();
         let store = DataStore::from_sled_store(&SledStore::new(&bus, &path.to_path_buf())?);
+        Self::from_store(store, bus, history, owner, setup, seed, None).await
+    }
+
+    async fn from_store(
+        store: DataStore,
+        bus: BusHandle,
+        history: Addr<HistoryCollector<InterfoldEvent>>,
+        owner: usize,
+        setup: &Setup,
+        seed: Option<&Artifacts>,
+        runtime: Option<(&CanonicalPublicKeys, &DecryptionRuntime)>,
+    ) -> Result<Self> {
         let repositories = store.repositories();
         let selection = &setup.selected[owner];
         let e3 = &selection.e3_id;
@@ -459,8 +555,8 @@ impl Node {
                 e3.clone(),
                 owner as u64,
                 KeyshareState::AggregatingDecryptionKey(state),
-                1,
-                3,
+                selection.threshold_m as u64,
+                selection.threshold_n as u64,
                 selection.params.clone(),
                 setup.signers[owner].address().to_string(),
             );
@@ -484,7 +580,7 @@ impl Node {
                 })
                 .await?;
         }
-        Self::restore(store, bus, history, owner, setup).await
+        Self::restore(store, bus, history, owner, setup, runtime).await
     }
 
     async fn restore(
@@ -493,6 +589,7 @@ impl Node {
         history: Addr<HistoryCollector<InterfoldEvent>>,
         owner: usize,
         setup: &Setup,
+        runtime: Option<(&CanonicalPublicKeys, &DecryptionRuntime)>,
     ) -> Result<Self> {
         let repositories = store.repositories();
         let selection = &setup.selected[owner];
@@ -516,7 +613,7 @@ impl Node {
             state: state_repo.load().await?,
             recovery,
             recovery_payloads: payloads,
-            bus,
+            bus: bus.clone(),
             cipher: cipher(owner).await?,
             params_profile: selection.params_profile,
             interfold_address: setup.interfold,
@@ -526,10 +623,17 @@ impl Node {
             dkg_timing_reader: Arc::new(|_| {
                 Box::pin(async { anyhow::bail!("timing must be recovered") })
             }),
-        })
+        });
+        let actor = match runtime {
+            Some((keys, rt)) => actor
+                .with_canonical_keys(keys.clone())
+                .with_decryption_runtime(Some(rt.clone())),
+            None => actor,
+        }
         .start();
         actor.send(AssertReplayQuiescent).await??;
         Ok(Self {
+            bus,
             store,
             repositories,
             actor,
@@ -580,9 +684,9 @@ async fn open(root: &Path, setup: &Setup) -> Result<Vec<Node>> {
     Ok(nodes)
 }
 
-fn signed_roster(setup: &Setup) -> Result<DkgCoordination> {
+fn signed_roster(setup: &Setup, selected: &BTreeSet<u64>) -> Result<DkgCoordination> {
     let e3 = &setup.selected[0].e3_id;
-    let dealers = DEALERS
+    let dealers = selected
         .iter()
         .map(|&id| {
             crate::domain::dealer_identity_for_profile(
@@ -619,20 +723,18 @@ async fn exercise(
         .as_ref()
         .map_or(Address::repeat_byte(0x11), |chain| chain.controller);
     let mut setup = match chain.as_ref().and_then(|chain| chain.cli.as_ref()) {
-        Some(request) => {
-            Setup::for_request(
-                ciphers,
-                controller,
-                profile,
-                request.id.clone(),
-                request.signers.clone(),
-            )
-            .await?
-        }
+        Some(request) => Setup::for_request(
+            ciphers,
+            controller,
+            Configs::for_profile(profile, COMMITTEE)?,
+            request.id.clone(),
+            request.signers.clone(),
+        )?
+        .with_test_statements()?,
         None => Setup::with_ciphers_at(ciphers, controller, profile).await?,
     };
     let artifacts = artifacts(&mut setup, prover).await?;
-    let mut plans = calculations(&setup)?;
+    let mut plans = calculations(&setup, &DEALERS.into())?;
     let mut successful = plans.clone();
     let provisional = plans
         .iter()
@@ -687,7 +789,7 @@ async fn exercise(
     }
     stop(nodes).await?;
 
-    let roster = signed_roster(&setup)?;
+    let roster = signed_roster(&setup, &DEALERS.into())?;
     let nodes = open(temp.path(), &setup).await?;
     for (owner, node) in nodes.iter().enumerate() {
         ensure!(node
@@ -857,35 +959,7 @@ async fn exercise(
             })
             .context("C4 intent was not resumed")?;
         ensure!(bincode::serialize(&request)? == bincode::serialize(&**pending)?);
-        let input = prepare_share_decryption(
-            &setup.config,
-            &request.sk_request,
-            e3,
-            &*cipher(owner).await?,
-        )?;
-        let proof = match prover {
-            Some(prover) => sign_proof(
-                &setup,
-                owner,
-                ProofType::C4aSkShareDecryption,
-                prove_prepared(
-                    &adapters::ShareDecryptionCircuit,
-                    prover,
-                    profile,
-                    &setup.config,
-                    &input,
-                    owner as u64,
-                )?,
-            )?,
-            None => signed(
-                &setup,
-                owner,
-                ProofType::C4aSkShareDecryption,
-                c4_fields(&request.sk_request, material, e3)?,
-            )?,
-        };
-        material.validate_c4(&setup.config, e3, owner as u32, &proof)?;
-        accepted_c4.push(c4_message(&setup, owner, proof)?);
+        accepted_c4.push(signed_c4(&setup, owner, &request.sk_request, material, prover).await?);
     }
     for (owner, node) in nodes.iter().enumerate() {
         let valid = accepted_c4[peers[owner]].clone();
