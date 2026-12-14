@@ -13,6 +13,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../../circuits"
 # Directories to check
 DIRS=(
   "lib"
+  "tests/synchronized_c6"
   "bin/config"
   "bin/recursive_aggregation/c2ab_fold"
   "bin/recursive_aggregation/c6_chonk_tube"
@@ -62,6 +63,14 @@ for dir in "${DIRS[@]}"; do
     find . -name "Prover.toml" -type f -delete
     
     cd - > /dev/null
+done
+
+# These workspaces have zero proof groups under the checked-in Minimum configuration.
+# The circuit-build suite runs `nargo check` on each with its generated request dimensions.
+for size in small medium; do
+    workspace="bin/synchronized/$size/recursive_aggregation"
+    echo "Checking formatting in $workspace..."
+    (cd "$workspace" && nargo fmt --check)
 done
 
 echo "Noir circuits checked successfully"

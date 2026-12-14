@@ -127,9 +127,15 @@ wrapper selects both the C6 and C7 pins by that ID. C6 binds the ID in its compi
 does not use it and can share a VK across configuration IDs. Archived proofs keep their original
 suite and pins; retired profiles cannot generate new shares. Activation requires review of the
 mapping bias across all outputs and queries: for a full group, `m = q³`, `r = p mod m`, and the
-distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed field. The review budget assumes
-**one ciphertext decrypted per DKG key**, including across restart or takeover. Replaying a saved
-contribution for the same ciphertext and designated owners is not a new query. Changing the
+distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed field. For the three secure threshold
+moduli in order, this is about 2^-79.20, 2^-79.63 and 2^-79.45. At degree 8192 each limb uses 2730
+full groups and a two-digit tail (`m = q²`). Summing the distances over all three limbs gives a
+mapping-bias bound of about 2^-66.42 per directed key evaluation. The `S = T+1` designated owners
+use `S(S-1)` distinct directed keys: 2, 20, 90 and 506 for Minimum through Medium. The corresponding
+per-request bounds are about 2^-65.4, 2^-62.1, 2^-59.9 and 2^-57.4. These are bounds on the digit
+mapping under uniform squeezes, not security estimates for the entire PRF. They assume **one
+ciphertext and one designated set per DKG key**, including across restart or takeover. Replaying a
+saved contribution for the same ciphertext and designated owners is not a new query. Changing the
 decryptor set is a new query, as is changing the ciphertext; either requires a separate bound.
 Cancellation of final shares cannot establish individual-mask parity.
 

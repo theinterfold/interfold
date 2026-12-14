@@ -17,6 +17,7 @@ cp "$ACTIVE_PRESET" "$BACKUP_DIR/default.nr"
 trap restore_active_config EXIT
 
 (cd "$REPO_ROOT/circuits/lib" && nargo test)
+(cd "$REPO_ROOT/circuits/tests/synchronized_c6" && nargo test)
 (cd "$REPO_ROOT/circuits/bin/recursive_aggregation/decryption_aggregator" && nargo test)
 
 # The config circuit re-derives the committed secure parameters and bounds for the committed
