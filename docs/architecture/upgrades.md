@@ -89,6 +89,15 @@ and verifier keys remain valid for replay. Source-bound release pairs must be re
 final workspace lockfile. A guest rebuilt from the new lockfile needs its own executable/receipt
 identity check before rollout.
 
+The SS wire layout and honest ciphertext/share encodings are unchanged. **Decoder acceptance
+differs**, including between peers reporting `protocol_version = 10`: since
+[fhe.rs v0.7.0](https://github.com/gnosisguild/fhe.rs/compare/v0.6.0...v0.7.0), a serialized
+polynomial must have the request context's degree. v0.6.0 could expand a shorter coefficient vector;
+v0.8.0 rejects it, including on replay. The SS share worker, threshold decryptor and plaintext
+collector use this decoder. `protocol_version` and `node_generation` remain 10/2; mixed-version
+processing of noncanonical inputs is not equivalent. A rollback to v0.6.0 also restores its more
+permissive decoder. Do not rely on a rolling upgrade to enforce rejection across the committee.
+
 **Mainnet parameter-set index 1 remains the previous secure tuple.** v0.19 registered its secure
 tuple at index **2** in the paused/drained governance batch; never overwrite/reinterpret old E3
 records. Validate the exact bytes before resume. The [n = 45 re-index](#bfv-profile-cutover) makes
@@ -641,9 +650,14 @@ referencing retired identities in step 1. `pnpm check:crypto-config` checks all 
 separately from exactly admitted request identities.
 
 If a node of that release still refuses to start, it still owes work under the profile, such as
-accusation or slashing work for a failed E3. Run the previous release until that work ends. Do not
-edit or delete saved state to pass the check. sync-insecure-64 is disabled from the start and no
-contract admits it, so this cutover needs no wait.
+accusation or slashing work for a failed E3. Keep the previous release running through its teardown
+grace **before stopping it**. The timer is in memory; restarting that release after the failure does
+not re-arm it. A retained context can therefore block the upgrade even after the chain ends. For a
+disposable staging store, first confirm that no key share or unsubmitted slashing report is still
+needed, stop the node, back up its store and logs, and use the guarded
+[`interfold node reset-data`](#identity-and-active-state-guards) before resyncing. A refusal
+requires inspecting the obligations it names. For an operator store with unresolved work, retain the
+backup and defer the upgrade; do not clear a checkpoint or assume the timer will fire.
 
 ## Dependency replacement
 

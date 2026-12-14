@@ -5,8 +5,7 @@ use super::{
     CommitteeSelection, GroupSelection, Operation, PresetSelection, Request,
 };
 use anyhow::{bail, Context, Result};
-use e3_fhe_params::{BfvDecryptionProtocol, BfvProfile};
-use e3_zk_config::CircuitName;
+use e3_fhe_params::BfvDecryptionProtocol;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -39,54 +38,6 @@ impl Stamp {
 }
 
 pub fn discover(root: &Path, request: &Request) -> Result<Vec<Circuit>> {
-    let profile = match request.preset {
-        PresetSelection::Single(profile) => profile,
-        PresetSelection::All => BfvProfile::SsInsecure64,
-    };
-    if profile.protocol() == BfvDecryptionProtocol::Synchronized {
-        let mut circuits = Vec::new();
-        for role in CircuitName::synchronized_definitions() {
-            let name = role.as_str();
-            if !request.groups.groups().contains(&role.group())
-                || (!request.circuits.is_empty()
-                    && !request.circuits.iter().any(|selected| selected == name))
-            {
-                continue;
-            }
-            let Some(source) = role.source_path(profile) else {
-                continue;
-            };
-            let path = root.join("circuits/bin").join(source);
-            let manifest = path.join("Nargo.toml");
-            let value: toml::Value =
-                toml::from_str(&fs::read_to_string(&manifest).with_context(|| {
-                    format!("Missing synchronized circuit {}", manifest.display())
-                })?)?;
-            let package = value
-                .get("package")
-                .and_then(|package| package.get("name"))
-                .and_then(toml::Value::as_str)
-                .context("Nargo package needs a name")?;
-            if package != name {
-                bail!("Synchronized package {package} does not match logical role {name}");
-            }
-            circuits.push(Circuit {
-                name: name.into(),
-                group: role.group().into(),
-                package: package.into(),
-                path,
-            });
-        }
-        if !request.circuits.is_empty()
-            && request
-                .circuits
-                .iter()
-                .any(|name| !circuits.iter().any(|circuit| &circuit.name == name))
-        {
-            bail!("Unsupported synchronized DKG definition selection");
-        }
-        return Ok(circuits);
-    }
     fn walk(
         path: &Path,
         group: &str,
@@ -207,22 +158,13 @@ fn clean_targets(root: &Path, circuits: &[Circuit]) -> Result<()> {
         paths.insert(target_dir(root, circuit)?);
         paths.insert(circuit.path.join("target"));
     }
-    if circuits
-        .iter()
-        .any(|circuit| !synchronized_path(root, &circuit.path))
-    {
+    if !circuits.is_empty() {
         paths.insert(root.join("circuits/bin/target"));
     }
     for path in paths {
         remove_dir(&path)?;
     }
     Ok(())
-}
-
-fn synchronized_path(root: &Path, path: &Path) -> bool {
-    ["synchronized", "synchronized_secure"]
-        .iter()
-        .any(|domain| path.starts_with(root.join("circuits/bin").join(domain)))
 }
 
 /// Every artifact a prover requires of a pair (`crates/zk/prover/required-artifacts.json`), as
@@ -439,16 +381,6 @@ pub fn hydrate(root: &Path, pair: &Path, request: &Request, stamp: &Stamp) -> Re
 }
 
 fn compiled_path(root: &Path, circuit: &Circuit) -> Result<PathBuf> {
-    if synchronized_path(root, &circuit.path) {
-        let path = target_dir(root, circuit)?.join(format!("{}.json", circuit.package));
-        if !path.is_file() {
-            bail!(
-                "Compiled synchronized artifact not found: {}",
-                path.display()
-            );
-        }
-        return Ok(path);
-    }
     let group = root.join("circuits/bin").join(&circuit.group);
     let mut current = circuit.path.as_path();
     loop {
@@ -820,9 +752,9 @@ pub fn build(root: &Path, request: &Request) -> Result<()> {
         let pair = output.join(preset_name).join(committee);
         let mut started = false;
         let result = (|| -> Result<()> {
-            let mut selection = configuration::prepare_profile(
+            let mut selection = configuration::prepare_selection(
                 root,
-                selected_profile,
+                selected_profile.threshold_preset(),
                 committee.parse()?,
                 request.skip_utils_patch,
             )?;
@@ -924,7 +856,7 @@ pub fn build(root: &Path, request: &Request) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use e3_fhe_params::BfvPreset;
+    use e3_fhe_params::{BfvPreset, BfvProfile};
 
     #[test]
     fn chunk_and_limb_circuits_build_only_their_default_key() {

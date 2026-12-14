@@ -190,7 +190,12 @@ fn request_pins(root: &Path, prover: &ZkProver, cfg: &Configs, output: &Path) ->
     ensure!(!output.exists(), "request-pins requires a new JSON file");
     let provenance = e3_zk_build::x3_request_provenance(root, cfg.profile, cfg.committee)?;
     let sources = StagedSources::new(root, cfg.committee, cfg.profile)?;
-    let compile = |role| Circuit::compile(&sources, prover, role);
+    let compile = |role| -> Result<Circuit> {
+        let circuit = Circuit::compile(&sources, prover, role)?;
+        let digest = e3_zk_build::checksum(&circuit.compiled.with_extension("vk"))?;
+        eprintln!("{role}: VK SHA-256 {digest}");
+        Ok(circuit)
+    };
     let hash = |value: [u8; 32]| format!("0x{}", hex::encode(value));
     let child_pin = |role| -> Result<_> {
         let circuit = compile(role)?;

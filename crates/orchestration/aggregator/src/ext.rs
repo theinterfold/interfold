@@ -217,10 +217,18 @@ impl E3Extension for PublicKeyAggregatorExtension {
     }
 
     async fn hydrate(&self, ctx: &mut E3Context, snapshot: &E3ContextSnapshot) -> Result<()> {
-        // No ID on the snapshot -> bail
         if !snapshot.contains("publickey") {
             return Ok(());
-        };
+        }
+        // Metadata hydration already checked the historical identity. A finished E3 of a
+        // retired profile will only be torn down; it needs no publication actor or recovery.
+        if ctx.completes_on_restart()
+            && ctx
+                .get_dependency(META_KEY)
+                .is_some_and(|meta| !meta.params_profile.admission_enabled())
+        {
+            return Ok(());
+        }
 
         let repo = ctx.repositories().publickey(&ctx.e3_id);
         let sync_state = repo.load().await?;

@@ -458,12 +458,14 @@ pub(super) async fn qualify(
     .await?;
     let final_proof = &intent.decryption_aggregator_proofs[0];
     let pins = e3_request::canonical_key::SynchronizedChildPins::for_profile(profile, COMMITTEE)?;
-    let other = e3_request::canonical_key::SynchronizedChildPins::for_profile(
-        BfvProfile::SyncDecSecure8192,
-        COMMITTEE,
-    )?;
-    // Secure Minimum retains its C7 across the PRF change. A different committee supplies
-    // a genuinely foreign C7 for that independent substitution.
+    let legacy = match profile {
+        BfvProfile::SyncDecX3Insecure64 => BfvProfile::SyncDecInsecure64,
+        BfvProfile::SyncDecX3Secure8192 => BfvProfile::SyncDecSecure8192,
+        _ => anyhow::bail!("expected an x3 request, got {profile}"),
+    };
+    let other = e3_request::canonical_key::SynchronizedChildPins::for_profile(legacy, COMMITTEE)?;
+    // Substitute the pre-x3 C6 of the same degree. C7 can survive a PRF change, so use a
+    // different committee for its independent substitution.
     let other_c7 = e3_request::canonical_key::SynchronizedChildPins::for_profile(
         profile,
         CiphernodesCommitteeSize::Micro,

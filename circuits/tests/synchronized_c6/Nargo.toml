@@ -1,0 +1,7 @@
+[package]
+name = "synchronized_c6_tests"
+type = "lib"
+authors = []
+
+[dependencies]
+lib = { path = "../../lib" }

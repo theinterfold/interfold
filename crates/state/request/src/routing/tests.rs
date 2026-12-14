@@ -542,6 +542,16 @@ async fn finished_contexts_of_a_disabled_profile_complete_on_restart() -> Result
             Some("disabled"),
         ),
         (
+            "finished with mismatched parameters",
+            E3Meta {
+                params: e3_utils::ArcBytes::from_bytes(&[]),
+                ..meta.clone()
+            },
+            finished.clone(),
+            HashMap::new(),
+            Some("parameter bytes do not match"),
+        ),
+        (
             "failed with accusation work",
             meta,
             HashSet::new(),

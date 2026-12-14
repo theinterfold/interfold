@@ -154,7 +154,8 @@ pub(super) fn result(
     owner: usize,
 ) -> Result<SynchronizedRecipientProofReady> {
     let crp = create_deterministic_crp_from_default_seed(&setup.config.threshold);
-    let shares = DEALERS
+    let shares = material
+        .dealer_ids
         .iter()
         .map(|&id| {
             PublicKeyShare::deserialize(
@@ -176,7 +177,7 @@ pub(super) fn result(
     let anchors = SynchronizedSetupAnchors {
         binding: setup_binding(&material.context, &setup.selected[owner].e3_id)?,
         recipient: owner as u32,
-        dealers: vec![0, 2],
+        dealers: material.dealer_ids.clone(),
         threshold_keys: input
             .expected_threshold_pk_commitments
             .iter()

@@ -27,15 +27,7 @@ pub(in super::super::super) async fn x3_actor_request(
         committee,
         CiphernodesCommitteeSize::Minimum | CiphernodesCommitteeSize::Micro
     ));
-    let profile = match std::env::var("BENCHMARK_MODE") {
-        Ok(name) => name.parse()?,
-        Err(std::env::VarError::NotPresent) => BfvProfile::SyncDecX3Secure8192,
-        Err(error) => return Err(error.into()),
-    };
-    ensure!(
-        profile.is_sync_x3() && !profile.admission_enabled(),
-        "expected an exact private x3 actor profile"
-    );
+    let profile = x3_test_profile(BfvProfile::SyncDecX3Secure8192)?;
     let plaintext_timeout = benchmark::plaintext_flow_timeout()?;
     let mut timings = Timings::default();
     let build = Instant::now();

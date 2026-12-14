@@ -26,6 +26,100 @@ fn inputs_ready(events: &[InterfoldEvent]) -> bool {
     })
 }
 
+#[actix::test]
+async fn finished_legacy_request_with_saved_publickey_completes_on_restart() -> Result<()> {
+    use e3_fhe::{FheExtension, FheRepositoryFactory};
+    use e3_request::{
+        E3ContextSnapshot, E3Meta, E3Router, MetaRepositoryFactory, RequestRouterCheckpoint,
+        RouterRepositoryFactory,
+    };
+
+    let profile = BfvProfile::SyncDecSecure8192;
+    let committee = CiphernodesCommitteeSize::Minimum;
+    let shape = committee.values();
+    let bus = EventFixture::new()?.bus;
+    let rng = e3_test_support::create_shared_rng_from_u64(42);
+    let (params, _) = profile.build_pair()?;
+    let seed = Seed([1; 32]);
+    let id = E3id::new("42", 1);
+    let store = DataStore::from_in_mem(&InMemStore::new(false).start());
+    let repositories = store.repositories();
+    let context = repositories.router().repositories().context(&id);
+    let saved = context.repositories();
+    let meta = E3Meta {
+        threshold_m: shape.threshold,
+        threshold_n: shape.n,
+        seed,
+        params_profile: profile,
+        crypto_config_id: profile.crypto_config_id(committee)?.0,
+        params: ArcBytes::from_bytes(&e3_fhe_params::encode_bfv_params(&params)),
+        error_size: ArcBytes::from_bytes(&[]),
+    };
+    saved.meta(&id).write_sync(&meta).await?;
+    saved
+        .fhe(&id)
+        .write_sync(&Fhe::from_encoded(&meta.params, rng.clone())?.snapshot()?)
+        .await?;
+    let nodes = (0..shape.n as u64)
+        .map(|party| (party, Address::repeat_byte(party as u8 + 1).to_string()))
+        .collect();
+    saved
+        .publickey(&id)
+        .write_sync(&PublicKeyAggregatorState::init(
+            shape.n,
+            shape.threshold,
+            seed,
+            nodes,
+        ))
+        .await?;
+    context
+        .write_sync(&E3ContextSnapshot {
+            e3_id: id.clone(),
+            recipients: vec!["publickey".into()],
+            dependencies: vec!["meta".into(), "fhe".into()],
+        })
+        .await?;
+    let checkpoints = repositories.request_router_checkpoint();
+    checkpoints
+        .write_sync(&RequestRouterCheckpoint {
+            contexts: vec![id.clone()],
+            ..Default::default()
+        })
+        .await?;
+
+    // The E3 ended while this standby was offline. Completion needs neither an active
+    // synchronized controller nor the publication work that an active aggregator would recover.
+    let _router = E3Router::builder(&bus, store)
+        .with(FheExtension::create(&bus, &rng))
+        .with_recipient(
+            "publickey",
+            PublicKeyAggregatorExtension::create(
+                &bus,
+                history_reader(&[])?,
+                Default::default(),
+                HashMap::new(),
+            ),
+        )
+        .with_complete_on_restart([id.clone()].into())
+        .build()
+        .await?;
+    bus.publish_without_context(EffectsEnabled::new())?;
+    actix::clock::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(checkpoint) = checkpoints.read().await? {
+                if checkpoint.completed.contains(&id) {
+                    assert!(!checkpoint.contexts.contains(&id));
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+            actix::clock::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert_eq!(saved.meta(&id).read().await?, Some(meta));
+    Ok(())
+}
+
 struct ReplayedAggregator {
     bus: BusHandle,
     history: Addr<HistoryCollector<InterfoldEvent>>,
