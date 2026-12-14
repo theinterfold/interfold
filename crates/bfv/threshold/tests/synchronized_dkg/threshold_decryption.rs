@@ -15,7 +15,7 @@ use e3_zk_witness::{
 use fhe::bfv::Ciphertext;
 use fhe::trbfv::{
     DecryptionShare, PartyPrfKeyTransport, PartyPrfKeys, SmudgingBoundCalculatorConfig,
-    SmudgingNoiseGenerator, SynchronizedDecryptor,
+    SmudgingNoiseGenerator, SynchronizedDecryptor, SynchronizedPrf,
 };
 use fhe_traits::{FheDecoder, FheEncrypter, Serialize};
 
@@ -30,16 +30,15 @@ pub(super) struct Request {
 #[test]
 #[ignore = "requires pinned nargo and bb; checks C4/C6 proofs and C7 against native plaintext"]
 fn native_partials_match_c4_c6_and_c7_proofs() -> Result<()> {
+    qualify(SynchronizedPrf::Legacy)
+}
+
+pub(super) fn qualify(prf: SynchronizedPrf) -> Result<()> {
     let profile = if std::env::var("E3_SYNC_SECURE_QUALIFICATION").as_deref() == Ok("1") {
         BfvProfile::SyncDecSecure8192
     } else {
         PROFILE
     };
-    qualify(profile)
-}
-
-// Explicit campaign only: not an unconditional addition to the existing insecure CI proof leg.
-fn qualify(profile: BfvProfile) -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../..")
         .canonicalize()?;
@@ -86,12 +85,16 @@ fn qualify(profile: BfvProfile) -> Result<()> {
         pk: pk_commit,
         ciphertext_hash,
     };
-    let (shares, proofs) = prove_partials(&root, &bb, &fixture, request, DEALERS, &ct)?;
-    let public: Vec<&[u8]> = proofs.iter().map(|p| p.public_signals.as_ref()).collect();
+    let (shares, proofs) = prove_partials(&root, &bb, &fixture, request, DEALERS, &ct, prf)?;
     let values = cfg.committee.values();
-    let decryptor = SynchronizedDecryptor::new(values.n, values.threshold, params.clone())?;
+    let decryptor =
+        SynchronizedDecryptor::new(values.n, values.threshold, params.clone())?.with_prf(prf);
     let plaintext = decryptor.decrypt_from_shares(&shares, &ct)?;
     ensure!(plaintext == pt);
+    if prf == SynchronizedPrf::CommitmentX3 {
+        return verify_x3_proofs(&root, &bb, cfg, &proofs);
+    }
+    let public: Vec<&[u8]> = proofs.iter().map(|p| p.public_signals.as_ref()).collect();
     let decoded = Vec::<u64>::try_decode(&plaintext, Encoding::poly())?;
     let parts: Vec<_> = shares.into_iter().map(|s| s.into_parts().0).collect();
     let contributions: Vec<_> = public
@@ -218,7 +221,7 @@ fn qualify(profile: BfvProfile) -> Result<()> {
     // a different H/S. Neither set is complete after this replacement.
     let other = [1, 2];
     let alt = Fixture::native_with_roster(request.setup, other)?;
-    let (alt_shares, alt_proofs) = prove_partials(&root, &bb, &alt, request, other, &ct)?;
+    let (alt_shares, alt_proofs) = prove_partials(&root, &bb, &alt, request, other, &ct, prf)?;
     let alt_public: Vec<&[u8]> = alt_proofs
         .iter()
         .map(|p| p.public_signals.as_ref())
@@ -274,6 +277,63 @@ fn qualify(profile: BfvProfile) -> Result<()> {
     Ok(())
 }
 
+fn c6_job(root: &Path, profile: BfvProfile, prf: SynchronizedPrf) -> Result<CircuitJob> {
+    match prf {
+        SynchronizedPrf::Legacy => {
+            CircuitJob::for_profile(root, CircuitName::ThresholdShareDecryption, profile)
+        }
+        SynchronizedPrf::CommitmentX3 => {
+            let directory = tempfile::tempdir()?;
+            run(Command::new("python3")
+                .arg(root.join("circuits/experiments/sync-prf-x3/stage.py"))
+                .arg(profile.name())
+                .arg(directory.path()))?;
+            Ok(CircuitJob { directory })
+        }
+    }
+}
+
+fn verify_x3_proofs(
+    root: &Path,
+    bb: &Path,
+    cfg: &Configs,
+    proofs: &[e3_events::Proof],
+) -> Result<()> {
+    use e3_zk_config::synchronized::verifier::SynchronizedChildPins;
+    use e3_zk_prover::{BBPath, ZkBackend, ZkProver};
+
+    let role = CircuitName::ThresholdShareDecryption;
+    ensure!(proofs.len() == DEALERS.len(), "missing designated x3 proof");
+    let frozen = SynchronizedChildPins::for_profile(cfg.profile, cfg.committee)?.c6;
+    let namespace = cfg.profile.artifacts_dir_for_committee(cfg.committee)?;
+    for prf in [SynchronizedPrf::Legacy, SynchronizedPrf::CommitmentX3] {
+        // Rebuild solely from the verifier's sources. Never take a VK from the prover's output.
+        let temp = tempfile::tempdir()?;
+        let backend = ZkBackend::new(
+            BBPath::Custom(bb.into()),
+            temp.path().join("artifacts"),
+            temp.path().join("work"),
+        );
+        let verifier = ZkProver::new(&backend);
+        let job = c6_job(root, cfg.profile, prf)?;
+        let compiled = super::provenance::stage_profile(&job, &verifier, bb, role, cfg.profile)?;
+        let pin = fs::read(compiled.with_extension("vk_hash"))?;
+        let legacy = prf == SynchronizedPrf::Legacy;
+        ensure!(
+            pin.len() == 32 && (pin == frozen.as_slice()) == legacy,
+            "unexpected {prf:?} C6 pin"
+        );
+        for (&owner, proof) in DEALERS.iter().zip(proofs) {
+            let valid = verifier.verify_proof(proof, "x3-independent", owner.into(), &namespace)?;
+            ensure!(
+                valid != legacy,
+                "unexpected C6 verdict for owner {owner} with {prf:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 fn prove_partials(
     root: &Path,
     bb: &Path,
@@ -281,6 +341,7 @@ fn prove_partials(
     request: Request,
     roster: [u32; 2],
     ct: &Ciphertext,
+    prf: SynchronizedPrf,
 ) -> Result<(Vec<DecryptionShare>, Vec<e3_events::Proof>)> {
     let cfg = &fixture.config;
     let params = &cfg.threshold;
@@ -297,10 +358,11 @@ fn prove_partials(
         preset.lambda()?,
     )?)?;
     ensure!(noise.smudging_bound() == &cfg.pk_generation.bounds.e_sm_bound);
-    let decryptor = SynchronizedDecryptor::new(values.n, values.threshold, params.clone())?;
+    let decryptor =
+        SynchronizedDecryptor::new(values.n, values.threshold, params.clone())?.with_prf(prf);
     let set = roster.map(|id| id as usize + 1);
-    let job = CircuitJob::for_profile(root, CircuitName::ThresholdShareDecryption, cfg.profile)?;
-    let c4_job = (cfg.profile == PROFILE)
+    let job = c6_job(root, cfg.profile, prf)?;
+    let c4_job = (cfg.profile == PROFILE && prf == SynchronizedPrf::Legacy)
         .then(|| CircuitJob::new(root, CircuitName::DkgShareDecryption))
         .transpose()?;
     let mut shares = Vec::new();
@@ -477,7 +539,9 @@ fn prove_partials(
                 }
             }
         }
-        shares.push(DecryptionShare::from_parts(d, id, coords, ct)?);
+        shares.push(DecryptionShare::from_parts_with_prf(
+            d, id, coords, ct, prf,
+        )?);
         public.push(proof);
     }
     Ok((shares, public))

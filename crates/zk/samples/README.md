@@ -31,9 +31,11 @@ configuration generation belongs to `pnpm build:circuits`.
 
 ### Synchronized PRF conformance and sizing
 
-`pnpm test:sync-prf` compares Noir with `PartyPrfKeys::mask` from the locked `fhe.rs`, including its
-published non-prefix vector. The fixture uses synthetic keys and an isolated Nargo package outside
-artifact discovery. To measure a single owner's mask with real proving, run from the root:
+`pnpm test:sync-prf` checks each owner's Noir mask against the selected suite in the locked
+`fhe.rs`. The x3 cases include both historical mixed-modulus tails, non-prefix sets and secure-width
+limbs. The fixture uses synthetic keys and an isolated Nargo package outside artifact discovery.
+Prefix a sizing shape with `x3-` to select the commitment-bound suite; bare names use legacy. To
+measure a single owner's mask with real proving, run from the root:
 
 ```sh
 probe=$(mktemp -d)/prf

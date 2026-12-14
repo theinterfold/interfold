@@ -1346,6 +1346,12 @@ jobs:
         if: matrix.leg == 'sync-dkg-proofs'
         run: pnpm test:sync-prf
 
+      - name: Verify experimental x3 C6 against rebuilt Minimum keys
+        if: matrix.leg == 'sync-dkg-proofs'
+        run:
+          E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 E3_CUSTOM_BB=$(command -v bb) cargo test --locked -p e3-trbfv --test synchronized_dkg
+          x3_native_partials_match_c6_proofs -- --exact --ignored
+
       - name: Prove synchronized Minimum DKG and verify decryption against its signed publication
         if: matrix.leg == 'sync-dkg-proofs'
         run: E3_CUSTOM_BB=$(command -v bb) pnpm test:sync-decryption:contract

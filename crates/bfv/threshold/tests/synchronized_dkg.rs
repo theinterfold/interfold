@@ -10,6 +10,13 @@ mod provenance;
 #[path = "synchronized_dkg/threshold_decryption.rs"]
 mod threshold_decryption;
 
+// Keep this independent experiment out of the threshold_decryption:: publication campaign.
+#[test]
+#[ignore = "requires pinned nargo and bb; proves the isolated x3 C6 for both designated owners"]
+fn x3_native_partials_match_c6_proofs() -> Result<()> {
+    threshold_decryption::qualify(fhe::trbfv::SynchronizedPrf::CommitmentX3)
+}
+
 use anyhow::{ensure, Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::{create_deterministic_crp_from_default_seed, BfvProfile};
