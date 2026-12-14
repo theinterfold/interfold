@@ -1125,13 +1125,7 @@ async fn synchronized_disk_reopen_uses_real_proofs_and_restored_private_inputs()
     real_recovery(COMMITTEE).await
 }
 
-#[actix::test]
-#[ignore = "requires pinned nargo/bb, solc 0.8.28, Anvil, pnpm and built contract artifacts; nine disk-backed Micro actors"]
-async fn micro_x3_disk_reopen_to_mined_plaintext() -> Result<()> {
-    real_recovery(CiphernodesCommitteeSize::Micro).await
-}
-
-async fn real_recovery(committee: CiphernodesCommitteeSize) -> Result<()> {
+pub(in super::super) async fn real_recovery(committee: CiphernodesCommitteeSize) -> Result<()> {
     ensure!(
         committee == COMMITTEE || std::env::var_os("E3_SYNC_OTHER_PROFILE_EXPORT").is_none(),
         "archived pre-x3 publication controls require Minimum"
