@@ -311,7 +311,7 @@ fn encrypted_sum(pk: &PublicKey) -> Result<Vec<u8>> {
 
 #[derive(Message)]
 #[rtype(result = "Result<()>")]
-struct DriveDefinition;
+pub(super) struct DriveDefinition;
 impl Handler<DriveDefinition> for ThresholdKeyshare {
     type Result = Result<()>;
     fn handle(&mut self, _: DriveDefinition, ctx: &mut Self::Context) -> Self::Result {

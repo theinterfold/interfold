@@ -18,6 +18,86 @@ impl Handler<Busy> for FixedSetPlaintext {
     }
 }
 
+#[derive(Message)]
+#[rtype(result = "(u64, usize)")]
+struct ScannedRows;
+impl Handler<ScannedRows> for FixedSetPlaintext {
+    type Result = MessageResult<ScannedRows>;
+    fn handle(&mut self, _: ScannedRows, _: &mut Context<Self>) -> Self::Result {
+        MessageResult((self.checked, self.rows.len()))
+    }
+}
+
+#[actix::test]
+async fn synchronized_small_skips_a_confirmed_but_nondesignated_dealer_before_verification(
+) -> Result<()> {
+    let size = e3_committee::CiphernodesCommitteeSize::Small;
+    let roster: Vec<_> = (1..=size.values().h as u32).collect();
+    let party = roster[size.values().threshold + 1];
+    let (bus, ..) = get_common_setup(None)?;
+    let id = E3id::new("42", 1);
+    let (keys, opening) = crate::test_support::synchronized_opening_for(
+        &id,
+        e3_fhe_params::BfvProfile::SyncDecX3Insecure64,
+        size,
+        &roster,
+    )?;
+    let bundle = DecryptionshareCreated {
+        e3_id: id.clone(),
+        party_id: party.into(),
+        node: keys.get(&id).unwrap().committee[party as usize].to_string(),
+        decryption_share: vec![],
+        signed_decryption_proofs: vec![],
+    };
+    let candidate = bus
+        .event_from(bundle, None)?
+        .with_source(EventSource::Net)
+        .into_sequenced(2);
+    let journal = history_reader(&[opening, candidate.clone()])?;
+    let db = DataStore::from_in_mem(&InMemStore::new(false).start());
+    let pool = e3_task_pool::TaskPool::new(1, 1);
+    let scope = "fixed-set-small";
+    // Any verification attempt would fail locally and prevent the cursor crossing this bundle.
+    pool.cancel_group(&scoped_task_group(scope, &id));
+    let runtime = DecryptionRuntime {
+        pool,
+        task_scope: scope.into(),
+        prover: ZkProver::new(&ZkBackend::new(
+            BBPath::Custom("unused".into()),
+            "unused".into(),
+            "unused".into(),
+        )),
+        timing: Arc::new(|_| Box::pin(async { Ok((100, 1)) })),
+    };
+    let actor = FixedSetPlaintext::new(
+        bus,
+        id.clone(),
+        keys.clone(),
+        runtime,
+        journal,
+        db.clone(),
+        true,
+        true,
+    )
+    .start();
+    keys.note_synchronized_candidate(&id, candidate.seq());
+    actor.send(candidate).await?;
+    actix::clock::timeout(Duration::from_secs(5), async {
+        while actor.send(Busy).await? {
+            tokio::task::yield_now().await;
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await??;
+    assert_eq!(actor.send(ScannedRows).await?, (2, 0));
+    assert!(db
+        .scope("started")
+        .read_checked::<Vec<u64>>()
+        .await?
+        .is_none());
+    Ok(())
+}
+
 // Start at the authorization boundary, after verification of the fixed owners' sequences.
 fn ready_rows(actor: &mut FixedSetPlaintext) {
     for (owner, seq) in [(0, 8), (2, 10)] {

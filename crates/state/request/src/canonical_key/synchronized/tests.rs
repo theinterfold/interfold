@@ -66,12 +66,20 @@ fn fixture_for(
 
 #[test]
 fn x3_rederives_the_same_contribution_binding_from_the_confirmed_publication() -> Result<()> {
+    use CiphernodesCommitteeSize::{Medium, Small};
+    // Neither roster starts at slot zero; T+1 is strictly smaller than H for both.
+    let small = [1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 13, 15, 17, 18];
+    let medium: Vec<_> = (1..=Medium.values().h as u32).collect();
+    for (size, roster) in [(Small, &small[..]), (Medium, medium.as_slice())] {
+        check_recovered_binding(size, roster)?;
+    }
+    Ok(())
+}
+
+fn check_recovered_binding(size: CiphernodesCommitteeSize, roster: &[u32]) -> Result<()> {
     use alloy::primitives::keccak256;
     let profile = BfvProfile::SyncDecX3Secure8192;
-    let size = CiphernodesCommitteeSize::Small;
-    // Deliberately different from the offline Small proof fixture. Only the first ten decrypt.
-    let roster = [1, 2, 4, 5, 6, 7, 9, 10, 11, 12, 13, 15, 17, 18];
-    let (id, mut key) = fixture_for(profile, size, &roster);
+    let (id, mut key) = fixture_for(profile, size, roster);
     let params = BfvParamSet::from(profile.threshold_preset());
     let generate = || {
         e3_bfv_client::client::generate_public_key(

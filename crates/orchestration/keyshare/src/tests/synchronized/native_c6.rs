@@ -6,11 +6,19 @@ use e3_task_pool::TaskPool;
 use e3_zk_prover::{BBPath, ZkBackend, ZkProver};
 
 fn local_setup(setup: &Setup, owner: usize) -> Result<(SynchronizedSetupIntent, SensitiveBytes)> {
+    local_setup_for(setup, &DEALERS.into(), owner)
+}
+
+fn local_setup_for(
+    setup: &Setup,
+    dealers: &BTreeSet<u64>,
+    owner: usize,
+) -> Result<(SynchronizedSetupIntent, SensitiveBytes)> {
     let DecryptionKeyPlan::Proceed {
         calc_request,
         synchronized: Some(material),
         ..
-    } = setup.plan(owner)?
+    } = setup.plan_for(owner, dealers)?
     else {
         anyhow::bail!("missing native DKG plan");
     };
@@ -26,6 +34,133 @@ fn local_setup(setup: &Setup, owner: usize) -> Result<(SynchronizedSetupIntent, 
         intent,
         calculate_decryption_key(&setup.cipher, calc_request)?.sk_poly_sum,
     ))
+}
+
+#[actix::test]
+async fn synchronized_small_only_designated_members_dispatch_a_contribution() -> Result<()> {
+    use super::super::recovery::DriveDefinition;
+    use e3_zk_prover::synchronized::fixed_set::DecryptionRuntime;
+    use std::time::Duration;
+
+    let size = CiphernodesCommitteeSize::Small;
+    let shape = size.values();
+    let id = E3id::new("42", 31337);
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let mut signers: Vec<_> = (0..shape.n).map(|_| PrivateKeySigner::random()).collect();
+    signers.sort_by_key(|s| s.address());
+    let setup = Setup::for_request(
+        vec![cipher.clone(); shape.n],
+        Address::repeat_byte(0x11),
+        Configs::for_profile(PROFILE, size)?,
+        id.clone(),
+        signers,
+    )?
+    .with_test_statements()?;
+    // Omit slot zero so a roster position cannot be mistaken for a party ID.
+    let dealers = (1..=shape.h as u64).collect();
+    let last_designated = shape.threshold + 1;
+    let next_dealer = last_designated + 1;
+    let inputs = inputs_for(&setup, &dealers, last_designated)?;
+    let dir = tempfile::tempdir()?;
+    let worker = unavailable(dir.path());
+    let runtime = DecryptionRuntime {
+        pool: worker.pool,
+        task_scope: worker.task_scope,
+        prover: worker.prover,
+        timing: Arc::new(|_| Box::pin(async { Ok((100, 1)) })),
+    };
+    let opening = keyshare_event(
+        e3_events::CiphertextOutputPublished {
+            e3_id: id.clone(),
+            ciphertext_output: inputs.ciphertext.to_vec(),
+            ciphertext_commitment: e3_bfv_client::compute_ct_commitment_with_params(
+                &inputs.ciphertext[0],
+                &setup.config.threshold,
+            )?,
+        },
+        42,
+        EventSource::Evm,
+    );
+    inputs
+        .keys
+        .remember_synchronized_opening(&id, &inputs.ciphertext, opening.get_ctx(), true)?;
+    for owner in [next_dealer, last_designated] {
+        let (intent, sk) = local_setup_for(&setup, &dealers, owner)?;
+        intent.confirmed_setup(setup.interfold, &inputs.keys, &cipher)?;
+        let selected = &setup.selected[owner];
+        let (bus, history) = test_bus();
+        let repos = DataStore::from_in_mem(&InMemStore::new(false).start()).repositories();
+        let ready = ReadyForDecryption {
+            pk_share: setup.pending[owner].full_share.pk_share.clone(),
+            sk_poly_sum: sk,
+            es_poly_sum: vec![],
+            ..ready_for_c4_test()
+        };
+        let state = ThresholdKeyshareState::new(
+            id.clone(),
+            owner as u64,
+            KeyshareState::ReadyForDecryption(ready),
+            shape.threshold as u64,
+            shape.n as u64,
+            selected.params.clone(),
+            selected.committee[owner].clone(),
+        );
+        let payloads = repos.threshold_keyshare_recovery_payloads(&id);
+        let mut actor = ThresholdKeyshare::new(ThresholdKeyshareParams {
+            state: repos.threshold_keyshare(&id).send(Some(state)),
+            recovery: repos
+                .threshold_keyshare_recovery(&id)
+                .send(Some(Default::default())),
+            recovery_payloads: ThresholdKeyshareRecoveryPayloads::new(payloads.clone()),
+            bus: bus.clone(),
+            cipher: cipher.clone(),
+            params_profile: PROFILE,
+            bfv_key: repos.threshold_keyshare_bfv_key(&id),
+            interfold_address: setup.interfold,
+            signer: setup.signers[owner].clone(),
+            effects_enabled: true,
+            dkg_timing_reader: Arc::new(|_| {
+                Box::pin(async { anyhow::bail!("unexpected DKG timing") })
+            }),
+        })
+        .with_canonical_keys(inputs.keys.clone())
+        .with_decryption_runtime(Some(runtime.clone()));
+        actor.synchronized_setup = Some(intent);
+        let node = actor.start();
+        node.send(opening.clone()).await?;
+        node.send(DriveDefinition).await??;
+        let contribution = payloads.scope("synchronized-contribution-v1");
+        // The same live opening drives the last designated owner's native share even with
+        // no proving artifacts. The next confirmed H member must not reserve or publish.
+        if owner == last_designated {
+            let share = contribution.scope("share");
+            actix::clock::timeout(Duration::from_secs(30), async {
+                while share.read_checked::<SensitiveBytes>().await?.is_none() {
+                    actix::clock::sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .context("designated owner did not generate its native share")??;
+        } else {
+            bus.flush_event_pipeline().await?;
+            assert!(history
+                .send(GetEvents::<InterfoldEvent>::new())
+                .await?
+                .iter()
+                .all(|event| !matches!(
+                    event.get_data(),
+                    InterfoldEventData::DecryptionshareCreated(_)
+                )));
+            assert!(contribution
+                .scope("allocation")
+                .read_checked::<SensitiveBytes>()
+                .await?
+                .is_none());
+        }
+        node.send(Die).await?;
+    }
+    Ok(())
 }
 
 fn store(
