@@ -478,6 +478,14 @@ jobs:
         if: matrix.suite == 'doc'
         run: cargo test --doc
 
+      - name: Check BFV and circuit identities and synchronized key transport
+        if: matrix.suite == 'doc'
+        run: |
+          cargo test --locked \
+            -p e3-zk-config --test circuit_identity \
+            -p e3-fhe-params --features e3-fhe-params/abi-encoding --test profile_identity \
+            -p e3-trbfv --test synchronized
+
       - name: Check SDK capability exports
         if: matrix.suite == 'lib' && matrix.partition == 1
         run: |
