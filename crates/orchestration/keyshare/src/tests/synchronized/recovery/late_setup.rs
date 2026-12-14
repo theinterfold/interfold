@@ -151,7 +151,7 @@ async fn synchronized_reopen_before_c4_cannot_restart_dkg_from_late_ready_or_ros
 
     let (bus, history) = test_bus();
     let store = DataStore::from_sled_store(&SledStore::new(&bus, &dir.path().to_owned())?);
-    let node = Node::restore(store, bus.clone(), history, owner, &setup).await?;
+    let node = Node::restore(store, bus.clone(), history, owner, &setup, None).await?;
     node.actor
         .send(keyshare_event(
             E3StageChanged {
@@ -164,7 +164,7 @@ async fn synchronized_reopen_before_c4_cannot_restart_dkg_from_late_ready_or_ros
         ))
         .await?;
     node.enable(12).await?;
-    let roster = signed_roster(&setup)?;
+    let roster = signed_roster(&setup, &DEALERS.into())?;
     for party in DEALERS {
         let ready = DkgCoordination::sign(
             id.clone(),

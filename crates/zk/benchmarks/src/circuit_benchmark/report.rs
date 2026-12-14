@@ -3,6 +3,7 @@
 use super::{
     protocol::{self, ProofArtifact},
     records::Record,
+    x3_actors,
 };
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -252,7 +253,7 @@ pub(crate) struct Data {
     pub request_outcome: Value,
     pub files: Vec<String>,
 }
-pub(crate) fn load(input: &Path, summary: Option<&Path>, gas: Option<&Path>) -> Result<Data> {
+pub(crate) fn load(input: &Path, summary: Option<&Path>, gas_path: Option<&Path>) -> Result<Data> {
     let raw = if input.join("raw").is_dir() {
         input.join("raw")
     } else {
@@ -303,20 +304,43 @@ pub(crate) fn load(input: &Path, summary: Option<&Path>, gas: Option<&Path>) -> 
         }
     }
     let metadata = optional_json(&base.join("benchmark_run_meta.json"))?;
-    let gas = if let Some(path) = gas {
+    let saved_gas = base.join("crisp_verify_gas.json");
+    let saved_summary = base.join("integration_summary.json");
+    let gas = if let Some(path) = gas_path {
         protocol::read_json(path)?
     } else {
-        optional_json(&base.join("crisp_verify_gas.json"))?
+        optional_json(&saved_gas)?
     };
     let mut integration = if let Some(path) = summary {
         protocol::read_json(path)?
     } else {
-        optional_json(&base.join("integration_summary.json"))?
+        match optional_json(&saved_summary) {
+            Err(_) if gas["integration"]["measurement"]["success"] == false => Value::Null,
+            result => result?,
+        }
     };
     if integration.is_null() && gas["integration_summary"].is_object() {
         integration = gas["integration_summary"].clone();
     }
     integration = protocol::summary(&integration).clone();
+    let run_mode = metadata["benchmark_mode"].as_str();
+    let summary_mode = integration["benchmark_config"]["mode"].as_str();
+    if let (Some(run), Some(measured)) = (run_mode, summary_mode) {
+        anyhow::ensure!(
+            run == measured,
+            "Saved run mode {run} disagrees with summary mode {measured}"
+        );
+    }
+    if x3_actors::is_actor_mode(run_mode.or(summary_mode)) {
+        if summary.is_some()
+            && protocol::summary(&protocol::read_json(&saved_summary)?) != &integration
+        {
+            bail!("Actor summary must match {}", saved_summary.display());
+        }
+        if gas_path.is_some() && protocol::read_json(&saved_gas)? != gas {
+            bail!("Actor outcome must match {}", saved_gas.display());
+        }
+    }
     if leaves.is_empty()
         && metadata.is_null()
         && integration.is_null()
@@ -397,6 +421,27 @@ pub(crate) fn render(data: &Data) -> Result<String> {
         "Artifact source stamp",
         &data.metadata["artifact_stamp"],
     );
+    let mode = data.metadata["benchmark_mode"]
+        .as_str()
+        .or_else(|| data.integration["benchmark_config"]["mode"].as_str());
+    if x3_actors::is_actor_mode(mode) {
+        settings(
+            &mut out,
+            "Request pin provenance",
+            &data.metadata["artifact_stamp"]["provenance"],
+        );
+        settings(&mut out, "Actor benchmark outcome", &data.gas);
+        let result = &data.integration["actor_result"];
+        if data.gas["complete"] != true || !result.is_object() {
+            out += "\nActor benchmark incomplete.\n";
+            return Ok(out);
+        }
+        settings(&mut out, "Local actor result", result);
+        out += &format!("\nConfirmed dealers: `{}`. Signed C6 owners: `{}`. Registry confirmation and chain time are fixture inputs. The plaintext is observed locally.\n", result["dealers"], result["owners"]);
+        integration_phases(&mut out, &data.integration);
+        artifact_table(&mut out, data, true)?;
+        return Ok(out);
+    }
     if let Some(first) = data.leaves.iter().find(|leaf| !leaf.system.is_null()) {
         settings(&mut out, "Historical host and tools", &first.system);
     }
@@ -453,10 +498,7 @@ pub(crate) fn render(data: &Data) -> Result<String> {
         );
     }
     ude_totals(&mut out, &data.leaves);
-    artifact_table(&mut out, data)?;
-    let mode = data.metadata["benchmark_mode"]
-        .as_str()
-        .or_else(|| data.integration["benchmark_config"]["mode"].as_str());
+    artifact_table(&mut out, data, false)?;
     if !matches!(mode, Some("sync-insecure-64" | "sync-secure-8192")) {
         phase_table(&mut out, data);
         integration_tables(&mut out, &data.integration);
@@ -495,16 +537,21 @@ fn ude_totals(out: &mut String, leaves: &[Leaf]) {
     }
 }
 
-fn artifact_table(out: &mut String, data: &Data) -> Result<()> {
+fn artifact_table(out: &mut String, data: &Data, actor_only: bool) -> Result<()> {
     let decryption_only = data.gas["scope"] == "synchronized-decryption";
-    *out += "\n## On-chain artifacts\n\n| Artifact | Proof bytes | Public-input bytes | Verifier gas | Calldata gas |\n|---|---:|---:|---:|---:|\n";
+    *out += if actor_only {
+        "\n## Local folded proofs\n"
+    } else {
+        "\n## On-chain artifacts\n"
+    };
+    *out += "\n| Artifact | Proof bytes | Public-input bytes | Verifier gas | Calldata gas |\n|---|---:|---:|---:|---:|\n";
     let mut missing = 0;
     for (label, key, folded_key) in [
         ("Π_DKG", "dkg", "dkg_aggregator"),
         ("Π_user", "user", ""),
         ("Π_dec", "dec", "decryption_aggregator"),
     ] {
-        if decryption_only && key != "dec" {
+        if (decryption_only && key != "dec") || (actor_only && key == "user") {
             continue;
         }
         let verify = data.gas["verify_gas"][key].as_u64();
@@ -544,6 +591,10 @@ fn artifact_table(out: &mut String, data: &Data) -> Result<()> {
         if verify.is_none() {
             missing += 1;
         }
+    }
+    if actor_only {
+        *out += "\nCalldata gas counts the exported bytes. This actor run measures no EVM call or transaction.\n";
+        return Ok(());
     }
     *out += &format!(
         "\nVerifier gas: {}. The standalone call estimate includes transaction intrinsic gas. Calldata gas counts just the raw proof and public-input bytes; it is not an additional fee or a publication receipt.\n",
@@ -663,11 +714,7 @@ fn phase_table(out: &mut String, data: &Data) {
     }
 }
 
-fn integration_tables(out: &mut String, integration: &Value) {
-    if !integration.is_object() {
-        *out += "\nIntegration timing: incomplete (no saved summary).\n";
-        return;
-    }
+fn integration_phases(out: &mut String, integration: &Value) {
     *out += "\n## Integration phase timings\n\n| Phase | Metric | Duration (s) |\n|---|---|---:|\n";
     if let Some(phases) = integration["phase_timings"]
         .as_array()
@@ -685,6 +732,14 @@ fn integration_tables(out: &mut String, integration: &Value) {
             );
         }
     }
+}
+
+fn integration_tables(out: &mut String, integration: &Value) {
+    if !integration.is_object() {
+        *out += "\nIntegration timing: incomplete (no saved summary).\n";
+        return;
+    }
+    integration_phases(out, integration);
     let jobs = integration["operation_timings"].as_array();
     for (title, filter) in [
         ("Tracked jobs", 0),
