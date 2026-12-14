@@ -239,6 +239,21 @@ impl BfvProfile {
         committee: CiphernodesCommitteeSize,
     ) -> Result<alloy_primitives::B256, BfvProfileError> {
         self.validate_committee(committee)?;
+        self.definition_crypto_config_id(committee)
+    }
+
+    /// Also identifies the historical, unadmitted Micro circuit definition. This does not
+    /// identify a PRF suite or qualify a request; request lookup only uses `crypto_config_id`.
+    #[cfg(feature = "abi-encoding")]
+    pub fn definition_crypto_config_id(
+        self,
+        committee: CiphernodesCommitteeSize,
+    ) -> Result<alloy_primitives::B256, BfvProfileError> {
+        if !(committee == CiphernodesCommitteeSize::Micro
+            && self.protocol() == BfvDecryptionProtocol::Synchronized)
+        {
+            self.validate_committee(committee)?;
+        }
         let (threshold, dkg) = self.build_pair()?;
         Ok(crate::bfv_profile_crypto_config_id(
             self.protocol(),

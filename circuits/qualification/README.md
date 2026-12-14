@@ -1,10 +1,10 @@
-# Synchronized Minimum proof candidates
+# Synchronized proof candidates
 
-The manifests identify the two parts of the same signed request: DKG publication and decryption of
-one ciphertext by two designated parties. Select by the request's full `cryptoConfigId`, committee,
-circuit group/role and verifier target. The release builder packages the secure Minimum artifacts
-and both original manifests; their historical `admissionEnabled` fields describe the rehearsal. The
-insecure profile remains rehearsal-only.
+The **Minimum** manifests identify the two parts of the same signed request: DKG publication and
+decryption of one ciphertext by two designated parties. Select by the request's full
+`cryptoConfigId`, committee, circuit group/role and verifier target. The release builder packages
+the secure Minimum artifacts and both original manifests; their historical `admissionEnabled` fields
+describe the rehearsal. The insecure profile remains rehearsal-only.
 
 The [Minimum coexistence rehearsal](minimum-coexistence.md) records the tested SS archives,
 post-#2542 synchronized proofs, verifier routing and remaining qualification limits.
@@ -32,3 +32,9 @@ independently selected artifacts and verify the confirmed setup, roster, domain,
 SK/key-bundle commitments and plaintext. The outer Honk verifier alone cannot authenticate any of
 that chain state. No release counter or deployment changes here. Activation, rollback and
 fresh-noise/retry policy require separate review.
+
+The two `micro/manifest.json` files are the original **legacy** standalone decryption records from
+[#2598](https://github.com/theinterfold/interfold/pull/2598). The
+[Micro x3 experiment](../experiments/sync-prf-x3/README.md#offline-micro-graph) uses them to check
+the old C6 key, C7, and outer. Their configuration IDs do not identify x3, and neither manifest is
+an install or request route.
