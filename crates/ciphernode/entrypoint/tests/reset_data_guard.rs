@@ -11,9 +11,12 @@
 //! and that bus stops with the actix system that started it. A second test in this binary could
 //! stop that system while this test still uses the bus.
 
+mod common;
+
 use anyhow::Result;
+use common::{close_store, wait_for_store_unlock};
 use e3_ciphernode_config::{NodeConfig, UnscopedNodeConfig};
-use e3_data::{DataStore, Repositories, RepositoriesFactory, SledDb};
+use e3_data::{DataStore, Repositories, RepositoriesFactory};
 use e3_entrypoint::helpers::datastore::setup_datastore;
 use e3_entrypoint::nodes::reset_data::execute;
 use e3_event_system::get_interfold_bus_handle;
@@ -40,13 +43,6 @@ fn open(config: &NodeConfig) -> Result<Repositories> {
     Ok(setup_datastore(config, &bus)?.repositories())
 }
 
-/// Close the store the way `execute` does, so that `execute` can open it again.
-async fn close(repositories: Repositories) -> Result<()> {
-    repositories.store.shutdown().await?;
-    SledDb::close_all_connections();
-    Ok(())
-}
-
 /// Store a stage for `e3_id` and a key-share record for it, as a committee member does.
 async fn write_state(config: &NodeConfig, e3_id: &E3id, stage: E3Stage) -> Result<()> {
     let repositories = open(config)?;
@@ -57,7 +53,7 @@ async fn write_state(config: &NodeConfig, e3_id: &E3id, stage: E3Stage) -> Resul
     DataStore::from(repositories.threshold_keyshare(e3_id))
         .write_sync(vec![1_u8, 2, 3])
         .await?;
-    close(repositories).await
+    close_store(config, repositories).await
 }
 
 type StoredState = (Option<HashMap<E3id, E3Stage>>, Option<Vec<u8>>);
@@ -69,7 +65,7 @@ async fn read_state(config: &NodeConfig, e3_id: &E3id) -> Result<StoredState> {
     let key_share = DataStore::from(repositories.threshold_keyshare(e3_id))
         .read::<Vec<u8>>()
         .await?;
-    close(repositories).await?;
+    close_store(config, repositories).await?;
     Ok((stages, key_share))
 }
 
@@ -95,6 +91,7 @@ async fn reset_keeps_state_that_the_chain_cannot_restore() -> Result<()> {
         message.contains("--allow-active-e3s"),
         "the refusal must name the override, got: {message}"
     );
+    wait_for_store_unlock(&config).await?;
     assert_eq!(
         read_state(&config, &e3_id).await?,
         (
@@ -134,7 +131,7 @@ async fn reset_keeps_state_that_the_chain_cannot_restore() -> Result<()> {
         .slashing_writer_recovery(1)
         .write_sync(&pending)
         .await?;
-    close(repositories).await?;
+    close_store(&config, repositories).await?;
 
     let error = execute(&config, false)
         .await
@@ -144,9 +141,10 @@ async fn reset_keeps_state_that_the_chain_cannot_restore() -> Result<()> {
         message.contains("chain 1: 1 report(s)"),
         "the refusal must name the chain and the count, got: {message}"
     );
+    wait_for_store_unlock(&config).await?;
     let repositories = open(&config)?;
     let kept = repositories.slashing_writer_recovery(1).read().await?;
-    close(repositories).await?;
+    close_store(&config, repositories).await?;
     assert_eq!(
         kept.map(|state| state.pending_count()),
         Some(1),
@@ -157,7 +155,7 @@ async fn reset_keeps_state_that_the_chain_cannot_restore() -> Result<()> {
     execute(&config, true).await?;
     let repositories = open(&config)?;
     let deleted = repositories.slashing_writer_recovery(1).read().await?;
-    close(repositories).await?;
+    close_store(&config, repositories).await?;
     assert!(deleted.is_none());
 
     // A key share and a slash report block the reset together, and one refusal lists both, so an
@@ -171,7 +169,7 @@ async fn reset_keeps_state_that_the_chain_cannot_restore() -> Result<()> {
         .slashing_writer_recovery(1)
         .write_sync(&pending)
         .await?;
-    close(repositories).await?;
+    close_store(&config, repositories).await?;
     let error = execute(&config, false)
         .await
         .expect_err("a key share and a slash report must block the reset");

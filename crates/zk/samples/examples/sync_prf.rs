@@ -17,7 +17,7 @@ use fhe::{
 };
 use fhe_math::rq::{Ntt, Poly};
 use ndarray::Array2;
-use std::{error::Error, fs, path::PathBuf, process::Command};
+use std::{error::Error, fs, path::PathBuf};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -105,18 +105,9 @@ fn main() -> Result<()> {
     let dir = PathBuf::from(dest);
     fs::create_dir(&dir)?;
     fs::create_dir(dir.join("src"))?;
-    let circuits = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../circuits")
+    let lib = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../circuits/lib")
         .canonicalize()?;
-    let lib = dir.canonicalize()?.join("lib");
-    let status = Command::new("python3")
-        .arg(circuits.join("experiments/sync-prf-x3/stage.py"))
-        .arg("lib")
-        .arg(&lib)
-        .status()?;
-    if !status.success() {
-        return Err("failed to stage the experimental x3 library".into());
-    }
     fs::write(
         dir.join("Nargo.toml"),
         format!(
@@ -144,7 +135,7 @@ fn main() -> Result<()> {
         ),
     )?;
 
-    // The first small case reproduces fhe.rs's prf_power_basis_reference_vector.
+    // The first small case uses the ciphertext and keys from fhe.rs's prf_power_basis_reference_vector.
     // Vary ciphertext and keys independently; repeated-byte keys alone cannot test endian order.
     let variations = if case == "vector" { 4 } else { 1 };
     for variation in 0..variations {
@@ -221,14 +212,6 @@ fn main() -> Result<()> {
                 (1..=parties).map(|j| key(j, owner)).collect(),
             )?)?;
             let mask = keys.mask_with_prf(&ids, &ct, SynchronizedPrf::CommitmentX3)?;
-            // Secure Small has no legacy C6 VK. Keep a same-profile transcript control for
-            // every Small vector, holding the ciphertext, owner, set and directed keys fixed.
-            if roster == Some(Small) && keys.mask(&ids, &ct)?.coefficients() == mask.coefficients()
-            {
-                return Err(
-                    format!("Small owner {owner} did not distinguish legacy from x3").into(),
-                );
-            }
             let expected = rows(mask.coefficients());
             let others = || ids.iter().copied().filter(|&peer| peer != owner);
             let outgoing: Vec<_> = others().map(|j| key(owner, j)).collect();

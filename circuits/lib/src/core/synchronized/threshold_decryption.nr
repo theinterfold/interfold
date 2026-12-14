@@ -4,7 +4,7 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
-//! Direct Minimum C6. Public setup/domain/anchors require the final verifier's canonical authority.
+//! Synchronized C6. Public setup/domain/anchors require the final verifier's canonical authority.
 
 use crate::core::threshold::decrypted_shares_aggregation::lagrange_coefficients;
 use crate::math::commitments::{
@@ -16,8 +16,8 @@ use crate::math::helpers::assert_in_range;
 use crate::math::polynomial::{negacyclic_kernel, Polynomial};
 use super::{commitments::{commit, key_bundle}, prf};
 
-// The C4 and ciphertext commitments use centered, descending coefficients. The PRF and native
-// calculation must use the same values, but in ascending canonical residue order.
+// The C4 and ciphertext commitments use centered, descending coefficients. Native shares use
+// ascending canonical residues; the x3 context takes the checked ciphertext commitment.
 pub fn centered_for<let D: u32, let M: u32>(
     rows: [[u64; D]; M],
     qis: [Field; M],
@@ -125,7 +125,13 @@ fn open<let N: u32, let L: u32, let H: u32, let T: u32, let N_PARTIES: u32, let 
         compute_commitment([c0_hash, c1_hash].as_vector(), DS_CIPHERTEXT) == expected_ct,
         "Wrong synchronized ciphertext opening",
     );
-    let mask = prf::mask(ids, ct, qis.map(|q| q as u64), plus, minus);
+    let mask = prf::x3::mask::<N, L, T, SHARE_BIT, SHARE_BIT>(
+        ids,
+        expected_ct,
+        qis.map(|q| q as u64),
+        plus,
+        minus,
+    );
     let weights = lagrange_coefficients::<T + 1, L, SHARE_BIT, SHARE_BIT + 6>(
         qis,
         ids.map(|id| id as Field),

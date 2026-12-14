@@ -48,6 +48,7 @@ pub fn prepare(
     contributions: &[Contribution<'_>],
     message: &[u64],
 ) -> Result<Value, WitnessError> {
+    super::require_x3(config)?;
     if message.len() != MAX_MSG_NON_ZERO_COEFFS
         || message.iter().any(|&v| v >= config.threshold.plaintext())
     {

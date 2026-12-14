@@ -5,6 +5,10 @@ decryption of one ciphertext by two designated parties. Select by the request's 
 `cryptoConfigId`, committee, circuit group/role and verifier target. These archived pre-x3 records
 identify the original proofs and substitution controls. Neither pair is installable or admitted.
 
+The `c6.vk` files beside the historical manifests are public recursive keys for negative controls.
+Replay checks each key against the selected manifest before using it. They contain no circuit or
+witness for generating legacy shares.
+
 The [Minimum coexistence rehearsal](minimum-coexistence.md) records the tested SS archives,
 post-#2542 synchronized proofs, verifier routing and remaining qualification limits.
 
