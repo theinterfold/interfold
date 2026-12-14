@@ -51,7 +51,7 @@ use std::sync::Arc;
 #[path = "tests/synchronized.rs"]
 mod synchronized;
 
-// Both full x3 actor proofs stay opt-in, outside the legacy `synchronized` recovery filter.
+// Keep these opt-in proofs outside the Minimum CI filter (`synchronized -- --include-ignored`).
 #[actix::test]
 #[ignore = "real secure Minimum x3 signed DKG, two C6 proofs and final plaintext proof; requires pinned nargo/bb"]
 async fn minimum_syncdec_x3_signed_dkg_to_plaintext() -> Result<()> {
@@ -62,6 +62,12 @@ async fn minimum_syncdec_x3_signed_dkg_to_plaintext() -> Result<()> {
 #[ignore = "real secure Micro x3 signed DKG, five C6 proofs and final plaintext proof; requires pinned nargo/bb"]
 async fn micro_syncdec_x3_signed_dkg_to_plaintext() -> Result<()> {
     synchronized::x3_actor_request(e3_committee::CiphernodesCommitteeSize::Micro).await
+}
+
+#[actix::test]
+#[ignore = "requires pinned nargo/bb, solc 0.8.28, Anvil, pnpm and built contract artifacts; nine disk-backed Micro actors"]
+async fn micro_x3_disk_reopen_to_mined_plaintext() -> Result<()> {
+    synchronized::real_recovery(e3_committee::CiphernodesCommitteeSize::Micro).await
 }
 
 #[actix::test]

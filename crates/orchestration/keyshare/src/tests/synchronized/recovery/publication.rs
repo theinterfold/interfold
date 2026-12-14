@@ -515,6 +515,7 @@ pub(super) async fn qualify(
     chain: &super::chain::Chain,
     signers: &[PrivateKeySigner],
 ) -> Result<()> {
+    let start = std::time::Instant::now();
     let ProvenPublication {
         planned,
         recipients,
@@ -529,6 +530,7 @@ pub(super) async fn qualify(
         signers,
     )
     .await?;
+    eprintln!("DKG joins and publication proof: {:.2?}", start.elapsed());
     let selected = recovered[0]
         .0
         .ciphernode_selected
@@ -581,16 +583,16 @@ pub(super) async fn qualify(
         .arg(fixture)
         .env("E3_CUSTOM_BB", bb)
         .current_dir(root);
+    let verification = std::time::Instant::now();
     let output = run(&mut command)?;
     print!("{}", String::from_utf8_lossy(&output.stdout));
-    let [late] = outside.as_slice() else {
-        anyhow::bail!("expected one outside-H Minimum recipient")
-    };
+    eprintln!("DKG Solidity checks: {:.2?}", verification.elapsed());
+    ensure!(outside.len() + recipients.len() == recovered.len());
     chain
         .qualify(
             recovered,
             &recipients,
-            late,
+            &outside,
             &planned,
             &public_key,
             publication,

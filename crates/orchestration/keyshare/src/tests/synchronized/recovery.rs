@@ -28,7 +28,7 @@ mod replay;
 mod x3_actors;
 pub(in super::super) use x3_actors::x3_actor_request;
 
-// These are this crate's only Sled fixtures. Close all three stores before evicting the process
+// These are this crate's only Sled fixtures. Close all stores before evicting the process
 // cache; serialize the variants so one cannot evict the other's still-open database handles.
 pub(super) static DISK_RECOVERY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
@@ -678,7 +678,7 @@ async fn stop(nodes: Vec<Node>) -> Result<()> {
 
 async fn open(root: &Path, setup: &Setup) -> Result<Vec<Node>> {
     let mut nodes = Vec::new();
-    for owner in 0..3 {
+    for owner in 0..setup.selected.len() {
         nodes.push(Node::open(&root.join(owner.to_string()), owner, setup, None).await?);
     }
     Ok(nodes)
@@ -711,20 +711,29 @@ fn signed_roster(setup: &Setup, selected: &BTreeSet<u64>) -> Result<DkgCoordinat
 
 async fn exercise(
     profile: BfvProfile,
+    committee: CiphernodesCommitteeSize,
     prover: Option<&ZkProver>,
     chain: Option<chain::Chain>,
 ) -> Result<()> {
     let _exclusive = DISK_RECOVERY.lock().await;
+    let start = std::time::Instant::now();
+    let shape = committee.values();
+    let dealers = (0..shape.n as u64).step_by(2).collect::<BTreeSet<_>>();
+    ensure!(dealers.len() == shape.h);
     let mut ciphers = Vec::new();
-    for owner in 0..3 {
+    for owner in 0..shape.n {
         ciphers.push(cipher(owner).await?);
     }
     let controller = chain
         .as_ref()
         .map_or(Address::repeat_byte(0x11), |chain| chain.controller);
-    let mut setup = Setup::with_ciphers_at(ciphers, controller, profile).await?;
-    let artifacts = artifacts(&mut setup, prover).await?;
-    let mut plans = calculations(&setup, &DEALERS.into())?;
+    let mut setup = Setup::for_committee(ciphers, controller, profile, committee)?;
+    let artifacts = if committee == CiphernodesCommitteeSize::Minimum {
+        artifacts(&mut setup, prover).await?
+    } else {
+        dealer_artifacts(&mut setup, prover, &dealers)?
+    };
+    let mut plans = calculations(&setup, &dealers)?;
     let mut successful = plans.clone();
     let provisional = plans
         .iter()
@@ -733,9 +742,18 @@ async fn exercise(
         .collect::<Result<Vec<_>>>()?;
     let temp = tempfile::tempdir()?;
     let e3 = &setup.selected[0].e3_id;
-    let peers = [2, 0, 0];
+    // Rotate the saved peer so every selected C4 is recovered from another node's disk.
+    let peers: Vec<_> = (0..shape.n)
+        .map(|owner| {
+            dealers
+                .iter()
+                .copied()
+                .find(|&id| id > owner as u64)
+                .unwrap_or(0) as usize
+        })
+        .collect();
     let mut nodes = Vec::new();
-    for owner in 0..3 {
+    for owner in 0..shape.n {
         let node = Node::open(
             &temp.path().join(owner.to_string()),
             owner,
@@ -779,7 +797,7 @@ async fn exercise(
     }
     stop(nodes).await?;
 
-    let roster = signed_roster(&setup, &DEALERS.into())?;
+    let roster = signed_roster(&setup, &dealers)?;
     let nodes = open(temp.path(), &setup).await?;
     for (owner, node) in nodes.iter().enumerate() {
         ensure!(node
@@ -828,7 +846,7 @@ async fn exercise(
             .send(CompleteQualifiedCalculation {
                 calculation,
                 roster: roster.clone(),
-                shares: DEALERS
+                shares: dealers
                     .iter()
                     .filter(|&&dealer| dealer != owner as u64)
                     .map(|&dealer| artifacts.messages[&(dealer as usize, owner)].clone())
@@ -891,14 +909,19 @@ async fn exercise(
     for (owner, node) in nodes.iter().enumerate() {
         let saved = node.root(e3).await?;
         ensure!(saved.dkg_roster.as_ref() == Some(&roster));
-        ensure!(saved.encryption_keys.len() == 3);
+        ensure!(saved.encryption_keys.len() == shape.n);
         ensure!(saved
             .encryption_keys
             .iter()
             .all(|(&id, key)| **key == artifacts.keys[id as usize]));
         let material = saved.synchronized.as_ref().context("lost material")?;
         ensure!(material == &successful[owner].material);
-        ensure!(material.dealer_ids == DEALERS.iter().map(|&id| id as u32).collect::<Vec<_>>());
+        ensure!(material
+            .dealer_ids
+            .iter()
+            .copied()
+            .map(u64::from)
+            .eq(dealers.iter().copied()));
         material.validate(
             &setup.selected[owner],
             setup.interfold,
@@ -908,7 +931,7 @@ async fn exercise(
             .validate(
                 &setup.selected[owner],
                 setup.interfold,
-                &*cipher((owner + 1) % 3).await?
+                &*cipher((owner + 1) % shape.n).await?
             )
             .is_err());
         let pending = saved
@@ -917,7 +940,10 @@ async fn exercise(
             .context("lost C4 intent")?;
         ensure!(pending.esm_requests.is_empty());
         ensure!(pending.sk_request == successful[owner].request);
-        ensure!(pending.sk_request.own_plaintext_idx == [Some(0), None, Some(1)][owner]);
+        ensure!(
+            pending.sk_request.own_plaintext_idx
+                == dealers.iter().position(|&id| id == owner as u64)
+        );
         ensure!(node
             .history
             .send(GetEvents::<InterfoldEvent>::new())
@@ -991,13 +1017,19 @@ async fn exercise(
             .incoming_keys
             .as_ref()
             .context("lost incoming keys")?
-            .open(profile, binding, owner as u32, 2, &*cipher(owner).await?)?;
-        for (row, &dealer) in DEALERS.iter().enumerate() {
+            .open(
+                profile,
+                binding,
+                owner as u32,
+                shape.h,
+                &*cipher(owner).await?,
+            )?;
+        for (row, &dealer) in dealers.iter().enumerate() {
             let outgoing = setup.material[dealer as usize].outgoing_keys.open(
                 profile,
                 binding,
                 dealer as u32,
-                3,
+                shape.n,
                 &*cipher(dealer as usize).await?,
             )?;
             ensure!(
@@ -1011,7 +1043,7 @@ async fn exercise(
             .read()
             .await?
             .context("lost state")?;
-        ensure!(state.honest_parties == Some(DEALERS.into()) && state.dkg_roster_fixed);
+        ensure!(state.honest_parties.as_ref() == Some(&dealers) && state.dkg_roster_fixed);
         ensure!(!state.keyshare_published);
         let KeyshareState::ReadyForDecryption(state) = state.state else {
             anyhow::bail!("reopen lost the completed native calculation");
@@ -1045,61 +1077,67 @@ async fn exercise(
         recovered_pending.push((**payloads.pending().context("lost dealer proof plan")?).clone());
         recovered.push((saved, state));
     }
-    let qualified = match prover {
-        Some(prover) => {
-            // Poll the registry/decryption rehearsal on its own task. Nesting its RPC futures
-            // under all three native recovery actors can overflow the default debug test stack.
-            let prover = prover.clone();
-            let directory = temp.path().to_path_buf();
-            let chain = chain.context("missing qualification chain")?;
-            actix::spawn(async move {
-                publication::qualify(
-                    &recovered,
-                    &recovered_pending,
-                    &accepted_c4,
-                    &prover,
-                    &directory,
-                    &chain,
-                    &setup.signers,
-                )
-                .await
-            })
-            .await?
-        }
-        None => Ok(()),
+    // The recursive dealer proof is the memory peak. Keep only the reopened inputs and signers.
+    stop(nodes).await?;
+    let Some(prover) = prover else {
+        return Ok(());
     };
-    let stopped = stop(nodes).await;
-    if let Err(error) = qualified {
+    let signers = std::mem::take(&mut setup.signers);
+    drop((setup, artifacts, successful, provisional));
+    eprintln!(
+        "{committee} C0-C4 and disk recovery: {:.2?}",
+        start.elapsed()
+    );
+    // Poll separately to keep the RPC futures off the native recovery test stack.
+    let prover = prover.clone();
+    let directory = temp.path().to_path_buf();
+    let chain = chain.context("missing qualification chain")?;
+    actix::spawn(async move {
+        publication::qualify(
+            &recovered,
+            &recovered_pending,
+            &accepted_c4,
+            &prover,
+            &directory,
+            &chain,
+            &signers,
+        )
+        .await
+    })
+    .await?
+    .map_err(|error| {
         let evidence = temp.keep();
-        let error = error.context(format!(
+        error.context(format!(
             "Recovered publication fixture retained at {}",
             evidence.display(),
-        ));
-        return Err(match stopped {
-            Ok(()) => error,
-            Err(stop_error) => {
-                error.context(format!("fixture shutdown also failed: {stop_error:#}"))
-            }
-        });
-    }
-    stopped?;
-    Ok(())
+        ))
+    })
 }
 
 #[actix::test]
 async fn synchronized_disk_reopen_restores_actor_work_and_releases_rejected_slots() -> Result<()> {
-    exercise(PROFILE, None, None).await
+    exercise(PROFILE, COMMITTEE, None, None).await
 }
 
 #[actix::test]
 #[ignore = "requires pinned nargo/bb, solc 0.8.28, Anvil, pnpm and built contract artifacts; restored setup through DKG and plaintext publication"]
 async fn synchronized_disk_reopen_uses_real_proofs_and_restored_private_inputs() -> Result<()> {
+    real_recovery(COMMITTEE).await
+}
+
+pub(in super::super) async fn real_recovery(committee: CiphernodesCommitteeSize) -> Result<()> {
+    ensure!(
+        committee == COMMITTEE || std::env::var_os("E3_SYNC_OTHER_PROFILE_EXPORT").is_none(),
+        "archived pre-x3 publication controls require Minimum"
+    );
     let circuits: Vec<_> = CircuitName::synchronized_definitions().collect();
     let profile = x3_test_profile(PROFILE)?;
-    let (directory, prover) = real_prover(profile, &circuits)?;
+    let build = std::time::Instant::now();
+    let (directory, prover) = request_prover(profile, committee, &circuits)?;
+    eprintln!("{committee} compile and key: {:.2?}", build.elapsed());
     async {
         let chain = chain::Chain::start().await?;
-        exercise(profile, Some(&prover), Some(chain)).await
+        exercise(profile, committee, Some(&prover), Some(chain)).await
     }
     .await
     .map_err(|error| {
