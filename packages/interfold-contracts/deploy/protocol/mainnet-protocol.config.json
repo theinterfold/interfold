@@ -25,7 +25,7 @@
     "scope": "interfold-bond-owner",
     "nullifierType": 0,
     "oprfKeyHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
-    "faceMatchRequired": true,
+    "faceMatchRequired": false,
     "proofValidity": "604800",
     "maxValidity": "31536000"
   },
