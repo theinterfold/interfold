@@ -283,10 +283,10 @@ The protocol stores large ciphertext outputs on a data availability layer. The n
 through this reader. `interfold start` stops with an error when an enabled chain has no
 `data_availability` block.
 
-| Key       | Type   | Values               | Meaning                                                                                  |
-| --------- | ------ | -------------------- | ---------------------------------------------------------------------------------------- |
-| `mode`    | String | `avail`, `mock_http` | `avail` reads from Avail. `mock_http` reads from a local object service for development. |
-| `rpc_url` | URL    | `http` or `https`    | The Avail RPC endpoint, or the URL of the local object service.                          |
+| Key       | Type   | Values               | Meaning                                                                                        |
+| --------- | ------ | -------------------- | ---------------------------------------------------------------------------------------------- |
+| `mode`    | String | `avail`, `mock_http` | `avail` reads from Avail. `mock_http` reads from a local object service for local chains only. |
+| `rpc_url` | URL    | `http` or `https`    | The Avail RPC endpoint, or the URL of the local object service.                                |
 
 The Avail reader does not accept WebSocket URLs. The DAppNode package uses these Avail endpoints by
 default:
@@ -298,8 +298,9 @@ default:
 
 <Callout type='info'>
   `interfold ciphernode setup` writes this block for Sepolia, with the Avail Turing endpoint. A
-  configuration from the setup of an earlier release has no block. Add it to the chain entry before
-  you run `interfold start`.
+  configuration from the setup of an earlier release has no block. On Sepolia the mode must be
+  `avail`. A node on `mock_http` cannot fetch outputs and stalls decryption. Add it to the chain
+  entry before you run `interfold start`.
 </Callout>
 
 ### Contract keys
