@@ -1095,7 +1095,7 @@ async fn synchronized_disk_reopen_restores_actor_work_and_releases_rejected_slot
 #[ignore = "requires pinned nargo/bb, solc 0.8.28, Anvil, pnpm and built contract artifacts; restored setup through DKG and plaintext publication"]
 async fn synchronized_disk_reopen_uses_real_proofs_and_restored_private_inputs() -> Result<()> {
     let circuits: Vec<_> = CircuitName::synchronized_definitions().collect();
-    let profile = BfvProfile::SyncDecX3Secure8192;
+    let profile = x3_test_profile(PROFILE)?;
     let (directory, prover) = real_prover(profile, &circuits)?;
     async {
         let chain = chain::Chain::start().await?;

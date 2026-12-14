@@ -49,6 +49,19 @@ const PROFILE: BfvProfile = BfvProfile::SyncDecX3Insecure64;
 const COMMITTEE: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Minimum;
 const DEALERS: [u64; 2] = [0, 2];
 
+fn x3_test_profile(default: BfvProfile) -> Result<BfvProfile> {
+    let profile = match std::env::var("BENCHMARK_MODE") {
+        Ok(name) => name.parse()?,
+        Err(std::env::VarError::NotPresent) => default,
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        profile.is_sync_x3() && !profile.admission_enabled(),
+        "expected a private x3 profile, got {profile}"
+    );
+    Ok(profile)
+}
+
 #[actix::test]
 async fn secure_minimum_key_collection_dispatches_c1_and_only_ss_is_admitted() -> Result<()> {
     let e3_id = E3id::new("2587", 31337);

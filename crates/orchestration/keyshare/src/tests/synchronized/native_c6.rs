@@ -237,9 +237,9 @@ async fn x3_reopens_the_designated_owners_native_share_after_local_artifact_fail
 }
 
 #[actix::test]
-#[ignore = "requires pinned nargo and bb; proves reopened shares under the exact secure x3 Minimum request ID"]
-async fn secure_x3_request_worker_real_c6_and_signed_reuse() -> Result<()> {
-    let profile = BfvProfile::SyncDecX3Secure8192;
+#[ignore = "requires pinned nargo and bb; proves reopened shares under the exact x3 Minimum request ID"]
+async fn x3_request_worker_real_c6_and_signed_reuse() -> Result<()> {
+    let profile = x3_test_profile(PROFILE)?;
     let prf = e3_trbfv::synchronized::request_prf(profile)?;
     use fhe::trbfv::{DecryptionShare, SynchronizedDecryptor};
     use fhe_traits::FheDecoder;
