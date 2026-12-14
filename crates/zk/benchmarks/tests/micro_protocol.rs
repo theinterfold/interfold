@@ -15,17 +15,42 @@ fn executable(path: &Path, script: &str) -> Result<()> {
 }
 
 #[test]
+fn insecure_alias_dry_run_defaults_to_the_minimum_x3_actor_test() -> Result<()> {
+    let child = Command::new(env!("CARGO_BIN_EXE_e3-zk-benchmarks"))
+        .args(["protocol", "--mode", "sync-insecure-64", "--dry-run"])
+        .output()?;
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+    let stdout = std::str::from_utf8(&child.stdout)?;
+    assert!(stdout.contains("sync-x3-insecure-64/minimum:"), "{stdout}");
+    assert!(
+        stdout.contains(
+            "actors::threshold_keyshare::tests::minimum_syncdec_x3_signed_dkg_to_plaintext"
+        ),
+        "{stdout}"
+    );
+    Ok(())
+}
+
+#[test]
 fn micro_protocol_requires_a_successful_exact_child_and_its_checked_public_export() -> Result<()> {
     let profile = BfvProfile::SyncDecX3Secure8192;
-    check_micro_protocol(profile.name(), profile)
+    check_micro_protocol(profile.name(), profile, BfvProfile::SyncDecX3Insecure64)
 }
 
 #[test]
 fn insecure_alias_runs_the_degree_64_x3_child_and_checks_its_export() -> Result<()> {
-    check_micro_protocol("sync-insecure-64", BfvProfile::SyncDecX3Insecure64)
+    check_micro_protocol(
+        "sync-insecure-64",
+        BfvProfile::SyncDecX3Insecure64,
+        BfvProfile::SyncDecX3Secure8192,
+    )
 }
 
-fn check_micro_protocol(mode: &str, profile: BfvProfile) -> Result<()> {
+fn check_micro_protocol(mode: &str, profile: BfvProfile, other_profile: BfvProfile) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let dir = temp.path();
     let bb = dir.join("selected bb");
@@ -109,16 +134,23 @@ exit "$CHILD_EXIT"
         .contains("not the selected minimum x3 actor test"));
     assert!(!mismatched.join("folded_artifacts.json").exists());
 
+    let mut wrong_id = summary.clone();
+    wrong_id["benchmark_config"]["crypto_config_id"] =
+        json!(other_profile.crypto_config_id(Micro)?.to_string());
     let mut wrong_owners = summary;
     wrong_owners["actor_result"]["owners"] = json!([0, 2, 4, 6, 6]);
     for (name, code, export) in [
         ("child failed", "1", valid),
+        ("wrong request ID", "0", serde_json::to_string(&wrong_id)?),
         ("wrong owners", "0", serde_json::to_string(&wrong_owners)?),
         ("truncated", "0", "{".into()),
     ] {
         fs::write(&fixture, export)?;
         let output = dir.join(name);
-        assert!(!run("micro", &output, code)?.status.success());
+        assert!(
+            !run("micro", &output, code)?.status.success(),
+            "accepted invalid case: {name}"
+        );
         assert_eq!(
             read(output.join("protocol_results.json"))?["complete"],
             false
