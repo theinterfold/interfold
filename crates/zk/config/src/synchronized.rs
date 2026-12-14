@@ -161,14 +161,21 @@ impl Configs {
         10 + self.committee.values().h
     }
 
+    /// A Small dealer proves six consecutive non-self recipients, with every threshold CRT limb.
+    pub fn c3_group_rows(&self) -> Option<usize> {
+        (self.committee == CiphernodesCommitteeSize::Small)
+            .then(|| 6 * self.threshold.moduli().len())
+    }
+
     pub fn public_inputs(&self, circuit: CircuitName) -> Option<usize> {
-        circuit.source_path(self.profile)?;
+        circuit.source_path_for_committee(self.profile, self.committee)?;
         let values = self.committee.values();
         match circuit {
             CircuitName::PkBfv => Some(0),
             CircuitName::PkGeneration => Some(3),
             CircuitName::SkShareComputation => Some(4),
             CircuitName::ShareEncryption => Some(2),
+            CircuitName::SynchronizedC3Group => self.c3_group_rows().map(|rows| 1 + 3 * rows),
             CircuitName::DkgShareDecryption => {
                 Some(4 + values.h * (1 + self.threshold.moduli().len()))
             }
@@ -188,9 +195,10 @@ impl Configs {
     }
 
     pub fn public_outputs(&self, circuit: CircuitName) -> Option<usize> {
-        circuit.source_path(self.profile)?;
+        circuit.source_path_for_committee(self.profile, self.committee)?;
         match circuit {
             CircuitName::PkBfv | CircuitName::ShareEncryption => Some(1),
+            CircuitName::SynchronizedC3Group => Some(0),
             CircuitName::PkGeneration | CircuitName::DkgShareDecryption => Some(2),
             CircuitName::ThresholdShareDecryption => Some(2),
             CircuitName::DecryptedSharesAggregation | CircuitName::DecryptionAggregator => Some(0),

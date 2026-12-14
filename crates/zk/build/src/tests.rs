@@ -558,6 +558,29 @@ fn synchronized_source_identity_binds_selected_packages_workspaces_and_projected
 }
 
 #[test]
+fn x3_group_and_dealer_sources_are_bound_only_to_small_request_pins() {
+    use CiphernodesCommitteeSize::{Micro, Minimum, Small};
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    seed_sync_sources(&repo, root);
+    let provenance =
+        || [Minimum, Micro, Small].map(|size| x3_request_provenance(root, size).unwrap());
+    let original = provenance();
+    for role in ["c3_group", "node_fold"] {
+        let path = root.join(format!(
+            "circuits/bin/synchronized/small/recursive_aggregation/{role}/src/main.nr"
+        ));
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, "fn main() {}").unwrap();
+        let changed = provenance();
+        assert_eq!(changed[..2], original[..2], "{role} affected a direct tree");
+        assert_ne!(changed[2], original[2], "Small pins omit {role}");
+        fs::write(path, bytes).unwrap();
+    }
+}
+
+#[test]
 fn dry_run_lists_selections_without_tools_or_writes() {
     // The root has no pinned-tool manifests: any tool probe fails on the missing file, so this
     // passes only while the dry run runs before every probe.

@@ -90,7 +90,7 @@ pub struct SynchronizedDkgPins {
 pub struct X3RequestPins {
     #[serde(flatten)]
     pub children: SynchronizedChildPins,
-    /// Absent until a complete signed-DKG circuit tree exists for this pair.
+    /// Omitted by older decryption-only records; such a record cannot select an x3 request.
     pub dkg: Option<SynchronizedDkgPins>,
 }
 
@@ -144,18 +144,13 @@ impl X3RequestPins {
             return Err("wrong x3 request pin identity".into());
         }
         let pins = record.pins;
-        if pins.dkg.is_some()
-            != matches!(
-                committee,
-                CiphernodesCommitteeSize::Minimum | CiphernodesCommitteeSize::Micro
-            )
-        {
-            return Err("unexpected signed-DKG route for x3 committee".into());
-        }
-        let mut keys = [pins.children.c6, pins.children.c7]
+        let dkg = pins
+            .dkg
+            .ok_or("incomplete signed-DKG pins for x3 request")?;
+        if ![pins.children.c6, pins.children.c7, dkg.tree, dkg.c5]
             .into_iter()
-            .chain(pins.dkg.into_iter().flat_map(|dkg| [dkg.tree, dkg.c5]));
-        if !keys.all(valid_pin) {
+            .all(valid_pin)
+        {
             return Err("invalid x3 verifier key".into());
         }
         Ok(pins)
@@ -254,25 +249,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn x3_pins_reject_other_identities_and_a_substitute_small_dkg_tree() {
+    fn x3_pins_require_both_graphs_for_the_selected_identity() {
         use CiphernodesCommitteeSize::{Large, Micro, Small};
         let json =
             include_str!("../../../../../circuits/experiments/sync-prf-x3/request-pins/small.json");
-        let mut record: serde_json::Value = serde_json::from_str(json).unwrap();
         let small = X3RequestPins::for_committee(Small).unwrap();
         let micro = X3RequestPins::for_committee(Micro).unwrap();
-        assert!(small.dkg.is_none());
         assert_ne!(small.children, micro.children);
+        let small_dkg = small.dkg.unwrap();
+        let micro_dkg = micro.dkg.unwrap();
+        assert_ne!(small_dkg.tree, micro_dkg.tree);
+        assert_ne!(small_dkg.c5, micro_dkg.c5);
         assert!(X3RequestPins::for_committee(Large).is_err());
         assert!(X3RequestPins::parse(json, Micro).is_err());
-        let dkg = micro.dkg.unwrap();
-        record["dkg"] = serde_json::json!({"tree": dkg.tree, "c5": dkg.c5});
-        assert!(X3RequestPins::parse(&record.to_string(), Small).is_err());
-        record.as_object_mut().unwrap().remove("dkg");
-        record["cryptoConfigId"] = serde_json::json!(BfvProfile::SyncDecSecure8192
+        let record: serde_json::Value = serde_json::from_str(json).unwrap();
+        let mut foreign = record.clone();
+        foreign["cryptoConfigId"] = serde_json::json!(BfvProfile::SyncDecSecure8192
             .definition_crypto_config_id(Small)
             .unwrap());
-        assert!(X3RequestPins::parse(&record.to_string(), Small).is_err());
+        assert!(X3RequestPins::parse(&foreign.to_string(), Small).is_err());
+        for field in ["tree", "c5"] {
+            let mut invalid = record.clone();
+            invalid["dkg"][field] = serde_json::json!(B256::ZERO);
+            assert!(X3RequestPins::parse(&invalid.to_string(), Small).is_err());
+        }
+        let mut incomplete = record;
+        incomplete.as_object_mut().unwrap().remove("dkg");
+        assert!(X3RequestPins::parse(&incomplete.to_string(), Small).is_err());
     }
 
     #[test]
