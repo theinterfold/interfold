@@ -24,13 +24,18 @@ use e3_protocol::{
     node::{Admission, PeerMessage},
     wire::Envelope,
 };
-use std::future::Future;
+use std::{future::Future, time::SystemTime};
 
 /// What the node needs from the network. Inbound, an adapter delivers each peer message whose
 /// envelope opens and that is for this node, before it fetches any blob the message names.
 pub trait Network: Send + Sync + 'static {
-    /// Sends `envelope` to the other nodes; its blobs are in this node's store.
-    fn publish(&self, envelope: Envelope) -> impl Future<Output = Result<(), NetworkError>> + Send;
+    /// Sends `envelope` to the other nodes; its blobs are in this node's store. No attempt goes out
+    /// from `until` on, the end of the message's window.
+    fn publish(
+        &self,
+        envelope: Envelope,
+        until: Option<SystemTime>,
+    ) -> impl Future<Output = Result<(), NetworkError>> + Send;
 
     /// Brings the blobs `message` names into the node's store, from the peers that sent it.
     fn fetch(&self, message: PeerMessage) -> impl Future<Output = Result<(), NetworkError>> + Send;
@@ -55,6 +60,9 @@ pub enum NetworkError {
     Unavailable,
     #[error("the network has too much to do")]
     Busy,
+    /// The message's window ended before a peer took it.
+    #[error("the message's window ended")]
+    Late,
     #[error("storing a blob: {0}")]
     Store(String),
     #[error("the network stopped")]

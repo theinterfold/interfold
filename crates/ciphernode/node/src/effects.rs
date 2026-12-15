@@ -20,7 +20,7 @@ use e3_chain::{Account, Rpc, Writer};
 use e3_data_availability::{DataAvailabilityReader, DataReference};
 use e3_engine::{EffectKey, Pending};
 use e3_jobs::{Attempt, Cancel, Hold, JobError, JobRunner};
-use e3_p2p::Network;
+use e3_p2p::{Network, NetworkError};
 use e3_protocol::{
     node::{
         BlobFetch, Effect, Eligibility, EligibilityRead, Fetch, FetchFailed, Fetched, Input, Job,
@@ -33,7 +33,7 @@ use e3_utils::limited::Limited;
 use std::{
     collections::BTreeMap,
     sync::Arc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
     sync::{mpsc, AcquireError, OwnedSemaphorePermit, Semaphore},
@@ -216,7 +216,7 @@ where
                     cancel = Some(token.clone());
                     self.run(key, job, token)
                 }
-                Effect::Submit(submission) => self.submit(key, submission),
+                Effect::Submit(submission) => self.submit(key, submission, until),
                 Effect::Fetch(fetch) => self.fetch(key, fetch),
                 Effect::FetchBlobs(fetch) => self.fetch_blobs(key, fetch),
                 Effect::ReadEligibility(read) => self.read_eligibility(key, read),
@@ -271,13 +271,18 @@ where
     }
 
     /// A submission whose calls cannot be built, for a blob the store cannot read now, is built
-    /// again later.
-    fn submit(&self, key: EffectKey, submission: Submission) -> JoinHandle<()> {
+    /// again later. No transaction of it goes out from `until` on.
+    fn submit(
+        &self,
+        key: EffectKey,
+        submission: Submission,
+        until: Option<UnixSecs>,
+    ) -> JoinHandle<()> {
         let (writer, events) = (self.writer.clone(), self.events.clone());
         tokio::spawn(async move {
             let mut backoff = Backoff::SUBMISSION;
             loop {
-                match writer.submit(&submission).await {
+                match writer.submit(&submission, until).await {
                     Ok(()) => {
                         let _ = events.send(Event::Done(key)).await;
                         return;
@@ -360,8 +365,8 @@ where
         })
     }
 
-    /// Publishes `message` until the network takes it, but not from `until` on: the network stops
-    /// trying again once no one waits for the result.
+    /// Publishes `message` until the network takes it, but not from `until` on: the network makes
+    /// no attempt from then, and the effect ends then.
     fn gossip(
         &self,
         key: EffectKey,
@@ -381,10 +386,11 @@ where
         let (network, events) = (self.network.clone(), self.events.clone());
         tokio::spawn(async move {
             let e3 = envelope.message.e3;
-            let publish = network.publish(envelope);
+            let until = until.map(|until| UNIX_EPOCH + Duration::from_secs(until));
+            let publish = network.publish(envelope, until);
             let published = match until {
                 Some(until) => {
-                    let left = Duration::from_secs(until.saturating_sub(sent_at));
+                    let left = until.duration_since(SystemTime::now()).unwrap_or_default();
                     tokio::time::timeout(left, publish).await.ok()
                 }
                 None => Some(publish.await),
@@ -392,8 +398,10 @@ where
             // A message the network lost goes again under the re-send rule.
             match published {
                 Some(Ok(())) => {}
+                Some(Err(NetworkError::Late)) | None => {
+                    debug!(%e3, "gossip stopped at the end of its window")
+                }
                 Some(Err(failure)) => warn!(%e3, %failure, "gossip failed"),
-                None => debug!(%e3, "gossip stopped at the end of its window"),
             }
             let _ = events.send(Event::Done(key)).await;
         })

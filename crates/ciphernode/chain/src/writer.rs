@@ -23,7 +23,12 @@ use e3_protocol::{
     proof::{verifier_calldata, ZkProof},
 };
 use reverts::{Reading, Verdict};
-use std::{fmt::Display, future::Future, iter, time::Duration};
+use std::{
+    fmt::Display,
+    future::Future,
+    iter,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tracing::{debug, info, warn};
 
 /// What the shared bindings do not carry.
@@ -83,6 +88,8 @@ pub struct Call {
     pub data: Bytes,
     /// The gas it may use above its estimate, in percent of the estimate.
     pub headroom: u64,
+    /// The end of the call's window, in Unix seconds: it does not go out from then on.
+    pub until: Option<u64>,
 }
 
 /// Why the chain would refuse a call at its estimate.
@@ -95,6 +102,12 @@ pub enum GasError {
 }
 
 impl Call {
+    /// Whether the call's window has ended.
+    pub fn is_late(&self) -> bool {
+        self.until
+            .is_some_and(|until| SystemTime::now() >= UNIX_EPOCH + Duration::from_secs(until))
+    }
+
     /// The gas limit for the call at `estimate`: the estimate and its headroom, but no more than one
     /// transaction may use or the account can pay for (`affordable`). A call whose estimate alone
     /// passes either is not sent, as the chain would refuse it.
@@ -217,11 +230,16 @@ impl<A: Account, B: BlobStore> Writer<A, B> {
     }
 
     /// Sends `submission`'s calls in order, each until the chain says it is finished; a call the
-    /// chain can no longer take ends the submission. The node stops the calls of an E3 it no longer
-    /// owes.
-    pub async fn submit(&self, submission: &Submission) -> Result<(), WriteError> {
+    /// chain can no longer take ends the submission, as does `until`, the end of its window. The
+    /// node stops the calls of an E3 it no longer owes.
+    pub async fn submit(
+        &self,
+        submission: &Submission,
+        until: Option<u64>,
+    ) -> Result<(), WriteError> {
         let blobs = self.blobs.of(submission.e3);
-        for step in calls(&self.contracts, &blobs, submission)? {
+        for mut step in calls(&self.contracts, &blobs, submission)? {
+            step.call.until = until;
             if deliver(&self.account, &submission.e3, &step).await == Delivered::Obsolete {
                 break;
             }
@@ -240,6 +258,7 @@ impl<A: Account, B: BlobStore> Writer<A, B> {
                 to: self.contracts.bonding,
                 data: data.abi_encode().into(),
                 headroom: REFRESH_HEADROOM,
+                until: None,
             },
             reverts: reverts::refresh,
             chunk: None,
@@ -274,6 +293,10 @@ async fn deliver<A: Account>(account: &A, of: &(dyn Display + Sync), step: &Step
     // still goes out.
     let _driving = account.drive(&step.call);
     loop {
+        if step.call.is_late() {
+            warn!(%of, call = label, "the call's window ended before it landed");
+            return Delivered::Obsolete;
+        }
         match attempt(account, of, step).await {
             Ok(Some(delivered)) => return delivered,
             Ok(None) => {}
@@ -363,6 +386,7 @@ fn calls(
             to,
             data: data.into(),
             headroom: GAS_HEADROOM,
+            until: None,
         },
         reverts,
         chunk: None,

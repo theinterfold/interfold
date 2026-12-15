@@ -124,9 +124,18 @@ pub struct P2p {
 }
 
 enum Command {
-    Publish { envelope: Envelope, done: Done },
-    Fetch { message: PeerMessage, done: Done },
-    Close { done: oneshot::Sender<()> },
+    Publish {
+        envelope: Envelope,
+        until: Option<SystemTime>,
+        done: Done,
+    },
+    Fetch {
+        message: PeerMessage,
+        done: Done,
+    },
+    Close {
+        done: oneshot::Sender<()>,
+    },
 }
 
 impl P2p {
@@ -278,9 +287,17 @@ async fn listening(
 }
 
 impl Network for P2p {
-    async fn publish(&self, envelope: Envelope) -> Result<(), NetworkError> {
+    async fn publish(
+        &self,
+        envelope: Envelope,
+        until: Option<SystemTime>,
+    ) -> Result<(), NetworkError> {
         let (done, result) = oneshot::channel();
-        self.send(Command::Publish { envelope, done })?;
+        self.send(Command::Publish {
+            envelope,
+            until,
+            done,
+        })?;
         result.await.map_err(|_| NetworkError::Stopped)?
     }
 
@@ -341,6 +358,8 @@ impl<K: Copy + Eq + std::hash::Hash, V, const CAPACITY: usize> Recent<K, V, CAPA
 struct PendingPublish {
     bytes: Vec<u8>,
     attempts: u32,
+    /// The end of the message's window: no attempt goes out from then on.
+    until: Option<SystemTime>,
     done: Done,
 }
 
@@ -405,7 +424,11 @@ impl<S: BlobStore> Driver<S> {
         loop {
             tokio::select! {
                 command = commands.recv() => match command {
-                    Some(Command::Publish { envelope, done }) => self.publish(envelope, done),
+                    Some(Command::Publish {
+                        envelope,
+                        until,
+                        done,
+                    }) => self.publish(envelope, until, done),
                     Some(Command::Fetch { message, done }) => self.fetch(message, done),
                     Some(Command::Close { done }) => {
                         self.drain().await;
@@ -499,10 +522,11 @@ impl<S: BlobStore> Driver<S> {
         }
     }
 
-    fn publish(&mut self, envelope: Envelope, done: Done) {
+    fn publish(&mut self, envelope: Envelope, until: Option<SystemTime>, done: Done) {
         let pending = PendingPublish {
             bytes: envelope.encode(),
             attempts: 0,
+            until,
             done,
         };
         self.try_publish(pending);
@@ -511,6 +535,13 @@ impl<S: BlobStore> Driver<S> {
     fn try_publish(&mut self, mut pending: PendingPublish) {
         // A caller that stopped waiting no longer owes this message.
         if pending.done.is_closed() {
+            return;
+        }
+        if pending
+            .until
+            .is_some_and(|until| SystemTime::now() >= until)
+        {
+            let _ = pending.done.send(Err(NetworkError::Late));
             return;
         }
         let topic = self.protocols.topic.clone();

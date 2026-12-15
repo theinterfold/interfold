@@ -158,7 +158,7 @@ async fn a_call_waiting_to_try_again_stays_driven() {
         let writer = writer.clone();
         async move {
             let finalize = submission(Transaction::FinalizeCommittee);
-            writer.submit(&finalize).await
+            writer.submit(&finalize, None).await
         }
     });
     tokio::time::sleep(FIRST_RETRY / 2).await;
@@ -172,7 +172,10 @@ async fn a_call_waiting_to_try_again_stays_driven() {
 async fn a_call_the_chain_takes_is_sent_once() {
     let (account, blobs) = (FakeAccount::default(), MemoryBlobs::default());
     let finalize = submission(Transaction::FinalizeCommittee);
-    writer(&account, &blobs).submit(&finalize).await.unwrap();
+    writer(&account, &blobs)
+        .submit(&finalize, None)
+        .await
+        .unwrap();
     let [(call, gas)] = account.sent().try_into().unwrap();
     assert_eq!(call.to, contracts().registry);
     assert_eq!(
@@ -191,6 +194,7 @@ async fn a_call_the_chain_takes_is_sent_once() {
 fn a_gas_limit_adds_the_call_s_headroom_without_overflow() {
     let call = |headroom| Call {
         headroom,
+        until: None,
         ..acknowledgement()
     };
     assert_eq!(call(25).gas_limit(329_878, u64::MAX), Ok(412_347));
@@ -204,6 +208,7 @@ fn a_gas_limit_adds_the_call_s_headroom_without_overflow() {
 fn a_gas_limit_stays_under_the_transaction_cap() {
     let call = Call {
         headroom: 25,
+        until: None,
         ..acknowledgement()
     };
     assert_eq!(call.gas_limit(14_000_000, u64::MAX), Ok(1 << 24));
@@ -219,6 +224,7 @@ fn a_gas_limit_stays_under_the_transaction_cap() {
 fn a_gas_limit_stays_within_what_the_account_pays() {
     let call = Call {
         headroom: 25,
+        until: None,
         ..acknowledgement()
     };
     assert_eq!(call.gas_limit(100_000, 110_000), Ok(110_000));
@@ -240,7 +246,10 @@ async fn a_call_that_reverts_for_good_sends_nothing() {
             .push_back(reverts(Registry::CommitteeAlreadyFinalized {}));
     });
     let finalize = submission(Transaction::FinalizeCommittee);
-    writer(&account, &blobs).submit(&finalize).await.unwrap();
+    writer(&account, &blobs)
+        .submit(&finalize, None)
+        .await
+        .unwrap();
     assert!(account.sent().is_empty());
 }
 
@@ -255,7 +264,10 @@ async fn a_call_waits_out_the_errors_of_a_chain_node_that_is_behind() {
         ]);
     });
     let finalize = submission(Transaction::FinalizeCommittee);
-    writer(&account, &blobs).submit(&finalize).await.unwrap();
+    writer(&account, &blobs)
+        .submit(&finalize, None)
+        .await
+        .unwrap();
     assert_eq!(account.labels(), ["finalizeCommittee"]);
 }
 
@@ -264,7 +276,7 @@ async fn an_earlier_stage_is_waited_out_and_a_later_one_ends_the_call() {
     let (account, blobs) = (FakeAccount::default(), MemoryBlobs::default());
     account.script(|script| script.estimates.push_back(reverts(stage(4, 3))));
     writer(&account, &blobs)
-        .submit(&plaintext(&blobs))
+        .submit(&plaintext(&blobs), None)
         .await
         .unwrap();
     assert_eq!(account.labels(), ["publishPlaintextOutput"]);
@@ -272,7 +284,7 @@ async fn an_earlier_stage_is_waited_out_and_a_later_one_ends_the_call() {
     let account = FakeAccount::default();
     account.script(|script| script.estimates.push_back(reverts(stage(4, 5))));
     writer(&account, &blobs)
-        .submit(&plaintext(&blobs))
+        .submit(&plaintext(&blobs), None)
         .await
         .unwrap();
     assert!(account.sent().is_empty());
@@ -295,7 +307,7 @@ async fn a_plaintext_the_chain_has_or_refuses_for_good_sends_nothing() {
         let account = FakeAccount::default();
         account.script(|script| script.estimates.push_back(revert));
         writer(&account, &blobs)
-            .submit(&plaintext(&blobs))
+            .submit(&plaintext(&blobs), None)
             .await
             .unwrap();
         assert!(account.sent().is_empty());
@@ -312,7 +324,7 @@ async fn a_call_goes_on_through_a_revert_it_cannot_place() {
         script.estimates.push_back(Ok(Estimate::Reverts(paused)));
     });
     writer(&account, &blobs)
-        .submit(&submission(Transaction::FinalizeCommittee))
+        .submit(&submission(Transaction::FinalizeCommittee), None)
         .await
         .unwrap();
     assert_eq!(account.labels(), ["finalizeCommittee"]);
@@ -351,7 +363,7 @@ async fn the_chunks_the_chain_has_are_not_sent_again() {
         ])
     });
     writer(&account, &blobs)
-        .submit(&committee_publication(&blobs))
+        .submit(&committee_publication(&blobs), None)
         .await
         .unwrap();
     assert_eq!(
@@ -373,7 +385,7 @@ async fn a_chunk_in_an_unconfirmed_block_waits_for_its_confirmations() {
         ])
     });
     writer(&account, &blobs)
-        .submit(&committee_publication(&blobs))
+        .submit(&committee_publication(&blobs), None)
         .await
         .unwrap();
     assert_eq!(account.labels(), ["publishCommittee"]);
@@ -386,7 +398,7 @@ async fn chunks_still_go_out_when_the_chain_s_logs_cannot_be_read() {
         script.chunks.extend([Err("the range is too wide")]);
     });
     writer(&account, &blobs)
-        .submit(&committee_publication(&blobs))
+        .submit(&committee_publication(&blobs), None)
         .await
         .unwrap();
     assert_eq!(account.labels(), PUBLISH_AND_THREE_CHUNKS);
@@ -405,7 +417,7 @@ async fn a_call_the_newest_blocks_refuse_waits_for_them_to_be_confirmed() {
         script.estimates.push_back(reverts(finalized));
     });
     writer(&account, &blobs)
-        .submit(&submission(Transaction::FinalizeCommittee))
+        .submit(&submission(Transaction::FinalizeCommittee), None)
         .await
         .unwrap();
     assert!(account.sent().is_empty());
@@ -418,6 +430,7 @@ fn acknowledgement() -> Call {
         to: address!("0000000000000000000000000000000000000abc"),
         data: bytes!("01"),
         headroom: 100,
+        until: None,
     }
 }
 
@@ -453,7 +466,7 @@ async fn a_published_key_still_sends_its_chunks() {
             .push_back(reverts(Registry::CommitteeAlreadyPublished {}));
     });
     writer(&account, &blobs)
-        .submit(&committee_publication(&blobs))
+        .submit(&committee_publication(&blobs), None)
         .await
         .unwrap();
     assert_eq!(
@@ -476,7 +489,7 @@ async fn a_committee_that_cannot_publish_sends_no_chunks() {
             .push_back(reverts(Registry::ThresholdNotMet {}));
     });
     writer(&account, &blobs)
-        .submit(&committee_publication(&blobs))
+        .submit(&committee_publication(&blobs), None)
         .await
         .unwrap();
     assert!(account.sent().is_empty());
@@ -505,7 +518,7 @@ async fn a_ticket_the_chain_has_or_cannot_take_sends_nothing() {
         let account = FakeAccount::default();
         account.script(|script| script.estimates.push_back(revert));
         writer(&account, &blobs)
-            .submit(&submission(Transaction::SubmitTicket { ticket: 3 }))
+            .submit(&submission(Transaction::SubmitTicket { ticket: 3 }), None)
             .await
             .unwrap();
         assert!(account.sent().is_empty());
@@ -522,7 +535,7 @@ async fn a_ticket_waits_out_an_operator_that_is_not_eligible_yet() {
             .push_back(reverts(Registry::NodeNotEligible {}));
     });
     writer(&account, &blobs)
-        .submit(&submission(Transaction::SubmitTicket { ticket: 3 }))
+        .submit(&submission(Transaction::SubmitTicket { ticket: 3 }), None)
         .await
         .unwrap();
     assert_eq!(account.labels(), ["submitTicket"]);
@@ -538,7 +551,7 @@ async fn a_slash_of_a_disabled_reason_sends_nothing() {
             .push_back(reverts(ISlashingManager::SlashReasonDisabled {}));
     });
     let (slash, ..) = slash(&blobs);
-    writer(&account, &blobs).submit(&slash).await.unwrap();
+    writer(&account, &blobs).submit(&slash, None).await.unwrap();
     assert!(account.sent().is_empty());
 }
 
@@ -547,7 +560,7 @@ async fn a_call_that_reverts_on_chain_is_tried_again() {
     let (account, blobs) = (FakeAccount::default(), MemoryBlobs::default());
     account.script(|script| script.sends.push_back(false));
     writer(&account, &blobs)
-        .submit(&plaintext(&blobs))
+        .submit(&plaintext(&blobs), None)
         .await
         .unwrap();
     assert_eq!(account.sent().len(), 2);
@@ -565,7 +578,10 @@ async fn a_call_lands_after_a_long_outage_with_growing_waits() {
     });
     let started = tokio::time::Instant::now();
     let finalize = submission(Transaction::FinalizeCommittee);
-    writer(&account, &blobs).submit(&finalize).await.unwrap();
+    writer(&account, &blobs)
+        .submit(&finalize, None)
+        .await
+        .unwrap();
     assert_eq!(account.labels(), ["finalizeCommittee"]);
     assert_eq!(account.0.lock().unwrap().estimated, 13);
     let waited = started.elapsed();
@@ -592,11 +608,11 @@ async fn failure_calls_wait_out_the_grace_period_and_closed_settlement() {
     });
     let writer = writer(&account, &blobs);
     writer
-        .submit(&submission(Transaction::MarkFailed))
+        .submit(&submission(Transaction::MarkFailed), None)
         .await
         .unwrap();
     writer
-        .submit(&submission(Transaction::SettleFailure))
+        .submit(&submission(Transaction::SettleFailure), None)
         .await
         .unwrap();
     assert_eq!(account.labels(), ["markE3Failed", "processE3Failure"]);
@@ -620,7 +636,10 @@ async fn an_operator_refresh_goes_to_the_bonding_registry() {
 async fn a_ticket_gets_twice_its_estimated_gas() {
     let (account, blobs) = (FakeAccount::default(), MemoryBlobs::default());
     let ticket = submission(Transaction::SubmitTicket { ticket: 3 });
-    writer(&account, &blobs).submit(&ticket).await.unwrap();
+    writer(&account, &blobs)
+        .submit(&ticket, None)
+        .await
+        .unwrap();
     let [(_, gas)] = account.sent().try_into().unwrap();
     assert_eq!(gas, 2 * GAS);
 }
@@ -640,7 +659,10 @@ async fn a_committee_publishes_its_proof_then_its_key_in_chunks() {
         finalized_block: 11,
     };
     let publish = submission(Transaction::PublishCommittee(publication));
-    writer(&account, &blobs).submit(&publish).await.unwrap();
+    writer(&account, &blobs)
+        .submit(&publish, None)
+        .await
+        .unwrap();
     assert_eq!(
         account.labels(),
         [
@@ -687,7 +709,10 @@ async fn a_synchronized_key_publishes_its_roster_consents_then_its_chunks() {
         },
         finalized_block: 11,
     }));
-    writer(&account, &blobs).submit(&publish).await.unwrap();
+    writer(&account, &blobs)
+        .submit(&publish, None)
+        .await
+        .unwrap();
     let labels = account.labels();
     assert_eq!(labels[0], "publishSynchronizedCommittee");
     assert!(labels[1..]
@@ -782,7 +807,7 @@ fn slash(blobs: &MemoryBlobs) -> (Submission, ZkProof, SignedVote) {
 async fn a_slash_goes_to_the_e3_s_manager_with_the_accused_proof_s_bytes_as_evidence() {
     let (account, blobs) = (FakeAccount::default(), MemoryBlobs::default());
     let (slash, proof, vote) = slash(&blobs);
-    writer(&account, &blobs).submit(&slash).await.unwrap();
+    writer(&account, &blobs).submit(&slash, None).await.unwrap();
     let [(call, _)] = account.sent().try_into().unwrap();
     assert_eq!(call.to, MANAGER);
     let sent = ISlashingManager::proposeSlashCall::abi_decode(&call.data).unwrap();
@@ -802,7 +827,7 @@ async fn a_slash_whose_window_starts_after_the_newest_block_waits_for_the_chain(
         script.estimates.push_back(early);
     });
     let (slash, ..) = slash(&blobs);
-    writer(&account, &blobs).submit(&slash).await.unwrap();
+    writer(&account, &blobs).submit(&slash, None).await.unwrap();
     assert_eq!(account.labels(), ["proposeSlash"]);
 }
 
@@ -831,4 +856,23 @@ fn the_attestation_bundle_matches_the_mainnet_encoder() {
     ];
     let expected = bytes!("000000000000000000000000000000000000000000000000000000000000004000000000000000000000000000000000000000000000000000000000000002a000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000040000000000000000000000000000000000000000000000000000000000000014000000000000000000000000000000000000000000000000000000000000000010101010101010101010101010101010101010101010101010101010101010101111111111111111111111111111111111111111111111111111111111111111100000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000041595bcb07d0e7e25e2c26338b959805028f65b8e21f38555af76280666d60aeed7a9f0c948e948f73c3a374918bc2583bfa15db993f0b8ebbcd09140f6216cac11c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000030303030303030303030303030303030303030303030303030303030303030303131313131313131313131313131313131313131313131313131313131313131300000000000000000000000000000000000000000000000000000000000000800000000000000000000000000000000000000000000000000000000000000041366bb5aabb85c0b2515b4c3e32b8d2d7c1b0a9e7060c51fe63da672e3c53b58648ab68f405cd87c85df74750683256e1013b6cdae54572afb271e4f9ee85af8b1c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000001000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266000000000000000000000000000000000000000000000000000000000000000300000000000000000000000070997970c51812dc3a010c7d01b50e0d17dc79c8");
     assert_eq!(attestation_bundle(&attestations), expected);
+}
+
+/// A plaintext is never sent once its decryption window has ended: a reverted transaction would
+/// still put it on chain.
+#[tokio::test(start_paused = true)]
+async fn a_call_whose_window_ended_is_not_sent() {
+    let blobs = MemoryBlobs::default();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (until, sent) in [(now, 0), (now + 3_600, 1)] {
+        let account = FakeAccount::default();
+        writer(&account, &blobs)
+            .submit(&plaintext(&blobs), Some(until))
+            .await
+            .unwrap();
+        assert_eq!(account.sent().len(), sent, "until {until}");
+    }
 }

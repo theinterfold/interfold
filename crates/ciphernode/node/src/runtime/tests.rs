@@ -119,10 +119,13 @@ impl Account for NoAccount {
     }
 }
 
-struct Quiet;
+/// A network that counts what it publishes.
+#[derive(Clone, Default)]
+struct Counting(Arc<AtomicUsize>);
 
-impl Network for Quiet {
-    async fn publish(&self, _: Envelope) -> Result<(), NetworkError> {
+impl Network for Counting {
+    async fn publish(&self, _: Envelope, _: Option<SystemTime>) -> Result<(), NetworkError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 
@@ -153,7 +156,7 @@ async fn parts(
     chain: Chain,
 ) -> (
     Settings,
-    Parts<Chain, NoAccount, Quiet, MemoryBlobs>,
+    Parts<Chain, NoAccount, Counting, MemoryBlobs>,
     InboxWriter,
 ) {
     let contracts = Contracts {
@@ -199,7 +202,7 @@ async fn parts(
         .unwrap(),
         rpc: chain,
         account: NoAccount,
-        network: Quiet,
+        network: Counting::default(),
         inbox,
         availability: Arc::new(NoData),
         heartbeat: Heartbeat::start(&dir.join("ingestion"), 1, 0).unwrap(),
@@ -582,18 +585,99 @@ async fn an_outage_after_the_first_catch_up_does_not_end_the_node() {
         .unwrap();
 }
 
-/// A network that counts what it publishes.
-#[derive(Default)]
-struct Counting(AtomicUsize);
+/// The node's effects over `network`, and the channel where effects that finish later report.
+fn effects<N: Network>(
+    settings: Settings,
+    parts: Parts<Chain, NoAccount, Counting, MemoryBlobs>,
+    network: Arc<N>,
+) -> (
+    Effects<Chain, NoAccount, N, MemoryBlobs>,
+    mpsc::Receiver<Event>,
+) {
+    let (events, done) = mpsc::channel(8);
+    let effects = Effects::new(EffectParts {
+        rpc: Arc::new(parts.rpc),
+        operator: parts.operator,
+        blobs: parts.blobs.clone(),
+        jobs: Arc::new(parts.jobs),
+        writer: Arc::new(Writer::new(parts.account, parts.blobs, settings.contracts)),
+        network,
+        availability: parts.availability,
+        events,
+        notes: parts.notes,
+        job_slots: 1,
+        proof_slots: 1,
+    });
+    (effects, done)
+}
 
-impl Network for Counting {
-    async fn publish(&self, _: Envelope) -> Result<(), NetworkError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+/// The gossip of a peer's message, as the fixture makes it.
+fn gossip(input: Input) -> Effect {
+    match input {
+        Input::Peer(message) => Effect::Gossip(message),
+        _ => unreachable!("the fixture makes a peer's message"),
+    }
+}
+
+/// A node at the decryption of E3 1 with a ciphertext due at `deadline`, which the machine has not
+/// reached.
+fn decrypting(deadline: UnixSecs) -> Node {
+    use e3_protocol::{node::ChainFact, testing::*, Machine};
+    let mut node = Node::new(address(ME));
+    let members = vec![address(1), address(2), address(ME)];
+    node.step(0, requested(10, e3(1)));
+    node.step(0, finalized(11, e3(1), members.clone()));
+    node.step(0, key_published(12, e3(1), members.clone(), members));
+    let ready = ChainFact::CiphertextReady {
+        e3: e3(1),
+        ciphertext: CIPHERTEXT_DATA,
+        commitment: CIPHERTEXT_COMMITMENT,
+        deadline,
+    };
+    node.step(0, chain(13, ready));
+    assert!(node.owes(&e3(1), Scope::Decryption));
+    node
+}
+
+/// A step can commit a decryption share just before the window ends, and the machine sees the end
+/// only at its next tick: the share still must not leave the node after the deadline.
+#[tokio::test]
+async fn a_decryption_message_past_its_window_does_not_go_out() {
+    use e3_protocol::testing::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
+    // The wall clock is long past the fixture's deadline, which the machine has not seen.
+    let node = decrypting(DECRYPTION_DEADLINE);
+    let network = Arc::new(Counting::default());
+    let (mut effects, mut done) = effects(settings, parts, network.clone());
+    let share = EffectKey { seq: 1, index: 0 };
+    let key = EffectKey { seq: 1, index: 1 };
+    let pending = vec![
+        Pending {
+            key: share,
+            effect: gossip(decryption_shares(e3(1), ME, ME)),
+        },
+        Pending {
+            key,
+            effect: gossip(key_from(e3(1), ME)),
+        },
+    ];
+    let now = effects.dispatch(&node, pending);
+    assert!(matches!(now.as_slice(), [Event::Done(done)] if *done == share));
+    assert!(matches!(done.recv().await, Some(Event::Done(done)) if done == key));
+    assert_eq!(network.0.load(Ordering::SeqCst), 1);
+}
+
+/// A network that never finishes a send.
+struct Stalled;
+
+impl Network for Stalled {
+    async fn publish(&self, _: Envelope, _: Option<SystemTime>) -> Result<(), NetworkError> {
+        pending().await
     }
 
     async fn fetch(&self, _: PeerMessage) -> Result<(), NetworkError> {
-        Ok(())
+        pending().await
     }
 
     fn admit(&self, _: Admission) {}
@@ -605,56 +689,77 @@ impl Network for Counting {
     async fn close(&self) {}
 }
 
-/// A step can commit a decryption share just before the window ends, and the machine sees the end
-/// only at its next tick: the share still must not leave the node after the deadline.
+/// A decryption send still under way at the deadline ends there, so the effect is done and no
+/// later attempt can carry the share past the window.
 #[tokio::test]
-async fn a_decryption_message_past_its_window_does_not_go_out() {
-    use e3_protocol::{testing::*, Machine};
+async fn a_decryption_send_that_never_finishes_ends_at_its_window() {
+    use e3_protocol::testing::*;
     let dir = tempfile::tempdir().unwrap();
     let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
-    let mut node = Node::new(address(ME));
-    let members = vec![address(1), address(2), address(ME)];
-    node.step(0, requested(10, e3(1)));
-    node.step(0, finalized(11, e3(1), members.clone()));
-    node.step(0, key_published(12, e3(1), members.clone(), members));
-    node.step(0, ciphertext_ready(13, e3(1)));
-    // The wall clock is long past the fixture's deadline, which the machine has not seen.
-    assert!(node.owes(&e3(1), Scope::Decryption));
-    let network = Arc::new(Counting::default());
-    let (events, mut done) = mpsc::channel(8);
-    let mut effects = Effects::new(EffectParts {
-        rpc: Arc::new(parts.rpc),
-        operator: parts.operator,
-        blobs: parts.blobs.clone(),
-        jobs: Arc::new(parts.jobs),
-        writer: Arc::new(Writer::new(parts.account, parts.blobs, settings.contracts)),
-        network: network.clone(),
-        availability: parts.availability,
-        events,
-        notes: parts.notes,
-        job_slots: 1,
-        proof_slots: 1,
-    });
-    let peer = |input| match input {
-        Input::Peer(message) => Effect::Gossip(message),
-        _ => unreachable!("the fixture makes a peer's message"),
-    };
+    let node = decrypting(now() + 2);
+    let (mut effects, mut done) = effects(settings, parts, Arc::new(Stalled));
     let share = EffectKey { seq: 1, index: 0 };
-    let key = EffectKey { seq: 1, index: 1 };
-    let pending = vec![
-        Pending {
-            key: share,
-            effect: peer(decryption_shares(e3(1), ME, ME)),
-        },
-        Pending {
-            key,
-            effect: peer(key_from(e3(1), ME)),
-        },
-    ];
-    let now = effects.dispatch(&node, pending);
-    assert!(matches!(now.as_slice(), [Event::Done(done)] if *done == share));
-    assert!(matches!(done.recv().await, Some(Event::Done(done)) if done == key));
-    assert_eq!(network.0.load(Ordering::SeqCst), 1);
+    let pending = vec![Pending {
+        key: share,
+        effect: gossip(decryption_shares(e3(1), ME, ME)),
+    }];
+    assert!(effects.dispatch(&node, pending).is_empty());
+    let ended = tokio::time::timeout(Duration::from_secs(10), done.recv())
+        .await
+        .expect("the send ends at the window");
+    assert!(matches!(ended, Some(Event::Done(done)) if done == share));
+}
+
+/// DKG work a stopped node left past the DKG deadline does not go out after a start. A DKG message
+/// has no window that dispatch checks, so only the time the start applies first ends it.
+#[tokio::test]
+async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
+    use e3_protocol::{
+        node::{CryptoConfigs, Protocol},
+        testing::{address, e3, finalized, key_made, operator, own_key, requested, sign, ME},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut settings, _, _peers) = parts(dir.path(), Chain::default()).await;
+    let members = vec![address(1), address(2), address(ME)];
+    {
+        let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
+        let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
+        let mut inputs = VecDeque::from([
+            (requested(10, e3(1)), None),
+            (finalized(11, e3(1), members), None),
+            (key_made(e3(1), own_key(1)), None),
+        ]);
+        let mut left = 0;
+        while let Some((input, answers)) = inputs.pop_front() {
+            let (next, pending) = match answers {
+                Some(key) => engine.answer(5, input, key).unwrap(),
+                None => engine.apply(5, input).unwrap(),
+            };
+            engine = next;
+            for Pending { key, effect } in pending {
+                match effect {
+                    Effect::Gossip(_) => left += 1,
+                    Effect::Sign(signing) => inputs.push_back((sign(ME, &signing), Some(key))),
+                    _ => engine.acknowledge(key).unwrap(),
+                }
+            }
+        }
+        assert_eq!(left, 1, "the fixture leaves the node's key to send");
+        assert!(engine.machine().owes(&e3(1), Scope::Dkg));
+        let request = engine.machine().e3(&e3(1)).unwrap().params;
+        settings.contracts.crypto_configs = CryptoConfigs::new([(
+            request.param_set,
+            request.committee_size,
+            request.config,
+            Protocol::SecretShared,
+        )]);
+    }
+    let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
+    second.operator = operator(ME);
+    let published = second.network.0.clone();
+    let stop = tokio::time::sleep(Duration::from_millis(300));
+    run(settings, second, stop).await.unwrap();
+    assert_eq!(published.load(Ordering::SeqCst), 0);
 }
 
 /// Decryption work a stopped node left past its window does not go out after a start: the first

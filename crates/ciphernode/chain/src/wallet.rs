@@ -525,6 +525,10 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
             let gas = call
                 .gas_limit(estimate, affordable)
                 .map_err(RpcError::new)?;
+            // The last look before the broadcast, after the reads above.
+            if call.is_late() {
+                return Err(RpcError::new(io::Error::other("the call's window ended")));
+            }
             let unmined = Pending {
                 call: Some(key),
                 fees: send.fees,
@@ -639,6 +643,7 @@ mod tests {
             to: Address::repeat_byte(1),
             data: Bytes::from_static(&[1]),
             headroom: 0,
+            until: None,
         }
     }
 

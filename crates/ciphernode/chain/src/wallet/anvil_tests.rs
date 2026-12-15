@@ -24,6 +24,7 @@ fn call(byte: u8) -> Call {
         to: Address::repeat_byte(0x77),
         data: Bytes::from(vec![byte]),
         headroom: 0,
+        until: None,
     }
 }
 
@@ -248,6 +249,7 @@ async fn a_call_is_sent_with_its_headroom() {
     let wallet = Wallet::new(provider.clone(), anvil.chain_id(), 0, path).unwrap();
     let call = Call {
         headroom: 25,
+        until: None,
         ..call(1)
     };
     assert!(wallet.send(&call, 100_000).await.unwrap());
@@ -273,6 +275,7 @@ async fn a_call_s_headroom_stays_within_the_balance() {
     let wallet = Wallet::new(provider.clone(), anvil.chain_id(), 0, path).unwrap();
     let call = Call {
         headroom: 25,
+        until: None,
         ..call(1)
     };
     assert!(wallet.send(&call, 100_000).await.unwrap());
