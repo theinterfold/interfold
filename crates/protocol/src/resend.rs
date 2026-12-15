@@ -71,6 +71,14 @@ struct Sent {
     interval: UnixSecs,
 }
 
+impl Sent {
+    /// Whether the message can go again at `at`: its span has not ended, and the node still owes
+    /// it then.
+    fn goes_at(&self, at: UnixSecs, owes: &impl Fn(&Body, UnixSecs) -> bool) -> bool {
+        at < self.first + MAX_SPAN && owes(&self.message.body, at)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Resend {
     sent: BTreeMap<Slot, Sent>,
@@ -94,8 +102,7 @@ impl Resend {
         now: UnixSecs,
         owes: impl Fn(&Body, UnixSecs) -> bool,
     ) -> Vec<PeerMessage> {
-        self.sent
-            .retain(|_, sent| owes(&sent.message.body, now) && now < sent.first + MAX_SPAN);
+        self.sent.retain(|_, sent| sent.goes_at(now, &owes));
         self.sent
             .values_mut()
             .filter(|sent| sent.next <= now)
@@ -111,7 +118,7 @@ impl Resend {
     pub(crate) fn next_deadline(&self, owes: impl Fn(&Body, UnixSecs) -> bool) -> Option<UnixSecs> {
         self.sent
             .values()
-            .filter(|sent| owes(&sent.message.body, sent.next))
+            .filter(|sent| sent.goes_at(sent.next, &owes))
             .map(|sent| sent.next)
             .min()
     }
@@ -135,9 +142,11 @@ mod tests {
         );
         let mut sent_at = Vec::new();
         while let Some(next) = resend.next_deadline(|_, _| true) {
-            if !resend.due(next, |_, _| true).is_empty() {
-                sent_at.push(next);
-            }
+            assert!(
+                !resend.due(next, |_, _| true).is_empty(),
+                "a wake at {next} sends"
+            );
+            sent_at.push(next);
         }
         assert_eq!(sent_at[..7], [30, 90, 210, 450, 750, 1_050, 1_350]);
         assert!(sent_at.iter().all(|at| *at < MAX_SPAN));

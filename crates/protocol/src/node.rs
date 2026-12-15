@@ -3364,9 +3364,10 @@ mod tests {
 
         assert!(own_key_sent(&node.step(cutoff - 70, Input::Tick)));
         assert!(own_key_sent(&node.step(cutoff - 10, Input::Tick)));
+        // The next re-send would fall after the cutoff: it wakes no one, even before the cutoff.
+        assert_ne!(node.e3(&e3(1)).unwrap().next_deadline(), Some(cutoff + 110));
         node.step(cutoff, Input::Tick);
         assert!(node.e3(&e3(1)).unwrap().dkg.as_ref().unwrap().running());
-        assert_ne!(node.e3(&e3(1)).unwrap().next_deadline(), Some(cutoff + 110));
         assert!(!own_key_sent(&node.step(cutoff + 110, Input::Tick)));
     }
 
