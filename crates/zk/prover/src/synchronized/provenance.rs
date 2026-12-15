@@ -373,6 +373,72 @@ pub fn prove_recipient(
     )
 }
 
+/// What a dealer join must state, from the checking member's own verified inputs: the dealer's
+/// native public-key share, its verified C2 statement and, for another dealer, the transport it
+/// sent this member. Never values read from the join.
+pub struct ExpectedDealer<'a> {
+    pub threshold_key: Field,
+    pub outgoing_root: Field,
+    /// The dealer's C2 message commitments, recipient-major, threshold CRT-major.
+    pub messages: &'a [Field],
+    /// For another dealer: this member's slot, its C0 key commitment, and one ciphertext
+    /// commitment per threshold CRT row of what the dealer sent it.
+    pub recipient: Option<(u32, Field, &'a [Field])>,
+}
+
+/// Whether a dealer join is usable in this member's recipient join: its statement is the expected
+/// one, its own transport slot is empty, and it verifies under the locally pinned dealer tree.
+/// Errors are local failures (artifacts, processes), never the dealer's.
+pub fn verify_dealer(
+    prover: &ZkProver,
+    config: &Configs,
+    context: &ProofContext,
+    expected: &ExpectedDealer<'_>,
+    proof: &Proof,
+    job: &str,
+) -> Result<bool> {
+    let binding = context.binding(config)?;
+    let keys = Keys::load(prover, config)?;
+    let tree = keys.as_inputs().dealer_tree()?;
+    if proof.circuit != CircuitName::NodeFold {
+        return Ok(false);
+    }
+    let Ok(public) = PublicSignals::decode(config, proof.circuit, &proof.public_signals) else {
+        return Ok(false);
+    };
+    let l = config.threshold.moduli().len();
+    let (Some(keys), Some(ciphertexts)) =
+        (public.recipient_keys(), public.ciphertext_commitments())
+    else {
+        return Ok(false);
+    };
+    let slot = |party: u32| {
+        let party = party as usize;
+        keys.get(party)
+            .zip(ciphertexts.get(party * l..(party + 1) * l))
+    };
+    let own_slot_empty = slot(context.party_id)
+        .is_some_and(|(key, rows)| *key == [0; 32] && rows.iter().all(|row| *row == [0; 32]));
+    let sent = expected.recipient.is_none_or(|(party, key, rows)| {
+        slot(party).is_some_and(|(sent_key, sent_rows)| *sent_key == key && sent_rows == rows)
+    });
+    if public.tree_hash() != Some(tree)
+        || public.binding() != Some(binding)
+        || public.party_id() != Some(context.party_id)
+        || public.pk_commitment() != Some(expected.threshold_key)
+        || public.outgoing_root() != Some(expected.outgoing_root)
+        || public.message_commitments() != Some(expected.messages)
+        || !own_slot_empty
+        || !sent
+    {
+        return Ok(false);
+    }
+    let directory = config
+        .profile
+        .artifacts_dir_for_committee(config.committee)?;
+    Ok(prover.verify_fold_proof(proof, job, context.party_id as u64, &directory)?)
+}
+
 /// None means a rejected statement/proof; errors retain local context/artifact/process failures.
 /// This API does not authorize an accusation or authenticate a caller-supplied roster.
 pub fn verify_recipient(
