@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::{
+    dkg::SynchronizedAuthority,
     node::{Fetch, Fetched, Input, JobDone, Signed, WorkResult},
     testing::*,
 };
@@ -44,6 +45,37 @@ fn anchor_of(member: Address) -> KeyAnchor {
 
 fn decryption(me: u64, roster: &[u64], key: bool) -> Decryption {
     let committee = members(&ordered());
+    let anchors = KeyAnchors::SecretShared(
+        committee
+            .iter()
+            .map(|member| (*member, anchor_of(*member)))
+            .collect(),
+    );
+    decryption_under(me, roster, key, anchors)
+}
+
+/// The synchronized key's authority over `roster`: its members' committee slots, ascending.
+fn authority(roster: &[u64]) -> SynchronizedAuthority {
+    let committee = members(&ordered());
+    let slot = |member: &Address| committee.iter().position(|c| c == member).unwrap() as u32;
+    SynchronizedAuthority {
+        verifier: Address::repeat_byte(0x51),
+        config: B256::repeat_byte(0xcf),
+        setup_binding: B256::repeat_byte(0x5b),
+        dealer_batch: B256::repeat_byte(0xdb),
+        party_ids: members(roster).iter().map(slot).collect(),
+        threshold_keys: Vec::new(),
+        sk_commitments: Vec::new(),
+        key_bundles: Vec::new(),
+    }
+}
+
+fn synchronized(me: u64, roster: &[u64], key: bool) -> Decryption {
+    decryption_under(me, roster, key, KeyAnchors::Synchronized(authority(roster)))
+}
+
+fn decryption_under(me: u64, roster: &[u64], key: bool, anchors: KeyAnchors) -> Decryption {
+    let committee = members(&ordered());
     let handover = Handover {
         roster: members(roster),
         key: key.then_some(KEY),
@@ -54,12 +86,7 @@ fn decryption(me: u64, roster: &[u64], key: bool) -> Decryption {
         interfold: INTERFOLD,
         committee: committee.clone(),
         commitment: KEY_COMMITMENT,
-        anchors: KeyAnchors::SecretShared(
-            committee
-                .iter()
-                .map(|member| (*member, anchor_of(*member)))
-                .collect(),
-        ),
+        anchors,
     };
     Decryption::new(
         e3(1),
@@ -98,8 +125,18 @@ fn deliver(decryption: &mut Decryption, now: UnixSecs, input: Input) -> Vec<Effe
 
 /// The chain names the ciphertext and the fetcher returns its bytes.
 fn ciphertext(decryption: &mut Decryption) -> Vec<Effect> {
-    decryption.ciphertext_ready(CIPHERTEXT_DATA, DECRYPTION_DEADLINE);
+    decryption.ciphertext_ready(CIPHERTEXT_DATA, CIPHERTEXT_COMMITMENT, DECRYPTION_DEADLINE);
     deliver(decryption, NOW, ciphertext_fetched(e3(1)))
+}
+
+/// The commitment of the synchronized ciphertext's first component.
+const C0: B256 = B256::repeat_byte(0xc0);
+
+fn ciphertext_checked(c0_commitment: Option<B256>) -> Input {
+    Input::Job(JobDone {
+        e3: e3(1),
+        result: WorkResult::Decryption(DecryptionWorkResult::CiphertextChecked { c0_commitment }),
+    })
 }
 
 /// Operator `me`, a roster member that decrypted and sent its share.
@@ -148,7 +185,8 @@ fn combined(effects: &[Effect]) -> Vec<Vec<Address>> {
 fn a_member_fetches_the_ciphertext_the_chain_names() {
     let [a, b, c, _] = ordered();
     let mut decryption = decryption(c, &[a, b], false);
-    let effects = decryption.ciphertext_ready(CIPHERTEXT_DATA, DECRYPTION_DEADLINE);
+    let effects =
+        decryption.ciphertext_ready(CIPHERTEXT_DATA, CIPHERTEXT_COMMITMENT, DECRYPTION_DEADLINE);
     let fetch = Effect::Fetch(Fetch {
         e3: e3(1),
         data: CIPHERTEXT_DATA,
@@ -171,7 +209,7 @@ fn a_roster_member_decrypts_with_its_sealed_key_under_the_contract_s_domain() {
     let make = DecryptionWork::MakeShares {
         key: KEY,
         ciphertext: CIPHERTEXT,
-        domain,
+        plan: Plan::SecretShared { domain },
     };
     assert_eq!(works(&effects), vec![&make]);
 }
@@ -225,7 +263,7 @@ fn only_a_roster_member_s_first_correctly_signed_shares_count() {
 fn shares_that_arrive_before_the_ciphertext_s_bytes_are_checked_once_they_are_here() {
     let [a, b, c, _] = ordered();
     let mut decryption = decryption(a, &[b, c], false);
-    decryption.ciphertext_ready(CIPHERTEXT_DATA, DECRYPTION_DEADLINE);
+    decryption.ciphertext_ready(CIPHERTEXT_DATA, CIPHERTEXT_COMMITMENT, DECRYPTION_DEADLINE);
     deliver(&mut decryption, NOW, decryption_shares(e3(1), b, b));
     let effects = deliver(&mut decryption, NOW, decryption_shares(e3(1), c, c));
     assert!(checked(&effects).is_empty());
@@ -376,4 +414,91 @@ fn bytes_fetched_twice_start_decryption_once() {
     let again = deliver(&mut decryption, NOW, ciphertext_fetched(e3(1)));
     assert_eq!(works(&first).len(), 1);
     assert!(works(&again).is_empty());
+}
+
+/// A synchronized key's plan fixes the ciphertext's checked first component before any share is
+/// made under it.
+#[test]
+fn a_synchronized_ciphertext_is_checked_before_a_designated_owner_decrypts() {
+    let [a, b, c, _] = ordered();
+    let mut decryption = synchronized(a, &[a, b, c], true);
+    let effects = ciphertext(&mut decryption);
+    let check = DecryptionWork::CheckCiphertext {
+        ciphertext: CIPHERTEXT,
+        commitment: CIPHERTEXT_COMMITMENT,
+    };
+    assert_eq!(works(&effects), vec![&check]);
+    let effects = deliver(&mut decryption, NOW, ciphertext_checked(Some(C0)));
+    let [DecryptionWork::MakeShares {
+        plan: Plan::Synchronized(plan),
+        ..
+    }] = works(&effects).as_slice()
+    else {
+        panic!("one synchronized share job, got {effects:?}");
+    };
+    assert_eq!(plan.authority, authority(&[a, b, c]));
+    assert_eq!(
+        (plan.ciphertext_commitment, plan.c0_commitment),
+        (CIPHERTEXT_COMMITMENT, C0)
+    );
+}
+
+#[test]
+fn a_ciphertext_that_fails_its_check_ends_a_synchronized_decryption() {
+    let [a, b, c, _] = ordered();
+    let mut decryption = synchronized(a, &[a, b, c], true);
+    ciphertext(&mut decryption);
+    let effects = deliver(&mut decryption, NOW, ciphertext_checked(None));
+    assert!(works(&effects).is_empty());
+    assert_eq!(
+        decryption.failure(),
+        Some(DecryptionFailure::InvalidCiphertext)
+    );
+}
+
+/// The designated owners are the first T+1 of the roster: the last roster member holds a key
+/// but gives no share, and no one takes one from it.
+#[test]
+fn only_the_designated_owners_decrypt_and_only_their_shares_count() {
+    let [a, b, c, d] = ordered();
+    let mut last = synchronized(c, &[a, b, c], true);
+    ciphertext(&mut last);
+    let effects = deliver(&mut last, NOW, ciphertext_checked(Some(C0)));
+    assert!(works(&effects).is_empty());
+
+    let mut peer = synchronized(d, &[a, b, c], false);
+    ciphertext(&mut peer);
+    deliver(&mut peer, NOW, ciphertext_checked(Some(C0)));
+    deliver(&mut peer, NOW, decryption_shares(e3(1), c, c));
+    assert!(peer.shares_of(&address(c)).is_none());
+    deliver(&mut peer, NOW, decryption_shares(e3(1), b, b));
+    assert!(peer.shares_of(&address(b)).is_some());
+}
+
+/// No other member can stand in for a designated owner, so its failed share fails decryption.
+#[test]
+fn a_designated_owner_s_failed_share_fails_a_synchronized_decryption() {
+    let [a, b, c, _] = ordered();
+    let mut decryption = synchronized(a, &[a, b, c], true);
+    ciphertext(&mut decryption);
+    deliver(&mut decryption, NOW, ciphertext_checked(Some(C0)));
+    let effects = deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_made(e3(1), own_decryption_shares(0xd6)),
+    );
+    deliver(&mut decryption, NOW, sign(a, signing(&effects)));
+    let effects = deliver(&mut decryption, NOW, decryption_shares(e3(1), b, b));
+    assert_eq!(checked(&effects), members(&[a, b]));
+    deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), a, true),
+    );
+    deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), b, false),
+    );
+    assert_eq!(decryption.failure(), Some(DecryptionFailure::TooFewShares));
 }

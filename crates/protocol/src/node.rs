@@ -228,11 +228,12 @@ pub enum ChainFact {
         /// synchronized authority.
         anchors: KeyAnchors,
     },
-    /// `CiphertextOutputReferencePublished`: where the ciphertext's bytes are, and the decryption
-    /// deadline.
+    /// `CiphertextOutputReferencePublished`: where the ciphertext's bytes are, the commitment the
+    /// requester published for them, and the decryption deadline.
     CiphertextReady {
         e3: E3Id,
         ciphertext: DataRef,
+        commitment: B256,
         deadline: UnixSecs,
     },
     StageChanged {
@@ -754,12 +755,12 @@ impl Effect {
             Effect::Run(job) if job.work.checks_a_member() => Scope::Held,
             Effect::Run(job) => match job.work {
                 Work::Dkg(_) => Scope::Dkg,
-                Work::Decryption(_) => Scope::Live,
+                Work::Decryption(_) => Scope::Decryption,
                 Work::Accusation(_) => Scope::Held,
             },
             Effect::Sign(signing) => match signing.purpose {
                 Purpose::Dkg(_) => Scope::Dkg,
-                Purpose::Decryption(_) => Scope::Live,
+                Purpose::Decryption(_) => Scope::Decryption,
                 Purpose::Accusation(_) => Scope::Held,
             },
             Effect::Gossip(PeerMessage { body, .. })
@@ -768,7 +769,7 @@ impl Effect {
                 ..
             }) => match body {
                 Body::Dkg(_) => Scope::Dkg,
-                Body::Decryption(_) => Scope::Live,
+                Body::Decryption(_) => Scope::Decryption,
                 Body::Accusation(_) => Scope::Held,
             },
             // A key's publication stays live after the chain logs it: the commitment lands first,
@@ -777,9 +778,12 @@ impl Effect {
                 Transaction::MarkFailed
                 | Transaction::SettleFailure
                 | Transaction::ProposeSlash { .. } => Scope::Held,
+                Transaction::PublishPlaintext(_) => Scope::Decryption,
                 _ => Scope::Live,
             },
-            Effect::Fetch(_) | Effect::ReadEligibility(_) => Scope::Live,
+            // The node fetches only the ciphertext.
+            Effect::Fetch(_) => Scope::Decryption,
+            Effect::ReadEligibility(_) => Scope::Live,
             Effect::Note(_) => Scope::Held,
         }
     }
@@ -790,6 +794,9 @@ impl Effect {
 pub enum Scope {
     /// While the DKG runs: until the chain publishes the key, or the DKG fails here.
     Dkg,
+    /// While decryption runs: until it ends here, at the latest at the decryption deadline. A
+    /// share must not go out after the window, when the E3 fails for want of the plaintext.
+    Decryption,
     /// Until the chain fails or completes the E3.
     Live,
     /// While the node holds the E3: accusations and failure settlement go on after it fails.
@@ -932,6 +939,7 @@ impl Node {
             Scope::Held => true,
             Scope::Live => state.running(),
             Scope::Dkg => state.running() && state.dkg_running(),
+            Scope::Decryption => state.running() && state.decryption_running(),
         })
     }
 
@@ -1055,9 +1063,10 @@ impl Node {
             ChainFact::CiphertextReady {
                 e3,
                 ciphertext,
+                commitment,
                 deadline,
             } => match self.e3s.get_mut(&e3) {
-                Some(state) => state.ciphertext_ready(now, ciphertext, deadline),
+                Some(state) => state.ciphertext_ready(now, ciphertext, commitment, deadline),
                 None => Vec::new(),
             },
             ChainFact::StageChanged { e3, stage } => {
@@ -2164,6 +2173,7 @@ mod tests {
         let ciphertext = ChainFact::CiphertextReady {
             e3: e3(1),
             ciphertext: CIPHERTEXT_DATA,
+            commitment: CIPHERTEXT_COMMITMENT,
             deadline: dkg_deadline,
         };
         let now = compute_deadline + 1 + 30 * place;
@@ -2502,6 +2512,32 @@ mod tests {
         journal.extend(bincode::serialize(&Input::Drain(true)).unwrap());
         // A ciphertext's reference, which this sample's failed E3 never reaches.
         journal.extend(bincode::serialize(&ciphertext_ready(30, e3(1))).unwrap());
+        // A synchronized owner's share and its plan, which this sample's E3 does not have.
+        let synchronized = Work::Decryption(crate::decryption::DecryptionWork::MakeShares {
+            key: crate::SealedRef {
+                hash: B256::repeat_byte(0x5e),
+                len: 7,
+            },
+            ciphertext: CIPHERTEXT,
+            plan: crate::decryption::Plan::Synchronized(Box::new(
+                crate::decryption::SynchronizedPlan {
+                    authority: crate::dkg::SynchronizedAuthority {
+                        verifier: address(9),
+                        config: B256::repeat_byte(0x01),
+                        setup_binding: B256::repeat_byte(0x02),
+                        dealer_batch: B256::repeat_byte(0x03),
+                        party_ids: vec![0, 2],
+                        threshold_keys: vec![B256::repeat_byte(0x04); 2],
+                        sk_commitments: vec![B256::repeat_byte(0x05); 2],
+                        key_bundles: vec![B256::repeat_byte(0x06); 2],
+                    },
+                    domain: B256::repeat_byte(0x07),
+                    ciphertext_commitment: CIPHERTEXT_COMMITMENT,
+                    c0_commitment: B256::repeat_byte(0x08),
+                },
+            )),
+        });
+        journal.extend(bincode::serialize(&synchronized).unwrap());
         // A key aggregator mid-fold, the effects that started its step, and the step's result.
         let (aggregator, effects) = crate::dkg::tests::aggregation::folding_aggregator();
         journal.extend(bincode::serialize(&aggregator).unwrap());
@@ -2512,7 +2548,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "90c6c320e6a5e7c63ae484db16e53b90cc2bd0549332e13f833bffd68f8caba9"
+                    "4762852fcbd79c6b9800a2fabe2235059c9d9ef7a512fdb69e76d4a1f993fdd1"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \

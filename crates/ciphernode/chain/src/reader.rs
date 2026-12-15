@@ -454,10 +454,12 @@ impl<R: Rpc> Reader<R> {
                 time,
                 e3,
                 ciphertext,
+                commitment,
             } => {
                 let fact = ChainFact::CiphertextReady {
                     e3,
                     ciphertext,
+                    commitment,
                     deadline: answer(rpc.deadlines(e3.number, block)).await?.decryption,
                 };
                 (at, time, fact)

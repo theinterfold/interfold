@@ -19,7 +19,7 @@ use e3_polynomial_fhe::FromFhePolynomial as _;
 use e3_protocol::{
     accusation::Verdict,
     decryption::{
-        DecryptionWork, DecryptionWorkResult, OwnShares, PlaintextPublication, SharesMessage,
+        DecryptionWork, DecryptionWorkResult, OwnShares, PlaintextPublication, Plan, SharesMessage,
     },
     dkg::KeyAnchor,
     node::CryptoParams,
@@ -57,34 +57,64 @@ impl<B: Blobs> Jobs<'_, B> {
         params: &CryptoParams,
         work: &DecryptionWork,
     ) -> Result<DecryptionWorkResult, JobError> {
+        if work
+            .plan()
+            .is_some_and(|plan| plan.protocol() != params.protocol)
+        {
+            return Err(JobError::crypto(
+                "a decryption plan of the other protocol than the request's",
+            ));
+        }
         Ok(match work {
+            DecryptionWork::CheckCiphertext {
+                ciphertext,
+                commitment,
+            } => DecryptionWorkResult::CiphertextChecked {
+                c0_commitment: self.check_ciphertext(params, ciphertext, *commitment)?,
+            },
             DecryptionWork::MakeShares {
                 key,
                 ciphertext,
-                domain,
-            } => DecryptionWorkResult::SharesMade(
-                self.decryption_shares(params, key, ciphertext, *domain)?,
-            ),
+                plan,
+            } => DecryptionWorkResult::SharesMade(match plan {
+                Plan::SecretShared { domain } => {
+                    self.decryption_shares(params, key, ciphertext, *domain)?
+                }
+                Plan::Synchronized(plan) => {
+                    self.synchronized_share(params, key, ciphertext, plan)?
+                }
+            }),
             DecryptionWork::CheckShares {
                 member,
+                committee,
                 ciphertext,
-                domain,
+                plan,
                 anchor,
                 message,
-                ..
             } => DecryptionWorkResult::SharesChecked {
                 member: *member,
-                verdict: self
-                    .check_decryption_shares(params, ciphertext, *domain, *anchor, message)?,
+                verdict: match plan {
+                    Plan::SecretShared { domain } => {
+                        self.check_decryption_shares(params, ciphertext, *domain, *anchor, message)?
+                    }
+                    Plan::Synchronized(plan) => {
+                        self.check_synchronized_share(params, committee, *member, plan, message)?
+                    }
+                },
             },
             DecryptionWork::AggregatePlaintext {
                 committee,
                 ciphertext,
+                plan,
                 shares,
-                ..
-            } => DecryptionWorkResult::PlaintextMade(
-                self.plaintext(params, committee, ciphertext, shares)?,
-            ),
+            } => DecryptionWorkResult::PlaintextMade(match plan {
+                Plan::SecretShared { .. } => {
+                    self.plaintext(params, committee, ciphertext, shares)?
+                }
+                Plan::Synchronized(plan) => {
+                    self.synchronized_plaintext(params, committee, ciphertext, plan, shares)?
+                }
+            }),
         })
     }
 

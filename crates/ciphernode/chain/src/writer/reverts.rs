@@ -11,6 +11,10 @@
 use super::extra::InvalidNodeRelease;
 use alloy_sol_types::{SolError, SolInterface};
 use e3_evm_contracts::{
+    decryption_errors::{
+        DecryptionHonk::DecryptionHonkErrors as HonkError,
+        SynchronizedDecryptionVerifier::SynchronizedDecryptionVerifierErrors as DecryptionError,
+    },
     E3Stage,
     IBondingRegistry::IBondingRegistryErrors as BondingError,
     ICiphernodeRegistry::ICiphernodeRegistryErrors as RegistryError,
@@ -123,8 +127,13 @@ pub(super) fn key_chunk(revert: &[u8]) -> Option<Verdict> {
     })
 }
 
+/// A proof the decryption verifier refuses stays refused: the node checked it against the chain's
+/// key and ciphertext before sending, so only a change no retry can undo makes the chain disagree.
 pub(super) fn plaintext(revert: &[u8]) -> Option<Verdict> {
     use InterfoldError::*;
+    if DecryptionError::abi_decode(revert).is_ok() || HonkError::abi_decode(revert).is_ok() {
+        return Some(Obsolete);
+    }
     Some(match InterfoldError::abi_decode(revert).ok()? {
         E3DoesNotExist(_) => Retry,
         InvalidStage(stage) if early(&stage) => Retry,

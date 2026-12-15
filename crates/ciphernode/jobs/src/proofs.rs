@@ -13,6 +13,7 @@ use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::BfvProfile;
 use e3_protocol::{
     accusation::{disputed_proof, Fault, Verdict},
+    decryption::DecryptionWork,
     dkg::DkgWork,
     node::{CryptoParams, Job, Work},
     proof::{ProofType, ZkProof},
@@ -78,9 +79,18 @@ fn large_threads(places: usize, threads: usize) -> usize {
 
 /// Whether a proof of `circuit` for `params` is larger than a place.
 fn is_large(params: &CryptoParams, circuit: CircuitName) -> bool {
-    circuit == CircuitName::PkAggregation
-        && params.committee_size == CiphernodesCommitteeSize::Medium
-        && trbfv::profile(params).is_ok_and(|profile| profile == BfvProfile::SsSecure8192)
+    let profile = trbfv::profile(params).ok();
+    match circuit {
+        CircuitName::PkAggregation => {
+            params.committee_size == CiphernodesCommitteeSize::Medium
+                && profile == Some(BfvProfile::SsSecure8192)
+        }
+        // Unmeasured on the machines nodes run on, so each runs alone.
+        CircuitName::ThresholdShareDecryption | CircuitName::DecryptionAggregator => {
+            profile == Some(BfvProfile::SyncDecX3Secure8192)
+        }
+        _ => false,
+    }
 }
 
 /// The variant each circuit is proved in, and so verified in: C5 and C7 for the aggregation
@@ -161,15 +171,23 @@ impl Circuits {
     /// place is unfit where the memory cannot hold that proof, or where the machine's memory is not
     /// known, so another aggregator takes the work over.
     pub(crate) fn hold(&self, job: &Job) -> Result<Hold, JobError> {
-        // Key aggregation proves C5.
-        let large = matches!(job.work, Work::Dkg(DkgWork::AggregateKey { .. }))
-            && is_large(&job.params, CircuitName::PkAggregation);
+        let circuit = match job.work {
+            Work::Dkg(DkgWork::AggregateKey { .. }) => Some(CircuitName::PkAggregation),
+            Work::Decryption(DecryptionWork::MakeShares { .. }) => {
+                Some(CircuitName::ThresholdShareDecryption)
+            }
+            Work::Decryption(DecryptionWork::AggregatePlaintext { .. }) => {
+                Some(CircuitName::DecryptionAggregator)
+            }
+            _ => None,
+        };
+        let large = circuit.filter(|circuit| is_large(&job.params, *circuit));
         match (large, self.memory) {
-            (false, _) => Ok(Hold::Place),
-            (true, Some(memory)) if memory >= LARGE_PROOF_BYTES => Ok(Hold::Pool),
-            (true, memory) => Err(JobError::Unfit(format!(
+            (None, _) => Ok(Hold::Place),
+            (Some(_), Some(memory)) if memory >= LARGE_PROOF_BYTES => Ok(Hold::Pool),
+            (Some(circuit), memory) => Err(JobError::Unfit(format!(
                 "its {} proof needs {} GiB, and this machine has {} for proofs",
-                CircuitName::PkAggregation,
+                circuit,
                 LARGE_PROOF_BYTES >> 30,
                 memory.map_or("an unknown amount".into(), |memory| format!(
                     "{} GiB",

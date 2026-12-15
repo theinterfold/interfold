@@ -254,7 +254,7 @@ fn reads(block: u64) -> Vec<RawLog> {
     let ciphertext = IInterfold::CiphertextOutputReferencePublished {
         e3Id: U256::from(7),
         contentHash: B256::repeat_byte(0xc7),
-        ciphertextCommitment: B256::ZERO,
+        ciphertextCommitment: B256::repeat_byte(0xc8),
         availabilityBlock: 70,
         availabilityLeafIndex: 3,
     };
@@ -347,6 +347,7 @@ async fn facts_that_need_contract_state_carry_its_values_at_the_confirmed_head()
         ChainFact::CiphertextReady {
             e3: e3(),
             ciphertext,
+            commitment: B256::repeat_byte(0xc8),
             deadline: DECRYPTION_DEADLINE,
         },
     ];

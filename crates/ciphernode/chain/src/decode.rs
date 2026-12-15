@@ -114,6 +114,7 @@ pub(crate) enum PendingRead {
         time: UnixSecs,
         e3: E3Id,
         ciphertext: DataRef,
+        commitment: B256,
     },
 }
 
@@ -258,6 +259,7 @@ impl Decoder<'_> {
                         .encode()
                         .into(),
                     },
+                    commitment: event.ciphertextCommitment,
                 })));
             }
             I::E3StageChanged::SIGNATURE_HASH => {

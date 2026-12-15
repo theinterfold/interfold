@@ -386,6 +386,9 @@ pub const CIPHERTEXT_DATA: DataRef = DataRef {
     locator: Bytes::from_static(&[70, 3]),
 };
 
+/// The commitment the requester published with the ciphertext.
+pub const CIPHERTEXT_COMMITMENT: B256 = B256::repeat_byte(0xc8);
+
 /// After the DKG window, so decryption has its own.
 pub const DECRYPTION_DEADLINE: UnixSecs = 200_000;
 
@@ -416,6 +419,7 @@ pub fn ciphertext_ready(block: u64, e3: E3Id) -> Input {
         ChainFact::CiphertextReady {
             e3,
             ciphertext: CIPHERTEXT_DATA,
+            commitment: CIPHERTEXT_COMMITMENT,
             deadline: DECRYPTION_DEADLINE,
         },
     )

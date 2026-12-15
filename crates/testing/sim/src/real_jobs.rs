@@ -8,7 +8,7 @@ use crate::Jobs;
 use alloy_primitives::B256;
 use e3_crypto::Cipher;
 use e3_fhe_params::BfvProfile;
-use e3_jobs::{BlobStore, Blobs, JobLimits, JobRunner, MemoryBlobs, Proofs};
+use e3_jobs::{BlobStore, Blobs, JobError, JobLimits, JobRunner, MemoryBlobs, Proofs};
 use e3_protocol::{
     node::{CryptoParams, Job, WorkResult},
     BlobRef, E3Id,
@@ -50,16 +50,25 @@ impl RealJobs {
     pub fn blobs(&self) -> &MemoryBlobs {
         &self.blobs
     }
+
+    /// The node's job, which may fail.
+    pub fn try_run(&self, node: usize, job: &Job) -> Result<WorkResult, JobError> {
+        self.runners[node].run(job, &Default::default())
+    }
 }
 
 impl Jobs for RealJobs {
     fn run(&mut self, node: usize, job: &Job) -> WorkResult {
-        self.runners[node]
-            .run(job, &Default::default())
+        self.try_run(node, job)
             .expect("an honest node's job succeeds")
     }
 
-    fn ciphertext(&mut self, e3: E3Id, params: &CryptoParams, public_key: BlobRef) -> BlobRef {
+    fn ciphertext(
+        &mut self,
+        e3: E3Id,
+        params: &CryptoParams,
+        public_key: BlobRef,
+    ) -> (BlobRef, B256) {
         e3_jobs::encrypt(&self.blobs.of(e3), params, &public_key, &self.message)
             .expect("the committee key encrypts")
     }

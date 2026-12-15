@@ -323,6 +323,12 @@ where
                     let Some(recovered) = recovered.take() else {
                         continue;
                     };
+                    // Deadlines that passed while the node was down end their work first, so a
+                    // decryption share committed before a crash does not go out after its window.
+                    let (next, pending) = engine.apply(now(), Input::Tick)?;
+                    engine = next;
+                    queue.extend(effects.dispatch(pending));
+                    let machine = engine.machine();
                     let (owed, over): (Vec<_>, Vec<_>) = recovered
                         .into_iter()
                         .partition(|work| machine.owes(&work.effect.e3(), work.effect.scope()));

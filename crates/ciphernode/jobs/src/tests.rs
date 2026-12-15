@@ -16,7 +16,7 @@ use e3_crypto::Cipher;
 use e3_fhe_params::BfvProfile;
 use e3_protocol::{
     accusation::Verdict,
-    decryption::{DecryptionWork, DecryptionWorkResult, SharesMessage as DecryptionShares},
+    decryption::{DecryptionWork, DecryptionWorkResult, Plan, SharesMessage as DecryptionShares},
     dkg::{DkgWork, DkgWorkResult, KeyshareMessage, OwnKey, OwnShares, SharesMessage},
     node::{CryptoParams, Job, Protocol, Work, WorkResult},
     proof::SignedProof,
@@ -334,10 +334,12 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
     };
 
     let message_values = vec![7u64, 11, 13];
-    let ciphertext =
+    let (ciphertext, _) =
         crate::encrypt(&blobs.of(E3), &params(), &key.public_key, &message_values).unwrap();
 
-    let domain = B256::repeat_byte(0xd0);
+    let plan = Plan::SecretShared {
+        domain: B256::repeat_byte(0xd0),
+    };
     let shares: BTreeMap<Address, DecryptionShares> = roster
         .iter()
         .zip(&decryption_keys)
@@ -347,7 +349,7 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
                 DecryptionWork::MakeShares {
                     key: *key,
                     ciphertext,
-                    domain,
+                    plan: plan.clone(),
                 },
             ) {
                 DecryptionWorkResult::SharesMade(made) => (
@@ -368,7 +370,7 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
                 member: *member,
                 committee: members.clone(),
                 ciphertext,
-                domain,
+                plan: plan.clone(),
                 anchor: None,
                 message: Box::new(message.clone()),
             },
@@ -386,7 +388,7 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
         DecryptionWork::AggregatePlaintext {
             committee: members.clone(),
             ciphertext,
-            domain,
+            plan,
             shares,
         },
     ) {

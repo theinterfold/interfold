@@ -9,6 +9,8 @@
 //! Every statement names the E3's setup binding. No check here accuses: a sender whose input
 //! fails leaves its own slot empty.
 
+mod decryption;
+
 use crate::{
     placeholder, proofs, proofs::Prover, trbfv, Blobs, JobError, Jobs, RecipientCiphertexts,
 };
@@ -84,10 +86,11 @@ struct OwnShare {
     outgoing: SealedPrfKeys,
 }
 
-/// A synchronized member's decryption key, sealed: its summed secret-key shares, and the directed
-/// keys its C4 opens, which its decryption shares take.
+/// A synchronized member's decryption key, sealed: its committee slot, its summed secret-key
+/// shares, and the directed keys its C4 opens, which its decryption shares take.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct SynchronizedDecryptionKey {
+    pub(crate) owner: u32,
     pub(crate) sk_poly_sum: Vec<u8>,
     /// One per member, which this member dealt.
     pub(crate) outgoing: SealedPrfKeys,
@@ -734,6 +737,7 @@ impl<B: Blobs> Jobs<'_, B> {
         )
         .map_err(JobError::crypto)?;
         let sealed = SynchronizedDecryptionKey {
+            owner: party,
             sk_poly_sum: sum
                 .sk_poly_sum
                 .access_raw(self.cipher)

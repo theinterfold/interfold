@@ -727,6 +727,27 @@ fn a_rejected_synchronized_publication_is_obsolete() {
     assert_eq!(reading(&published.abi_encode()), Some(Verdict::Applied));
 }
 
+/// A plaintext proof the verifier refuses is not sent again; an early stage still waits.
+#[test]
+fn a_refused_plaintext_proof_is_obsolete() {
+    use e3_evm_contracts::decryption_errors::{DecryptionHonk, SynchronizedDecryptionVerifier};
+    let reading = reverts::plaintext;
+    assert_eq!(
+        reading(&SynchronizedDecryptionVerifier::DkgAnchorMismatch {}.abi_encode()),
+        Some(Verdict::Obsolete)
+    );
+    assert_eq!(
+        reading(&DecryptionHonk::SumcheckFailed {}.abi_encode()),
+        Some(Verdict::Obsolete)
+    );
+    let early = e3_evm_contracts::IInterfold::InvalidStage {
+        e3Id: alloy_primitives::U256::from(1),
+        expected: E3Stage::CiphertextReady as u8,
+        actual: E3Stage::KeyPublished as u8,
+    };
+    assert_eq!(reading(&early.abi_encode()), Some(Verdict::Retry));
+}
+
 const MANAGER: Address = address!("0x00000000000000000000000000000000000000bb");
 const ACCUSED: Address = address!("0x00000000000000000000000000000000000000cc");
 

@@ -446,7 +446,7 @@ impl<J: Jobs> Sim<J> {
             let at = self.now + self.delay();
             self.chain(at, ChainFact::DependenciesReleased { e3 });
         }
-        if let Some(ciphertext) = ciphertext {
+        if let Some((ciphertext, commitment)) = ciphertext {
             self.available.insert(ciphertext.hash, ciphertext);
             let at = self.ciphertext_at.max(self.now + 100);
             let ready = ChainFact::CiphertextReady {
@@ -455,6 +455,7 @@ impl<J: Jobs> Sim<J> {
                     hash: ciphertext.hash,
                     locator: Default::default(),
                 },
+                commitment,
                 deadline: at + 100_000,
             };
             self.chain(at, ready);

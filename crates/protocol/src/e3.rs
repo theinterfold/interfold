@@ -400,8 +400,11 @@ impl E3 {
 
     /// The chain's key, committee order, and roster are the authority for decryption. This node's
     /// DKG supplies its sealed decryption key only if it summed that key over the same roster;
-    /// shares from a key over another roster would not combine. A key published under the other
-    /// protocol than the request's starts no decryption: the contracts route each request to one.
+    /// shares from a key over another roster would not combine. A synchronized key's authority
+    /// must also repeat the setup this node's recipient join fixed, and the key commitment the one
+    /// it aggregated: a share under another setup would open this node's key to it. A key
+    /// published under the other protocol than the request's starts no decryption: the contracts
+    /// route each request to one.
     pub(crate) fn key_published(
         &mut self,
         committee: Vec<Address>,
@@ -419,7 +422,11 @@ impl E3 {
         }
         dkg.key_published();
         let same_roster = dkg.roster_members().as_ref() == Some(&roster);
-        let key = dkg.decryption_key().filter(|_| same_roster);
+        let own_setup = match &anchors {
+            KeyAnchors::SecretShared(_) => true,
+            KeyAnchors::Synchronized(authority) => dkg.repeats_own_setup(authority, commitment),
+        };
+        let key = dkg.decryption_key().filter(|_| same_roster && own_setup);
         let handover = Handover {
             roster,
             key,
@@ -451,11 +458,12 @@ impl E3 {
         &mut self,
         now: UnixSecs,
         ciphertext: DataRef,
+        commitment: B256,
         deadline: UnixSecs,
     ) -> Vec<Effect> {
         self.reach(Stage::CiphertextReady, deadline);
         let effects = match self.decryption_mut() {
-            Some(decryption) => decryption.ciphertext_ready(ciphertext, deadline),
+            Some(decryption) => decryption.ciphertext_ready(ciphertext, commitment, deadline),
             None => Vec::new(),
         };
         self.sent(now, effects)
@@ -926,6 +934,12 @@ impl E3 {
     /// Whether this node's DKG still wants its work.
     pub(crate) fn dkg_running(&self) -> bool {
         self.dkg.as_ref().is_some_and(Dkg::running)
+    }
+
+    /// Whether this node's decryption still wants its work: until it ends, at the latest at the
+    /// decryption deadline.
+    pub(crate) fn decryption_running(&self) -> bool {
+        self.decryption.as_ref().is_some_and(Decryption::running)
     }
 
     fn dkg_mut(&mut self) -> Option<&mut Dkg> {

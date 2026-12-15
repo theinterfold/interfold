@@ -5,11 +5,13 @@
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
 //! Threshold decryption of an E3's ciphertext (C6, C7). Every member fetches the ciphertext's
-//! bytes from where the chain says they are. Roster members decrypt with their sealed decryption
-//! keys. Every member keeps the roster members' shares, so any member can take over as
-//! the plaintext aggregator: once T+1 shares are here it checks them, combines exactly T+1 valid
-//! ones into the plaintext (C7), and asks the chain writer to publish it. An aggregator that has
-//! started combining finishes; the chain accepts one plaintext.
+//! bytes from where the chain says they are. The contributors decrypt with their sealed decryption
+//! keys: any roster member of a secret-shared key, and exactly the designated owners S (the first
+//! T+1 of the roster) of a synchronized one. Every member keeps the contributors' shares, so any
+//! member can take over as the plaintext aggregator: once T+1 shares are here it checks them,
+//! combines exactly T+1 valid ones into the plaintext (C7), and asks the chain writer to publish
+//! it. An aggregator that has started combining finishes; the chain accepts one plaintext. No
+//! decryption step follows the decryption deadline.
 
 mod domain;
 #[cfg(test)]
@@ -19,11 +21,11 @@ pub use domain::{committee_hash, decryption_domain, setup_binding};
 
 use crate::{
     accusation::Verdict,
-    dkg::{KeyAnchor, KeyAnchors},
+    dkg::{KeyAnchor, KeyAnchors, SynchronizedAuthority},
     failover::Failover,
     node::{
-        Body, CryptoParams, DataRef, Effect, Fetch, Job, PeerMessage, Purpose, Signing, Submission,
-        Transaction, Work,
+        Body, CryptoParams, DataRef, Effect, Fetch, Job, PeerMessage, Protocol, Purpose, Signing,
+        Submission, Transaction, Work,
     },
     proof::{ProofType, SignedProof, ZkProof},
     BlobRef, E3Id, SealedRef, UnixSecs,
@@ -57,37 +59,89 @@ impl DecryptionMessage {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DecryptionWork {
+    /// Whether the ciphertext a synchronized decryption takes is the one the chain committed to,
+    /// and one C6 can decrypt: two level-zero components under `commitment`.
+    CheckCiphertext {
+        ciphertext: BlobRef,
+        commitment: B256,
+    },
     /// This node's decryption share of each ciphertext, made with its sealed decryption key, and
-    /// a C6 proof of each that binds `domain`.
+    /// a C6 proof of each under `plan`.
     MakeShares {
         key: SealedRef,
         ciphertext: BlobRef,
-        domain: B256,
+        plan: Plan,
     },
-    /// Check a roster member's shares against their C6 proofs, the ciphertext, `domain`, and the
+    /// Check a contributor's shares against their C6 proofs, the ciphertext, `plan`, and the
     /// member's key commitments that the chain recorded.
     CheckShares {
         member: Address,
         committee: Vec<Address>,
         ciphertext: BlobRef,
-        domain: B256,
+        plan: Plan,
         anchor: Option<KeyAnchor>,
         message: Box<SharesMessage>,
     },
-    /// Combine exactly T+1 roster members' shares into the plaintext, with its C7 and final
-    /// proofs.
+    /// Combine exactly T+1 contributors' shares into the plaintext, with its C7 and final proofs.
     AggregatePlaintext {
         committee: Vec<Address>,
         ciphertext: BlobRef,
-        domain: B256,
+        plan: Plan,
         shares: BTreeMap<Address, SharesMessage>,
     },
 }
 
+impl DecryptionWork {
+    pub fn plan(&self) -> Option<&Plan> {
+        match self {
+            Self::CheckCiphertext { .. } => None,
+            Self::MakeShares { plan, .. }
+            | Self::CheckShares { plan, .. }
+            | Self::AggregatePlaintext { plan, .. } => Some(plan),
+        }
+    }
+}
+
+/// What every decryption job of an E3 works under, fixed before any share is made.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Plan {
+    /// Any T+1 roster members' shares, under the decryption domain.
+    SecretShared { domain: B256 },
+    /// Exactly the designated owners' shares, under the confirmed authority and ciphertext.
+    Synchronized(Box<SynchronizedPlan>),
+}
+
+impl Plan {
+    pub fn protocol(&self) -> Protocol {
+        match self {
+            Self::SecretShared { .. } => Protocol::SecretShared,
+            Self::Synchronized(_) => Protocol::Synchronized,
+        }
+    }
+}
+
+/// A synchronized decryption's plan: the key's confirmed authority, whose first T+1 roster slots
+/// are the designated owners, the decryption domain, and the ciphertext's commitment and its
+/// first component's.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SynchronizedPlan {
+    pub authority: SynchronizedAuthority,
+    pub domain: B256,
+    pub ciphertext_commitment: B256,
+    pub c0_commitment: B256,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DecryptionWorkResult {
+    /// The first component's commitment, unless the ciphertext is not the committed one.
+    CiphertextChecked {
+        c0_commitment: Option<B256>,
+    },
     SharesMade(OwnShares),
-    SharesChecked { member: Address, verdict: Verdict },
+    SharesChecked {
+        member: Address,
+        verdict: Verdict,
+    },
     PlaintextMade(PlaintextPublication),
 }
 
@@ -112,17 +166,20 @@ pub enum DecryptionSignature {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DecryptionFailure {
-    /// Fewer than T+1 roster members can still give a valid share.
+    /// Fewer than T+1 contributors can still give a valid share.
     TooFewShares,
     /// The decryption deadline passed.
     DeadlinePassed,
+    /// The ciphertext is not one the synchronized key can decrypt under its commitment.
+    InvalidCiphertext,
 }
 
 /// What decryption takes over from the DKG once the chain published the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Handover {
     pub(crate) roster: Vec<Address>,
-    /// A roster member's sealed decryption key; none outside the roster.
+    /// A roster member's sealed decryption key, if the key was published as this node's DKG made
+    /// it; none outside the roster.
     pub(crate) key: Option<SealedRef>,
     pub(crate) expelled: BTreeSet<Address>,
     /// Members that H members found sending a failing proof, who aggregate no phase.
@@ -144,6 +201,10 @@ struct Ciphertext {
     /// The bytes, once fetched.
     blob: Option<BlobRef>,
     domain: B256,
+    /// The commitment the chain logged with the bytes' hash.
+    commitment: B256,
+    /// For a synchronized key, the first component's commitment once the bytes are checked.
+    c0_commitment: Option<B256>,
     deadline: UnixSecs,
 }
 
@@ -240,7 +301,12 @@ impl Decryption {
         self.shares.get(member)
     }
 
-    pub(crate) fn ciphertext_ready(&mut self, data: DataRef, deadline: UnixSecs) -> Vec<Effect> {
+    pub(crate) fn ciphertext_ready(
+        &mut self,
+        data: DataRef,
+        commitment: B256,
+        deadline: UnixSecs,
+    ) -> Vec<Effect> {
         if self.ciphertext.is_some() || self.failure.is_some() {
             return Vec::new();
         }
@@ -254,27 +320,30 @@ impl Decryption {
         self.ciphertext = Some(Ciphertext {
             blob: None,
             domain,
+            commitment,
+            c0_commitment: None,
             deadline,
         });
         vec![Effect::Fetch(Fetch { e3: self.e3, data })]
     }
 
     pub(crate) fn ciphertext_fetched(&mut self, now: UnixSecs, blob: BlobRef) -> Vec<Effect> {
+        if self.closes(now) {
+            return Vec::new();
+        }
         let Some(ciphertext) = self.ciphertext.as_mut() else {
             return Vec::new();
         };
-        if ciphertext.blob.is_some() || self.failure.is_some() {
+        if ciphertext.blob.is_some() {
             return Vec::new();
         }
         ciphertext.blob = Some(blob);
-        let domain = ciphertext.domain;
+        let commitment = ciphertext.commitment;
         let mut effects = Vec::new();
-        if let (Some(key), true) = (self.key, self.roster.contains(&self.me)) {
-            self.own = Own::Making;
-            effects.push(self.run(DecryptionWork::MakeShares {
-                key,
+        if self.published.anchors.protocol() == Protocol::Synchronized {
+            effects.push(self.run(DecryptionWork::CheckCiphertext {
                 ciphertext: blob,
-                domain,
+                commitment,
             }));
         }
         effects.extend(self.advance(now));
@@ -287,7 +356,7 @@ impl Decryption {
         sender: Address,
         message: DecryptionMessage,
     ) -> Vec<Effect> {
-        if !self.admits(sender, &message) {
+        if self.closes(now) || !self.admits(sender, &message) {
             return Vec::new();
         }
         let DecryptionMessage::Shares(shares) = message;
@@ -311,10 +380,14 @@ impl Decryption {
     }
 
     pub(crate) fn job_done(&mut self, now: UnixSecs, result: DecryptionWorkResult) -> Vec<Effect> {
-        if self.failure.is_some() {
+        if self.closes(now) {
             return Vec::new();
         }
         let mut effects = match result {
+            DecryptionWorkResult::CiphertextChecked { c0_commitment } => {
+                self.ciphertext_checked(c0_commitment);
+                Vec::new()
+            }
             DecryptionWorkResult::SharesMade(made) => self.shares_made(made),
             DecryptionWorkResult::SharesChecked { member, verdict } => {
                 if let Aggregation::Checking { verdicts, .. } = &mut self.aggregation {
@@ -335,10 +408,13 @@ impl Decryption {
         signatures: Vec<Bytes>,
     ) -> Vec<Effect> {
         let DecryptionSignature::ShareProofs = purpose;
+        if self.closes(now) {
+            return Vec::new();
+        }
         let Own::Signing(made) = &self.own else {
             return Vec::new();
         };
-        if self.failure.is_some() || signatures.len() != made.c6.len() {
+        if signatures.len() != made.c6.len() {
             return Vec::new();
         }
         let message = SharesMessage {
@@ -376,14 +452,7 @@ impl Decryption {
     }
 
     pub(crate) fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {
-        let Some(ciphertext) = &self.ciphertext else {
-            return Vec::new();
-        };
-        if self.failure.is_some() {
-            return Vec::new();
-        }
-        if now >= ciphertext.deadline {
-            self.failure = Some(DecryptionFailure::DeadlinePassed);
+        if self.ciphertext.is_none() || self.closes(now) {
             return Vec::new();
         }
         if self.aggregation == Aggregation::Idle {
@@ -406,6 +475,64 @@ impl Decryption {
             .into_iter()
             .flatten()
             .min()
+    }
+
+    /// Whether decryption has ended here, as it does once the deadline passes: no decryption
+    /// effect follows the window, whatever input comes after it.
+    fn closes(&mut self, now: UnixSecs) -> bool {
+        if self.failure.is_none()
+            && self
+                .ciphertext
+                .as_ref()
+                .is_some_and(|ciphertext| now >= ciphertext.deadline)
+        {
+            self.failure = Some(DecryptionFailure::DeadlinePassed);
+        }
+        self.failure.is_some()
+    }
+
+    fn ciphertext_checked(&mut self, c0_commitment: Option<B256>) {
+        let Some(ciphertext) = self.ciphertext.as_mut() else {
+            return;
+        };
+        match c0_commitment {
+            Some(c0) => {
+                ciphertext.c0_commitment.get_or_insert(c0);
+            }
+            None => self.failure = Some(DecryptionFailure::InvalidCiphertext),
+        }
+    }
+
+    /// What every job works under, once it is fixed: at the ciphertext for a secret-shared key,
+    /// and once its bytes are checked for a synchronized one.
+    fn plan(&self) -> Option<Plan> {
+        let ciphertext = self.ciphertext.as_ref()?;
+        Some(match &self.published.anchors {
+            KeyAnchors::SecretShared(_) => Plan::SecretShared {
+                domain: ciphertext.domain,
+            },
+            KeyAnchors::Synchronized(authority) => Plan::Synchronized(Box::new(SynchronizedPlan {
+                authority: authority.clone(),
+                domain: ciphertext.domain,
+                ciphertext_commitment: ciphertext.commitment,
+                c0_commitment: ciphertext.c0_commitment?,
+            })),
+        })
+    }
+
+    /// Whose shares make the plaintext: any roster member of a secret-shared key; exactly the
+    /// designated owners of a synchronized one, the first T+1 of its roster by committee slot.
+    fn contributors(&self) -> Vec<Address> {
+        match &self.published.anchors {
+            KeyAnchors::SecretShared(_) => self.roster.clone(),
+            KeyAnchors::Synchronized(authority) => authority
+                .party_ids
+                .iter()
+                .take(self.threshold() + 1)
+                .filter_map(|party| self.published.committee.get(*party as usize))
+                .copied()
+                .collect(),
+        }
     }
 
     fn shares_made(&mut self, made: OwnShares) -> Vec<Effect> {
@@ -437,25 +564,37 @@ impl Decryption {
         })]
     }
 
-    /// Start the aggregator's budget once T+1 roster members' shares are here; as the aggregator,
-    /// check every share that is here, and combine the first T+1 valid ones in committee order.
+    /// Once the plan is fixed, make this node's shares if it contributes. Start the aggregator's
+    /// budget once T+1 contributors' shares are here; as the aggregator, check every share that
+    /// is here, and combine the first T+1 valid ones in committee order.
     fn advance(&mut self, now: UnixSecs) -> Vec<Effect> {
-        let Some((blob, domain)) = self
+        let Some((blob, plan)) = self
             .ciphertext
             .as_ref()
             .filter(|_| self.failure.is_none())
-            .and_then(|ciphertext| Some((ciphertext.blob?, ciphertext.domain)))
+            .and_then(|ciphertext| Some((ciphertext.blob?, self.plan()?)))
         else {
             return Vec::new();
         };
-        let here: Vec<Address> = self
-            .roster
+        let contributors = self.contributors();
+        let mut effects = Vec::new();
+        if let (Own::Waiting, Some(key), true) =
+            (&self.own, self.key, contributors.contains(&self.me))
+        {
+            self.own = Own::Making;
+            effects.push(self.run(DecryptionWork::MakeShares {
+                key,
+                ciphertext: blob,
+                plan: plan.clone(),
+            }));
+        }
+        let here: Vec<Address> = contributors
             .iter()
             .filter(|member| self.counts(member) && self.shares.contains_key(*member))
             .copied()
             .collect();
         if here.len() <= self.threshold() {
-            return Vec::new();
+            return effects;
         }
         self.failover
             .inputs_ready(now, &self.members, &self.expelled);
@@ -472,7 +611,7 @@ impl Decryption {
             verdicts,
         } = &self.aggregation
         else {
-            return Vec::new();
+            return effects;
         };
         let new: Vec<Address> = here
             .iter()
@@ -485,28 +624,24 @@ impl Decryption {
             .take(self.threshold() + 1)
             .copied()
             .collect();
-        let possible = self
-            .roster
+        let possible = contributors
             .iter()
             .filter(|member| self.counts(member) && verdicts.get(*member) != Some(&false))
             .count();
         if let Aggregation::Checking { dispatched, .. } = &mut self.aggregation {
             dispatched.extend(new.iter().copied());
         }
-        let mut effects: Vec<Effect> = new
-            .into_iter()
-            .filter_map(|member| {
-                let message = self.shares.get(&member)?.clone();
-                Some(self.run(DecryptionWork::CheckShares {
-                    member,
-                    committee: self.members.clone(),
-                    ciphertext: blob,
-                    domain,
-                    anchor: self.published.anchors.of(&member),
-                    message: Box::new(message),
-                }))
-            })
-            .collect();
+        effects.extend(new.into_iter().filter_map(|member| {
+            let message = self.shares.get(&member)?.clone();
+            Some(self.run(DecryptionWork::CheckShares {
+                member,
+                committee: self.members.clone(),
+                ciphertext: blob,
+                plan: plan.clone(),
+                anchor: self.published.anchors.of(&member),
+                message: Box::new(message),
+            }))
+        }));
         if valid.len() > self.threshold() {
             self.aggregation = Aggregation::Combining;
             let shares = valid
@@ -516,7 +651,7 @@ impl Decryption {
             effects.push(self.run(DecryptionWork::AggregatePlaintext {
                 committee: self.members.clone(),
                 ciphertext: blob,
-                domain,
+                plan,
                 shares,
             }));
         } else if possible <= self.threshold() {
@@ -529,9 +664,9 @@ impl Decryption {
         self.params.committee_size.values().threshold
     }
 
-    /// A roster member the chain has not expelled.
+    /// A contributor the chain has not expelled.
     fn counts(&self, member: &Address) -> bool {
-        self.roster.contains(member) && !self.expelled.contains(member)
+        self.contributors().contains(member) && !self.expelled.contains(member)
     }
 
     fn run(&self, work: DecryptionWork) -> Effect {

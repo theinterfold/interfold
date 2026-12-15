@@ -9,6 +9,7 @@ use e3_protocol::{
     accusation::{AccusationWork, AccusationWorkResult, Fault, Verdict},
     decryption::{
         DecryptionWork, DecryptionWorkResult, OwnShares as DecryptionShares, PlaintextPublication,
+        Plan,
     },
     dkg::{
         AggregatedKey, DealerC2, DkgWork, DkgWorkResult, NodeFold, OwnDecryptionKey, OwnKey,
@@ -25,14 +26,22 @@ use std::collections::BTreeMap;
 /// What runs the nodes' jobs, and what a requester's computation publishes as ciphertext.
 pub trait Jobs {
     fn run(&mut self, node: usize, job: &Job) -> WorkResult;
-    /// The ciphertext the chain publishes once the committee key `public_key` is out.
-    fn ciphertext(&mut self, e3: E3Id, params: &CryptoParams, public_key: BlobRef) -> BlobRef;
+    /// The ciphertext the chain publishes once the committee key `public_key` is out, and its
+    /// commitment.
+    fn ciphertext(
+        &mut self,
+        e3: E3Id,
+        params: &CryptoParams,
+        public_key: BlobRef,
+    ) -> (BlobRef, B256);
 }
 
 pub struct MockJobs {
     rng: ChaCha8Rng,
     /// A dealer whose C2a proof fails.
     faulty: Option<Address>,
+    /// A node whose decryption shares' C6 proofs fail.
+    failing_shares: Option<usize>,
 }
 
 /// The statement of a mock proof that fails its check.
@@ -43,6 +52,7 @@ impl MockJobs {
         Self {
             rng: ChaCha8Rng::seed_from_u64(seed),
             faulty: None,
+            failing_shares: None,
         }
     }
 
@@ -53,15 +63,27 @@ impl MockJobs {
             ..Self::new(seed)
         }
     }
+
+    /// Mock jobs in which the node at `node` makes decryption shares whose C6 proofs fail.
+    pub fn with_failing_shares(seed: u64, node: usize) -> Self {
+        Self {
+            failing_shares: Some(node),
+            ..Self::new(seed)
+        }
+    }
 }
 
 impl Jobs for MockJobs {
-    fn run(&mut self, _node: usize, job: &Job) -> WorkResult {
-        self.mock(job)
+    fn run(&mut self, node: usize, job: &Job) -> WorkResult {
+        match &job.work {
+            Work::Decryption(work) => self.decrypt(node, work),
+            _ => self.mock(job),
+        }
     }
 
-    fn ciphertext(&mut self, _: E3Id, _: &CryptoParams, public_key: BlobRef) -> BlobRef {
-        blob(keccak256(public_key.hash))
+    fn ciphertext(&mut self, _: E3Id, _: &CryptoParams, public_key: BlobRef) -> (BlobRef, B256) {
+        let ciphertext = blob(keccak256(public_key.hash));
+        (ciphertext, ciphertext_commitment(&ciphertext))
     }
 }
 
@@ -302,7 +324,7 @@ impl MockJobs {
                     },
                 })
             }
-            Work::Decryption(work) => return self.decrypt(work),
+            Work::Decryption(_) => unreachable!("decryption jobs run in `decrypt`"),
             Work::Accusation(AccusationWork::Verify { proof_type, proof }) => {
                 return WorkResult::Accusation(AccusationWorkResult::Verified {
                     proof_type: *proof_type,
@@ -328,35 +350,64 @@ impl MockJobs {
         WorkResult::Dkg(result)
     }
 
-    /// Mock decryption: a share binds the domain in its C6 inputs, and the plaintext follows from
-    /// the ciphertext alone, so every aggregator gets the same one.
-    fn decrypt(&mut self, work: &DecryptionWork) -> WorkResult {
+    /// Mock decryption: a share's C6 binds its plan, and the plaintext follows from the ciphertext
+    /// alone, so every aggregator gets the same one. A synchronized ciphertext checks out under
+    /// the commitment the mock chain publishes for it.
+    fn decrypt(&mut self, node: usize, work: &DecryptionWork) -> WorkResult {
         let result = match work {
+            DecryptionWork::CheckCiphertext {
+                ciphertext,
+                commitment,
+            } => DecryptionWorkResult::CiphertextChecked {
+                c0_commitment: (*commitment == ciphertext_commitment(ciphertext))
+                    .then(|| keccak256(commitment)),
+            },
             DecryptionWork::MakeShares {
                 key,
                 ciphertext,
-                domain,
+                plan,
             } => DecryptionWorkResult::SharesMade(DecryptionShares {
                 shares: vec![blob(keccak256([key.hash, ciphertext.hash].concat()))],
                 c6: vec![ZkProof {
-                    public_inputs: vec![*domain],
+                    public_inputs: vec![match self.failing_shares == Some(node) {
+                        true => FAILS,
+                        false => bound(plan),
+                    }],
                     ..self.proof()
                 }],
             }),
             DecryptionWork::CheckShares {
                 member,
-                domain,
+                plan,
                 message,
                 ..
-            } => DecryptionWorkResult::SharesChecked {
-                member: *member,
-                verdict: verdict(
-                    message
-                        .c6
-                        .iter()
-                        .all(|proof| proof.proof.public_inputs == [*domain]),
-                ),
-            },
+            } => {
+                let failing = message
+                    .c6
+                    .iter()
+                    .find(|signed| signed.proof.public_inputs == [FAILS]);
+                let one = match plan {
+                    Plan::SecretShared { .. } => true,
+                    Plan::Synchronized(_) => message.shares.len() == 1 && message.c6.len() == 1,
+                };
+                DecryptionWorkResult::SharesChecked {
+                    member: *member,
+                    // A synchronized check accuses no one: the owner's share is left out.
+                    verdict: match (failing, plan) {
+                        (Some(_), Plan::Synchronized(_)) => Verdict::Invalid,
+                        (Some(signed), Plan::SecretShared { .. }) => Verdict::Fails(fault(
+                            ProofType::C6ThresholdShareDecryption,
+                            &signed.proof,
+                        )),
+                        (None, _) => verdict(
+                            one && message
+                                .c6
+                                .iter()
+                                .all(|signed| signed.proof.public_inputs == [bound(plan)]),
+                        ),
+                    },
+                }
+            }
             DecryptionWork::AggregatePlaintext { ciphertext, .. } => {
                 DecryptionWorkResult::PlaintextMade(PlaintextPublication {
                     plaintext: blob(keccak256(ciphertext.hash)),
@@ -385,6 +436,25 @@ fn sealed(hash: B256) -> SealedRef {
 
 fn blob(hash: B256) -> BlobRef {
     BlobRef { hash, len: 1_000 }
+}
+
+/// The commitment the mock chain publishes for a ciphertext.
+fn ciphertext_commitment(ciphertext: &BlobRef) -> B256 {
+    keccak256([b"commitment".as_slice(), ciphertext.hash.as_slice()].concat())
+}
+
+/// What a mock C6 binds: the domain of a secret-shared plan, and the domain, ciphertext, and
+/// authority's binding of a synchronized one.
+fn bound(plan: &Plan) -> B256 {
+    match plan {
+        Plan::SecretShared { domain } => *domain,
+        Plan::Synchronized(plan) => keccak256(words([
+            &plan.domain,
+            &plan.ciphertext_commitment,
+            &plan.c0_commitment,
+            &plan.authority.setup_binding,
+        ])),
+    }
 }
 
 /// What a mock C4 proof commits to: the roster dealers' C2 statements, in roster order.

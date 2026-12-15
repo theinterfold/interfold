@@ -13,7 +13,7 @@
 
 use super::{
     Authorization, Consent, Dkg, DkgMessage, DkgSignature, DkgWork, KeyPublication,
-    KeyshareMessage, OwnSetup, Setup, SetupMessage, SetupRow,
+    KeyshareMessage, OwnSetup, Setup, SetupMessage, SetupRow, SynchronizedAuthority,
 };
 use crate::{
     node::{Effect, Submission, Transaction},
@@ -338,6 +338,31 @@ impl Dkg {
             pk_shares,
         }));
         effects
+    }
+
+    /// Whether the chain's synchronized authority and key commitment are what this node's
+    /// recipient join fixed: the setup binding, the dealer batch, the threshold keys, this node's
+    /// own row, and the key its roster's public-key shares sum to.
+    pub(crate) fn repeats_own_setup(
+        &self,
+        authority: &SynchronizedAuthority,
+        commitment: B256,
+    ) -> bool {
+        let (Some(sync), Some(roster)) = (&self.synchronized, self.roster_members()) else {
+            return false;
+        };
+        let (Some(own), Some(slot)) = (
+            sync.setup(),
+            roster.iter().position(|member| *member == self.me),
+        ) else {
+            return false;
+        };
+        authority.setup_binding == sync.binding
+            && authority.dealer_batch == own.setup.dealer_batch
+            && authority.threshold_keys == own.setup.threshold_keys
+            && authority.sk_commitments.get(slot) == Some(&own.setup.row.sk_commitment)
+            && authority.key_bundles.get(slot) == Some(&own.setup.row.key_bundle)
+            && commitment == own.setup.pk_commitment
     }
 
     /// Whether every roster member's setup is here, which the key aggregator's budget waits for
