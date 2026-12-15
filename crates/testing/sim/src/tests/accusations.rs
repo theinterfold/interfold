@@ -117,16 +117,30 @@ fn a_dealer_whose_signed_proof_fails_is_slashed_and_the_others_decrypt() {
                 assert_eq!((member, accused_type), (faulty, proof_type), "{case}");
                 assert!(dealt.contains(&proof), "{case}: not the proof it dealt");
             }
+            let mut slashed = false;
             for submission in sim.submissions() {
                 if let Transaction::ProposeSlash {
                     accused,
                     proof_type: slashed_type,
+                    proof,
+                    votes,
                     ..
                 } = &submission.transaction
                 {
+                    slashed = true;
                     assert_eq!((*accused, *slashed_type), (faulty, proof_type), "{case}");
+                    assert!(
+                        dealt.iter().any(|signed| signed.proof == *proof),
+                        "{case}: the slash carries the proof it dealt"
+                    );
+                    let evidence = crate::jobs::data_hash(proof);
+                    assert!(
+                        votes.iter().all(|vote| vote.vote.data_hash == evidence),
+                        "{case}: every vote names the slash's proof"
+                    );
                 }
             }
+            assert!(slashed, "{case}: no slash");
         }
     }
 }

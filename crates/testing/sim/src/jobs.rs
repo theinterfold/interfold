@@ -503,7 +503,7 @@ fn verdict(valid: bool) -> Verdict {
 }
 
 /// A mock proof's evidence hash: mock jobs hold no proof bytes, so its blob's hash stands in.
-fn data_hash(proof: &ZkProof) -> B256 {
+pub(crate) fn data_hash(proof: &ZkProof) -> B256 {
     keccak256(proof.data.hash)
 }
 
