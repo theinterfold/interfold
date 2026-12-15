@@ -19,6 +19,23 @@ pub fn committee_hash(committee: &[Address]) -> B256 {
     )
 }
 
+/// The setup a synchronized DKG binds into every statement and consent, as `DkgSetupContext`
+/// hashes it: `keccak256(abi.encode(keccak256("interfold:sync-dkg-setup:v1"), chainId,
+/// interfold, e3Id, committeeHash, cryptoConfigId))`.
+pub fn setup_binding(e3: E3Id, interfold: Address, committee_hash: B256, config: B256) -> B256 {
+    keccak256(
+        (
+            keccak256("interfold:sync-dkg-setup:v1"),
+            U256::from(e3.chain_id),
+            interfold,
+            e3.number,
+            committee_hash,
+            config,
+        )
+            .abi_encode(),
+    )
+}
+
 /// The decryption domain that every C6 proof and the final decryption proof bind, as
 /// `InterfoldLifecycle.verifyPlaintext` recomputes it: `keccak256(abi.encode(chainId,
 /// interfold, e3Id, committeeHash, ciphertextHash, committeePublicKey))`.
@@ -58,6 +75,26 @@ mod tests {
             .parse()
             .unwrap();
         assert_eq!(committee_hash(&committee), expected);
+    }
+
+    #[test]
+    fn the_setup_binding_is_the_shared_setup_hash() {
+        let e3 = E3Id {
+            chain_id: 31_337,
+            number: U256::from(7),
+        };
+        let (interfold, committee, config) = (
+            Address::repeat_byte(0x11),
+            B256::repeat_byte(0x22),
+            B256::repeat_byte(0x33),
+        );
+        let shared = e3_committee_hash::DkgSetupContext {
+            interfold_address: interfold,
+            committee_hash: committee,
+            crypto_config_id: config,
+        }
+        .hash(e3.chain_id, e3.number);
+        assert_eq!(setup_binding(e3, interfold, committee, config), shared);
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod error;
 mod node_fold_public;
 mod proof;
 mod prover;
+pub mod synchronized;
 pub mod test_utils;
 mod traits;
 mod witness;

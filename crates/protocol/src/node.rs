@@ -2330,7 +2330,8 @@ mod tests {
         assert!(node.step(0, announced(key)).is_empty());
     }
 
-    /// A failed fetch reopens exactly that attempt: the next copy tries again, whatever it carries.
+    /// A failed fetch reopens exactly that attempt: the next copy of the same message tries again,
+    /// and another message from the same sender never starts a second download.
     #[test]
     fn a_failed_fetch_lets_the_next_copy_try_again() {
         let mut node = node();
@@ -2354,19 +2355,14 @@ mod tests {
         node.step(0, failed(7));
         assert_eq!(node.classify(0, &key), Classified::Drop, "another attempt");
         node.step(0, failed(0));
-        let corrected = peer_message(crate::testing::key(e3(1), 1, proof(0x77), 1));
+        let other = peer_message(crate::testing::key(e3(1), 1, proof(0x77), 1));
         assert_eq!(node.classify(0, &key), Classified::Fetch);
-        assert_eq!(node.classify(0, &corrected), Classified::Fetch);
+        assert_eq!(node.classify(0, &other), Classified::Drop);
         let effects = node.step(0, Input::Announced(key.clone()));
         assert!(matches!(
             &effects[..],
             [Effect::FetchBlobs(BlobFetch { attempt: 1, .. })]
         ));
-        assert_eq!(
-            node.classify(0, &corrected),
-            Classified::Drop,
-            "one at a time"
-        );
     }
 
     #[test]

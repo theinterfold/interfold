@@ -4101,6 +4101,7 @@ dependencies = [
  "alloy-sol-types",
  "bincode",
  "e3-committee",
+ "e3-committee-hash",
  "hex",
  "serde",
  "thiserror 1.0.69",

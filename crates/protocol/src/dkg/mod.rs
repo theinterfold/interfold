@@ -10,6 +10,7 @@
 
 mod aggregation;
 mod attestation;
+mod consent;
 mod decryption_key;
 mod fold;
 mod keys;
@@ -19,6 +20,7 @@ mod timing;
 
 pub use aggregation::roster_fold_step;
 pub use attestation::{AttestationContext, FoldAttestation};
+pub use consent::Consent;
 pub use timing::DkgTiming;
 
 use crate::{

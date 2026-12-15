@@ -21,6 +21,7 @@ serde = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
+e3-committee-hash = { workspace = true }
 alloy-signer = { workspace = true }
 alloy-signer-local = { workspace = true }
 hex = { workspace = true }

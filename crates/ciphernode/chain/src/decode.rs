@@ -154,18 +154,25 @@ enum SigningContext {
 }
 
 impl SigningContext {
-    /// The context, if it is the kind the request's protocol signs under and, for a synchronized
-    /// one, was frozen for the request's configuration.
-    fn for_request(self, params: &CryptoParams) -> Option<AttestationContext> {
-        match (self, params.protocol) {
-            (Self::Fold(context), Protocol::SecretShared) => Some(context),
+    /// The context, if it is the kind the request's protocol signs under and names the registry
+    /// that logged it; a synchronized one must also be frozen for the request's configuration and
+    /// key verifier, which its consents name as their verifying contract.
+    fn for_request(
+        self,
+        params: &CryptoParams,
+        registry: Address,
+        key_verifier: Address,
+    ) -> Option<AttestationContext> {
+        let context = match (self, params.protocol) {
+            (Self::Fold(context), Protocol::SecretShared) => context,
             (Self::Synchronized { context, config }, Protocol::Synchronized)
-                if config == params.config =>
+                if config == params.config && context.verifier == key_verifier =>
             {
-                Some(context)
+                context
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        (context.registry == registry).then_some(context)
     }
 }
 
@@ -188,8 +195,9 @@ struct Decoder<'a> {
     contracts: &'a Contracts,
     /// Request parts per transaction and E3, until its `E3Requested`.
     requests: BTreeMap<(B256, U256), RequestParts>,
-    /// Synchronized authorities per transaction and E3, until its `CommitteeProofPublished`.
-    authorities: BTreeMap<(B256, U256), SynchronizedAuthority>,
+    /// Synchronized authorities and their key commitments per transaction and E3, until its
+    /// `CommitteeProofPublished`.
+    authorities: BTreeMap<(B256, U256), (SynchronizedAuthority, B256)>,
 }
 
 impl Decoder<'_> {
@@ -341,9 +349,10 @@ impl Decoder<'_> {
                 let (proof, commitment) = (&event.proof, event.pkCommitment);
                 let (roster, anchors) =
                     match self.authorities.remove(&(log.transaction, event.e3Id)) {
-                        Some(authority) => {
+                        Some((authority, logged)) if logged == commitment => {
                             synchronized_roster(&event.nodes, proof, commitment, authority)?
                         }
+                        Some(_) => return Err(DecodeError::Authority),
                         None => roster(&event.nodes, proof, commitment)?,
                     };
                 return Ok(Some(Decoded::Read(PendingRead::Key {
@@ -456,7 +465,10 @@ impl Decoder<'_> {
             event.cryptoConfigId,
             B256::from(event.e3.seed),
         )?;
-        let attestation = parts.context?.for_request(&params)?;
+        let attestation =
+            parts
+                .context?
+                .for_request(&params, self.contracts.registry, event.e3.pkVerifier)?;
         Some(Decoded::Read(PendingRead::Request {
             at: log.at,
             time: log.time,
@@ -580,10 +592,11 @@ fn public_inputs(proof: &[u8]) -> Result<Vec<B256>, DecodeError> {
 }
 
 /// The authority a synchronized publication logs, in the only layout this node reads (version 1):
-/// one row per roster member in each column. Another version means the contracts changed.
+/// one row per roster member in each column, and the key commitment. Another version means the
+/// contracts changed.
 fn synchronized_authority(
     authority: ISynchronizedDkgPublication::Authority,
-) -> Result<SynchronizedAuthority, DecodeError> {
+) -> Result<(SynchronizedAuthority, B256), DecodeError> {
     if authority.version != 1 {
         return Err(DecodeError::UnknownEnum {
             kind: "synchronized authority version",
@@ -604,7 +617,7 @@ fn synchronized_authority(
     if columns.iter().any(|column| column.len() != h) {
         return Err(DecodeError::Authority);
     }
-    Ok(SynchronizedAuthority {
+    let rows = SynchronizedAuthority {
         verifier: authority.verifier,
         config: authority.cryptoConfigId,
         setup_binding: authority.setupBinding,
@@ -613,7 +626,8 @@ fn synchronized_authority(
         threshold_keys: authority.thresholdPkCommits,
         sk_commitments: authority.skAggCommits,
         key_bundles: authority.keyBundleCommits,
-    })
+    };
+    Ok((rows, authority.pkCommitment))
 }
 
 /// `BondingRegistry` names its parameters as left-aligned ASCII in a `bytes32`.

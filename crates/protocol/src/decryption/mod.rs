@@ -15,7 +15,7 @@ mod domain;
 #[cfg(test)]
 mod tests;
 
-pub use domain::{committee_hash, decryption_domain};
+pub use domain::{committee_hash, decryption_domain, setup_binding};
 
 use crate::{
     accusation::Verdict,

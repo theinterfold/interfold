@@ -117,18 +117,33 @@ fn with_synchronized() -> Contracts {
     contracts
 }
 
+/// The key verifier a synchronized request names, and its consents' verifying contract.
+const KEY_VERIFIER: Address = Address::repeat_byte(0x6e);
+
 /// A request transaction whose registry froze a synchronized context for `frozen`.
 fn synchronized_request(frozen: B256, requested: B256) -> Vec<RawLog> {
     let c = contracts();
-    let context = ISynchronizedDkgPublication::SynchronizedDkgContextEstablished {
-        e3Id: U256::from(7),
-        registry: c.registry,
-        verifier: Address::repeat_byte(0x6e),
-        cryptoConfigId: frozen,
-    };
+    synchronized_context(
+        ISynchronizedDkgPublication::SynchronizedDkgContextEstablished {
+            e3Id: U256::from(7),
+            registry: c.registry,
+            verifier: KEY_VERIFIER,
+            cryptoConfigId: frozen,
+        },
+        requested,
+    )
+}
+
+fn synchronized_context(
+    context: ISynchronizedDkgPublication::SynchronizedDkgContextEstablished,
+    requested: B256,
+) -> Vec<RawLog> {
+    let c = contracts();
+    let mut request = e3_requested(requested);
+    request.e3.pkVerifier = KEY_VERIFIER;
     vec![
         log(c.registry, &context, 1, 0),
-        log(c.interfold, &e3_requested(requested), 1, 1),
+        log(c.interfold, &request, 1, 1),
     ]
 }
 
@@ -148,7 +163,7 @@ fn a_synchronized_request_is_read_with_its_synchronized_context() {
         panic!("a request read, got {decoded:?}");
     };
     assert_eq!(params.protocol, Protocol::Synchronized);
-    assert_eq!(attestation.verifier, Address::repeat_byte(0x6e));
+    assert_eq!(attestation.verifier, KEY_VERIFIER);
 }
 
 /// A request signs under the context of its own protocol, frozen for its own configuration, or
@@ -163,6 +178,39 @@ fn a_request_with_a_context_of_the_wrong_kind_or_configuration_is_skipped() {
     ] {
         assert!(decode(&contracts, &logs).unwrap().is_empty());
     }
+}
+
+/// A context must name the registry that logged it and, for a synchronized request, the request's
+/// own key verifier: consents name it as their verifying contract.
+#[test]
+fn a_request_whose_context_names_another_registry_or_verifier_is_skipped() {
+    let contracts = with_synchronized();
+    let frozen = ISynchronizedDkgPublication::SynchronizedDkgContextEstablished {
+        e3Id: U256::from(7),
+        registry: contracts.registry,
+        verifier: KEY_VERIFIER,
+        cryptoConfigId: SYNC_CONFIG,
+    };
+    let other_registry = ISynchronizedDkgPublication::SynchronizedDkgContextEstablished {
+        registry: Address::repeat_byte(0xee),
+        ..frozen.clone()
+    };
+    let other_verifier = ISynchronizedDkgPublication::SynchronizedDkgContextEstablished {
+        verifier: Address::repeat_byte(0xee),
+        ..frozen
+    };
+    for context in [other_registry, other_verifier] {
+        let logs = synchronized_context(context, SYNC_CONFIG);
+        assert!(decode(&contracts, &logs).unwrap().is_empty());
+    }
+    let mut fold = request(CONFIG);
+    let other = ICiphernodeRegistry::DkgFoldAttestationContextEstablished {
+        e3Id: U256::from(7),
+        registry: Address::repeat_byte(0xee),
+        dkgFoldAttestationVerifier: Address::repeat_byte(0x5f),
+    };
+    fold[0] = log(contracts.registry, &other, 1, 0);
+    assert!(decode(&contracts, &fold).unwrap().is_empty());
 }
 
 /// `finalizeCommittee` calls the Interfold, which logs `CommitteeFinalized`, before the registry
@@ -248,6 +296,15 @@ fn synchronized_publication(
     authority: &ISynchronizedDkgPublication::Authority,
     inputs: Vec<B256>,
 ) -> Result<Vec<Decoded>, DecodeError> {
+    published_with(authority, authority.pkCommitment, inputs)
+}
+
+/// As `synchronized_publication`, with `commitment` as the proof log's key commitment.
+fn published_with(
+    authority: &ISynchronizedDkgPublication::Authority,
+    commitment: B256,
+    inputs: Vec<B256>,
+) -> Result<Vec<Decoded>, DecodeError> {
     let c = contracts();
     let logged = ISynchronizedDkgPublication::SynchronizedDkgAuthorityPublished {
         e3Id: U256::from(7),
@@ -256,7 +313,7 @@ fn synchronized_publication(
     let published = ICiphernodeRegistry::CommitteeProofPublished {
         e3Id: U256::from(7),
         nodes: (1..=4).map(Address::repeat_byte).collect(),
-        pkCommitment: authority.pkCommitment,
+        pkCommitment: commitment,
         proof: (Bytes::from(vec![1, 2, 3]), inputs)
             .abi_encode_params()
             .into(),
@@ -291,7 +348,9 @@ fn a_synchronized_key_is_read_with_the_authority_its_transaction_logged() {
     assert_eq!(read.setup_binding, authority.setupBinding);
 }
 
-/// The contracts store the authority the proof verified: anything else means they changed.
+/// The contracts store the authority the proof verified: anything else means they changed. The
+/// key commitment appears three times, in the authority, the proof log and the proof's last input,
+/// and any one differing stops decoding.
 #[test]
 fn a_synchronized_key_whose_proof_or_version_differs_from_its_authority_stops_decoding() {
     let (authority, inputs) = synchronized_authority();
@@ -301,6 +360,27 @@ fn a_synchronized_key_whose_proof_or_version_differs_from_its_authority_stops_de
         synchronized_publication(&authority, changed),
         Err(DecodeError::Authority)
     ));
+    let other = B256::repeat_byte(0x98);
+    let mut last = inputs.clone();
+    *last.last_mut().unwrap() = other;
+    let differing = [
+        published_with(&authority, other, inputs.clone()),
+        published_with(&authority, authority.pkCommitment, last),
+        published_with(
+            &ISynchronizedDkgPublication::Authority {
+                pkCommitment: other,
+                ..authority.clone()
+            },
+            authority.pkCommitment,
+            inputs.clone(),
+        ),
+    ];
+    for decoded in differing {
+        assert!(
+            matches!(decoded, Err(DecodeError::Authority)),
+            "{decoded:?}"
+        );
+    }
     let later = ISynchronizedDkgPublication::Authority {
         version: 2,
         ..authority

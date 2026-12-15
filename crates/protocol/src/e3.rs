@@ -567,9 +567,10 @@ impl E3 {
         }
     }
 
-    /// What to do with `message`, which has its handler here. One fetch per sender and kind runs
-    /// at a time; once it fails, any next copy may try, so a sender's corrected copy is not held
-    /// back by the copy that failed.
+    /// What to do with `message`, which has its handler here. Each sender fills its own slot per
+    /// kind, and an honest one has one message for it (work is committed before it is sent), so
+    /// the slot fetches only the first message it is offered, retrying it after a failure: what
+    /// one sender makes this node download stays one message's blobs.
     pub(crate) fn classify(&self, now: UnixSecs, message: &PeerMessage) -> Classified {
         if !self.admits(now, message) {
             return Classified::Drop;
@@ -580,7 +581,7 @@ impl E3 {
         let slot = (message.sender, message.body.kind());
         match self.fetching.get(&slot) {
             None => Classified::Fetch,
-            Some(fetching) if !fetching.running => Classified::Fetch,
+            Some(fetching) if fetching.id == message.id() && !fetching.running => Classified::Fetch,
             Some(_) => Classified::Drop,
         }
     }
