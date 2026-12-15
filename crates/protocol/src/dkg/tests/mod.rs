@@ -13,13 +13,13 @@ mod keys;
 mod roster;
 mod shares;
 
-use super::{Dkg, DkgMessage};
+use super::{roster_id, Dkg, DkgMessage};
 use crate::{
     node::{Body, Effect, Input, Node, PeerMessage},
     testing::*,
     Machine,
 };
-use alloy_primitives::Address;
+use alloy_primitives::{Address, B256};
 
 const NOW: u64 = 90_000;
 const KEY_CUTOFF: u64 = 91_000;
@@ -58,6 +58,11 @@ fn dkg(node: &Node) -> &Dkg {
     node.e3(&e3(1))
         .and_then(|state| state.dkg.as_ref())
         .expect("the DKG started")
+}
+
+/// The id of the roster `node` accepted, which keyshares for it name.
+fn roster_key(node: &Node) -> B256 {
+    roster_id(dkg(node).roster().expect("a roster"))
 }
 
 /// Operator `me` with every member's key valid, after it dealt its shares to the others.

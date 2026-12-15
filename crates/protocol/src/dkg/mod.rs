@@ -23,6 +23,7 @@ mod timing;
 pub use aggregation::roster_fold_step;
 pub use attestation::{AttestationContext, FoldAttestation};
 pub use consent::Consent;
+pub use roster::roster_id;
 pub use timing::DkgTiming;
 
 use crate::{
@@ -50,7 +51,8 @@ use synchronized::Synchronized;
 pub enum DkgMessage {
     /// A member's BFV encryption key (C0).
     EncryptionKey(KeyMessage),
-    /// A dealer's threshold shares for one recipient, with the proofs the recipient checks.
+    /// A dealer's public-key share, and its threshold shares for one recipient, with the proofs
+    /// the recipient checks.
     Shares(Box<SharesMessage>),
     /// The dealers whose shares the sender verified, the sender included, ascending by member.
     /// A member's later report contains its earlier one.
@@ -59,7 +61,7 @@ pub enum DkgMessage {
     Roster(Vec<Dealer>),
     /// A roster member's proofs that its decryption key sums the roster's shares (C4).
     DecryptionKey(DecryptionKeyMessage),
-    /// A roster member's public-key share and its C1 proof, for the public-key aggregator.
+    /// A roster member's go-ahead, after its C4, for its public-key share to join the key.
     Keyshare(KeyshareMessage),
     /// A roster member's recursive fold of its own DKG proofs, for the public-key aggregator.
     NodeFold(NodeFoldMessage),
@@ -210,10 +212,11 @@ pub struct DecryptionKeyMessage {
     pub c4b: Vec<SignedProof>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Every member checked a roster member's public-key share and C1 with its shares, so the
+/// keyshare names only the roster it is for. The sender's envelope authenticates it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyshareMessage {
-    pub pk_share: BlobRef,
-    pub c1: SignedProof,
+    pub roster: B256,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +229,8 @@ pub struct KeyMessage {
 pub struct SharesMessage {
     pub recipient: Address,
     pub pk_share: BlobRef,
+    /// The same for every recipient: it proves `pk_share`, which the key sums.
+    pub c1: SignedProof,
     /// The dealer's secret-key and smudging-noise shares for the recipient, encrypted to the
     /// recipient's C0 key.
     pub shares: BlobRef,
@@ -237,8 +242,8 @@ pub struct SharesMessage {
     pub c3b: Vec<SignedProof>,
 }
 
-/// A dealer's exact contribution, as Ready reports and rosters name it. It binds the public statements of the
-/// dealer's C2 proofs, not their randomized proof bytes.
+/// A dealer's exact contribution, as Ready reports and rosters name it. It binds the public
+/// statements of the dealer's C1 and C2 proofs, not their randomized proof bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Dealer {
     pub member: Address,
@@ -249,6 +254,7 @@ impl Dealer {
     pub(crate) fn new(
         member: Address,
         pk_share: BlobRef,
+        c1: &ZkProof,
         c2a: &ZkProof,
         c2b: Option<&ZkProof>,
     ) -> Self {
@@ -261,7 +267,10 @@ impl Dealer {
                     .collect::<Vec<u8>>(),
             )
         };
-        let statements = [Some(c2a), c2b].into_iter().flatten().map(statement);
+        let statements = [Some(c1), Some(c2a), c2b]
+            .into_iter()
+            .flatten()
+            .map(statement);
         let bound: Vec<u8> = [pk_share.hash]
             .into_iter()
             .chain(statements)
@@ -278,25 +287,15 @@ impl DkgMessage {
     pub(crate) fn blobs(&self) -> Vec<BlobRef> {
         match self {
             Self::EncryptionKey(message) => vec![message.key, message.proof.proof.data],
-            Self::Shares(message) => {
-                let proofs = [Some(&message.c2a), message.c2b.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .chain(&message.c3a)
-                    .chain(&message.c3b)
-                    .map(|signed| signed.proof.data);
-                [message.pk_share, message.shares]
-                    .into_iter()
-                    .chain(proofs)
-                    .collect()
-            }
-            Self::Ready(_) | Self::Roster(_) => Vec::new(),
-            Self::DecryptionKey(message) => [&message.c4a]
+            Self::Shares(message) => [message.pk_share, message.shares]
                 .into_iter()
-                .chain(&message.c4b)
-                .map(|signed| signed.proof.data)
+                .chain(message.signed_proofs().map(|(_, signed)| signed.proof.data))
                 .collect(),
-            Self::Keyshare(message) => vec![message.pk_share, message.c1.proof.data],
+            Self::Ready(_) | Self::Roster(_) | Self::Keyshare(_) => Vec::new(),
+            Self::DecryptionKey(message) => message
+                .signed_proofs()
+                .map(|(_, signed)| signed.proof.data)
+                .collect(),
             Self::NodeFold(message) => vec![message.fold.proof.data],
             Self::Join(join) => vec![join.data],
             Self::Setup(message) => vec![message.join.data],
@@ -326,9 +325,10 @@ pub enum DkgWork {
         own_key: BlobRef,
         keys: BTreeMap<Address, BlobRef>,
     },
-    /// Check what `dealer` sent this node: decrypt the shares with this node's secret key and
-    /// check them against their C2 and C3 proofs. Each C3 must name this node's key, as this
-    /// node's C0 proof `own_key` commits to it.
+    /// Check what `dealer` sent this node: its C1 against its public-key share, which must decode,
+    /// and against its C2; the shares, decrypted with this node's secret key, against their C2
+    /// and C3 proofs. Each C3 must name this node's key, as this node's C0 proof `own_key`
+    /// commits to it.
     CheckShares {
         dealer: Address,
         committee: Vec<Address>,
@@ -363,14 +363,6 @@ pub enum DkgWork {
         committee: Vec<Address>,
         proofs: Box<DkgProofs>,
     },
-    /// Check a roster member's C1 proof against its public-key share and, for a synchronized
-    /// member, against its threshold-key commitment in this node's setup.
-    CheckKeyshare {
-        member: Address,
-        committee: Vec<Address>,
-        threshold_key: Option<B256>,
-        keyshare: Box<KeyshareMessage>,
-    },
     /// Fold the next roster members' proofs into the roster's accumulator: `folds` go into the
     /// slots from `first`, of `slots`, [`roster_fold_step`] of them. Slots follow the roster's
     /// order, as the final circuit requires.
@@ -382,11 +374,11 @@ pub enum DkgWork {
         accumulator: Option<ZkProof>,
     },
     /// Sum the roster's public-key shares into the committee key, prove C5, and combine it with
-    /// the roster's accumulator. Keyshares and folds come in roster order.
+    /// the roster's accumulator. Public-key shares and folds come in roster order.
     AggregateKey {
         committee: Vec<Address>,
         roster: Vec<Address>,
-        keyshares: Vec<KeyshareMessage>,
+        pk_shares: Vec<BlobRef>,
         folds: Vec<NodeFold>,
         accumulator: ZkProof,
     },
@@ -436,7 +428,7 @@ pub enum DkgWork {
         member: Address,
         committee: Vec<Address>,
         roster: Vec<Address>,
-        keyshares: Vec<KeyshareMessage>,
+        pk_shares: Vec<BlobRef>,
         joins: Vec<ZkProof>,
         setup: Setup,
         rows: Vec<SetupRow>,
@@ -468,10 +460,6 @@ pub enum DkgWorkResult {
         verdict: Verdict,
     },
     ProofsFolded(NodeFold),
-    KeyshareChecked {
-        member: Address,
-        verdict: Verdict,
-    },
     RosterFolded {
         first: u32,
         accumulator: ZkProof,
@@ -771,7 +759,7 @@ impl Dkg {
                 DkgMessage::Ready(dealers) => self.admits_ready(sender, dealers),
                 DkgMessage::Roster(dealers) => self.admits_roster(sender, dealers),
                 DkgMessage::DecryptionKey(_) => self.wants_decryption_key(sender),
-                DkgMessage::Keyshare(_) => self.wants_keyshare(sender),
+                DkgMessage::Keyshare(message) => self.wants_keyshare(sender, message),
                 DkgMessage::NodeFold(_) => self.wants_fold(sender),
                 DkgMessage::Join(_) => self.admits_join(sender),
                 DkgMessage::Setup(_) => self.admits_setup(sender),
@@ -788,14 +776,10 @@ impl Dkg {
             }
             DkgMessage::Shares(message) => message.is_signed_by(sender, self.e3),
             DkgMessage::DecryptionKey(message) => message.is_signed_by(sender, self.e3),
-            DkgMessage::Keyshare(message) => {
-                message
-                    .c1
-                    .is_signed_by(sender, self.e3, ProofType::C1PkGeneration)
-            }
             DkgMessage::NodeFold(message) => self.attests(sender, message),
             DkgMessage::Ready(_)
             | DkgMessage::Roster(_)
+            | DkgMessage::Keyshare(_)
             | DkgMessage::Join(_)
             | DkgMessage::Setup(_) => true,
         }
@@ -819,10 +803,6 @@ impl Dkg {
                 self.decryption_key_checked(member, verdict.counts())
             }
             DkgWorkResult::ProofsFolded(fold) => self.proofs_folded(fold),
-            DkgWorkResult::KeyshareChecked { member, verdict } => {
-                self.keyshare_checked(member, verdict.counts());
-                Vec::new()
-            }
             DkgWorkResult::RosterFolded { first, accumulator } => {
                 self.roster_folded(first, accumulator);
                 Vec::new()
@@ -1050,15 +1030,9 @@ impl Dkg {
             .get(&member)
             .into_iter()
             .flat_map(DecryptionKeyMessage::signed_proofs);
-        let keyshare = self
-            .aggregation
-            .keyshares
-            .get(&member)
-            .map(|keyshare| (ProofType::C1PkGeneration, &keyshare.c1));
         key.into_iter()
             .chain(shares)
             .chain(decryption_key)
-            .chain(keyshare)
             .find(|(signed_as, signed)| *signed_as == proof_type && signed.proof == *proof)
             .map(|(_, signed)| signed.clone())
     }

@@ -122,7 +122,7 @@ fn every_roster_member_and_only_they_send_one_keyshare() {
                     keyshares
                         .entry(message.sender)
                         .or_default()
-                        .insert(keyshare.pk_share);
+                        .insert(keyshare.roster);
                 }
             }
             let senders: BTreeSet<Address> = keyshares.keys().copied().collect();

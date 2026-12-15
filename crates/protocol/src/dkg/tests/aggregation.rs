@@ -31,14 +31,6 @@ fn jobs(effects: &[Effect]) -> Vec<&DkgWork> {
         .collect()
 }
 
-fn keyshare_checks(effects: &[Effect]) -> Vec<Address> {
-    let checks = jobs(effects).into_iter().filter_map(|work| match work {
-        DkgWork::CheckKeyshare { member, .. } => Some(*member),
-        _ => None,
-    });
-    checks.collect()
-}
-
 fn aggregations(effects: &[Effect]) -> usize {
     let aggregations = jobs(effects)
         .into_iter()
@@ -84,13 +76,12 @@ fn first_with_keyshare() -> (Node, Vec<Effect>) {
     (node, effects)
 }
 
-/// The first member with every roster keyshare checked and its own fold sent.
-fn first_with_checked_keyshares() -> Node {
+/// The first member with every roster keyshare here and its own fold sent.
+fn first_with_every_keyshare() -> Node {
     let [first, second, _] = ordered();
     let (mut node, _) = first_with_keyshare();
-    node.step(NOW, keyshare(e3(1), second, second));
-    node.step(NOW, keyshare_checked(e3(1), first, true));
-    node.step(NOW, keyshare_checked(e3(1), second, true));
+    let roster = roster_key(&node);
+    node.step(NOW, keyshare(e3(1), second, roster));
     let effects = node.step(NOW, proofs_folded(e3(1), node_fold(0xf0)));
     node.step(NOW, sign(first, signing(&effects)));
     node
@@ -173,19 +164,30 @@ fn a_roster_member_folds_every_dkg_proof_it_made_and_attests_the_fold_for_its_sl
 }
 
 #[test]
-fn the_aggregator_checks_every_roster_keyshare_once_all_are_in() {
+fn the_aggregator_starts_once_every_roster_member_s_keyshare_for_its_roster_is_in() {
     let [first, second, _] = ordered();
-    let (mut node, effects) = first_with_keyshare();
-    assert!(keyshare_checks(&effects).is_empty());
-    assert!(node.step(NOW, keyshare(e3(1), second, first)).is_empty());
-    let effects = node.step(NOW, keyshare(e3(1), second, second));
-    assert_eq!(keyshare_checks(&effects), members(&[first, second]));
+    let (mut node, _) = first_with_keyshare();
+    let effects = node.step(NOW, proofs_folded(e3(1), node_fold(0xf0)));
+    let effects = node.step(NOW, sign(first, signing(&effects)));
+    assert!(
+        fold_steps(&effects).is_empty(),
+        "the second keyshare is missing"
+    );
+    let other_roster = keyshare(e3(1), second, B256::repeat_byte(0x07));
+    assert!(node.step(NOW, other_roster).is_empty());
+    let effects = node.step(NOW, keyshare(e3(1), second, roster_key(&node)));
+    assert_eq!(
+        fold_steps(&effects),
+        [(0, vec![&node_fold(0xf0).proof], None)]
+    );
 }
 
+/// Every member checked the roster dealers' public-key shares with their shares: the key sums
+/// those, in roster order.
 #[test]
-fn the_aggregator_aggregates_once_every_c1_passed_and_every_slot_is_folded() {
-    let [_, second, _] = ordered();
-    let mut node = first_with_checked_keyshares();
+fn the_aggregator_sums_the_public_key_shares_it_checked_once_every_slot_is_folded() {
+    let [first, second, _] = ordered();
+    let mut node = first_with_every_keyshare();
     assert_eq!(
         aggregations(&node.step(NOW, fold(e3(1), second, 1, second))),
         0
@@ -196,11 +198,26 @@ fn the_aggregator_aggregates_once_every_c1_passed_and_every_slot_is_folded() {
     );
     let effects = node.step(NOW, roster_folded(e3(1), 1, 0xa1));
     assert_eq!(aggregations(&effects), 1);
-    let accumulator = jobs(&effects).into_iter().find_map(|work| match work {
-        DkgWork::AggregateKey { accumulator, .. } => Some(accumulator),
+    let aggregated = jobs(&effects).into_iter().find_map(|work| match work {
+        DkgWork::AggregateKey {
+            pk_shares,
+            accumulator,
+            ..
+        } => Some((pk_shares, accumulator)),
         _ => None,
     });
-    assert_eq!(accumulator, Some(&proof(0xa1)));
+    let pk_share = |n: u64| {
+        let Input::Peer(PeerMessage {
+            body: Body::Dkg(DkgMessage::Shares(message)),
+            ..
+        }) = shares_from(e3(1), n, first)
+        else {
+            unreachable!("shares_from builds shares");
+        };
+        message.pk_share
+    };
+    let expected = vec![own_shares(&[]).pk_share, pk_share(second)];
+    assert_eq!(aggregated, Some((&expected, &proof(0xa1))));
 }
 
 /// Folding starts as soon as the first slot's fold is here, and a step extends the one before it.
@@ -208,7 +225,7 @@ fn the_aggregator_aggregates_once_every_c1_passed_and_every_slot_is_folded() {
 fn the_roster_is_folded_a_step_at_a_time_as_its_folds_arrive() {
     let [first, second, _] = ordered();
     let (mut node, _) = first_with_keyshare();
-    node.step(NOW, keyshare(e3(1), second, second));
+    node.step(NOW, keyshare(e3(1), second, roster_key(&node)));
     let effects = node.step(NOW, proofs_folded(e3(1), node_fold(0xf0)));
     let effects = node.step(NOW, sign(first, signing(&effects)));
     assert_eq!(
@@ -224,14 +241,12 @@ fn the_roster_is_folded_a_step_at_a_time_as_its_folds_arrive() {
     assert_eq!(*accumulator, &proof(0xa0));
 }
 
-/// The key aggregator mid-fold, with every keyshare checked: the step from slot 0 is done and the
+/// The key aggregator mid-fold, with every keyshare here: the step from slot 0 is done and the
 /// step from slot 1 runs. With the effects that started that step.
 pub(crate) fn folding_aggregator() -> (Node, Vec<Effect>) {
     let [first, second, _] = ordered();
     let (mut node, _) = first_with_keyshare();
-    node.step(NOW, keyshare(e3(1), second, second));
-    node.step(NOW, keyshare_checked(e3(1), first, true));
-    node.step(NOW, keyshare_checked(e3(1), second, true));
+    node.step(NOW, keyshare(e3(1), second, roster_key(&node)));
     let effects = node.step(NOW, proofs_folded(e3(1), node_fold(0xf0)));
     node.step(NOW, sign(first, signing(&effects)));
     node.step(NOW, fold(e3(1), second, 1, second));
@@ -257,7 +272,7 @@ fn a_fold_step_that_finishes_again_counts_once() {
 fn a_fold_that_arrives_early_waits_for_its_slot() {
     let [first, second, _] = ordered();
     let (mut node, _) = first_with_keyshare();
-    node.step(NOW, keyshare(e3(1), second, second));
+    node.step(NOW, keyshare(e3(1), second, roster_key(&node)));
     let effects = node.step(NOW, fold(e3(1), second, 1, second));
     assert!(fold_steps(&effects).is_empty());
     let effects = node.step(NOW, proofs_folded(e3(1), node_fold(0xf0)));
@@ -292,33 +307,16 @@ fn the_roster_folds_three_slots_a_step() {
 #[test]
 fn a_fold_attested_for_another_slot_does_not_count() {
     let [_, second, _] = ordered();
-    let mut node = first_with_checked_keyshares();
+    let mut node = first_with_every_keyshare();
     node.step(NOW, fold(e3(1), second, 2, second));
     let effects = node.step(NOW, roster_folded(e3(1), 0, 0xa0));
     assert!(fold_steps(&effects).is_empty());
 }
 
 #[test]
-fn a_failed_c1_stops_the_aggregation() {
-    let [first, second, _] = ordered();
-    let (mut node, _) = first_with_keyshare();
-    node.step(NOW, keyshare(e3(1), second, second));
-    node.step(NOW, keyshare_checked(e3(1), first, true));
-    node.step(NOW, keyshare_checked(e3(1), second, false));
-    let effects = node.step(NOW, proofs_folded(e3(1), node_fold(0xf0)));
-    node.step(NOW, sign(first, signing(&effects)));
-    node.step(NOW, fold(e3(1), second, 1, second));
-    node.step(NOW, roster_folded(e3(1), 0, 0xa0));
-    assert_eq!(
-        aggregations(&node.step(NOW, roster_folded(e3(1), 1, 0xa1))),
-        0
-    );
-}
-
-#[test]
 fn the_aggregator_asks_the_chain_writer_to_publish_the_key_with_every_attestation() {
     let [_, second, _] = ordered();
-    let mut node = first_with_checked_keyshares();
+    let mut node = first_with_every_keyshare();
     node.step(NOW, fold(e3(1), second, 1, second));
     node.step(NOW, roster_folded(e3(1), 0, 0xa0));
     node.step(NOW, roster_folded(e3(1), 1, 0xa1));
@@ -344,11 +342,15 @@ fn the_next_member_aggregates_when_the_aggregator_s_budget_runs_out() {
     node.step(NOW, sign(second, signing(&effects)));
     node.step(NOW, decryption_key(e3(1), first, first));
     node.step(NOW, decryption_key_checked(e3(1), first, true));
-    let effects = node.step(NOW, keyshare(e3(1), first, first));
-    assert!(keyshare_checks(&effects).is_empty());
-    assert!(keyshare_checks(&node.step(NOW + KEY_BUDGET - 1, Input::Tick)).is_empty());
+    node.step(NOW, fold(e3(1), first, 0, first));
+    let effects = node.step(NOW, keyshare(e3(1), first, roster_key(&node)));
+    assert!(fold_steps(&effects).is_empty());
+    assert!(fold_steps(&node.step(NOW + KEY_BUDGET - 1, Input::Tick)).is_empty());
     let effects = node.step(NOW + KEY_BUDGET, Input::Tick);
-    assert_eq!(keyshare_checks(&effects), members(&[first, second]));
+    assert_eq!(
+        fold_steps(&effects),
+        [(0, vec![&node_fold(first as u8).proof], None)]
+    );
 }
 
 #[test]

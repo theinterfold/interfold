@@ -22,8 +22,8 @@ use e3_polynomial_fhe::FromFhePolynomial as _;
 use e3_protocol::{
     accusation::Verdict,
     dkg::{
-        AggregatedKey, DealerC2, DecryptionKeyMessage, DkgWork, DkgWorkResult, KeyshareMessage,
-        OwnDecryptionKey, OwnSetup, OwnShares, RecipientShares, Setup, SetupRow, SharesMessage,
+        AggregatedKey, DealerC2, DecryptionKeyMessage, DkgWork, DkgWorkResult, OwnDecryptionKey,
+        OwnSetup, OwnShares, RecipientShares, Setup, SetupRow, SharesMessage,
     },
     node::CryptoParams,
     proof::{ProofType, ZkProof},
@@ -170,6 +170,19 @@ fn signals(proof: &ZkProof) -> Vec<u8> {
         .collect()
 }
 
+/// Whether a public-key share decodes under the setup's threshold parameters to these bytes.
+fn canonical(
+    params: &CryptoParams,
+    statement: &Statement,
+    pk_share: &[u8],
+) -> Result<bool, JobError> {
+    let crp = trbfv::crp_poly(params)?;
+    Ok(
+        PublicKeyShare::deserialize(pk_share, &statement.config.threshold, crp)
+            .is_ok_and(|share| share.to_bytes() == pk_share),
+    )
+}
+
 fn slot(committee: &[Address], member: Address) -> Result<u32, JobError> {
     u32::try_from(trbfv::party(committee, member)?).map_err(JobError::crypto)
 }
@@ -293,22 +306,6 @@ impl<B: Blobs> Jobs<'_, B> {
                 verdict: self
                     .check_opening(params, statement, *member, committee, roster, c2, message)?,
             },
-            DkgWork::CheckKeyshare {
-                member,
-                committee,
-                threshold_key,
-                keyshare,
-            } => DkgWorkResult::KeyshareChecked {
-                member: *member,
-                verdict: self.check_threshold_key(
-                    params,
-                    statement,
-                    *member,
-                    committee,
-                    *threshold_key,
-                    keyshare,
-                )?,
-            },
             DkgWork::JoinDealer {
                 member,
                 committee,
@@ -356,12 +353,12 @@ impl<B: Blobs> Jobs<'_, B> {
                 member,
                 committee,
                 roster,
-                keyshares,
+                pk_shares,
                 joins,
                 setup,
                 rows,
             } => DkgWorkResult::KeyAggregated(self.publish_key(
-                params, statement, *member, committee, roster, keyshares, joins, setup, rows,
+                params, statement, *member, committee, roster, pk_shares, joins, setup, rows,
             )?),
             DkgWork::MakeEncryptionKey
             | DkgWork::CheckEncryptionKey { .. }
@@ -512,6 +509,15 @@ impl<B: Blobs> Jobs<'_, B> {
         };
         let (c3, dealing) = rayon::join(c3, dealing);
         let (c3, (c1, c2)) = (c3?, dealing?);
+        // Recipients judge the dealing as this does: a dealer that would fail every recipient's
+        // check stops here, before it signs.
+        if self.prover().is_some()
+            && !self.dealing_holds(params, statement, party, &generated.pk_share, &c1, &c2)?
+        {
+            return Err(JobError::crypto(
+                "this node's C1 does not prove its public-key share or its C2 secret",
+            ));
+        }
         let mut c3 = c3.into_iter();
         let recipients = slots
             .iter()
@@ -615,6 +621,7 @@ impl<B: Blobs> Jobs<'_, B> {
         let config = &statement.config;
         let rows = statement.rows();
         let bytes = self.blobs.get(&message.shares)?;
+        let pk_share = self.blobs.get(&message.pk_share)?;
         let ciphertexts = bincode::deserialize::<RecipientCiphertexts>(&bytes)
             .ok()
             .filter(|ciphertexts| {
@@ -639,13 +646,29 @@ impl<B: Blobs> Jobs<'_, B> {
             .iter()
             .map(|c3| (ProofType::C3aSkShareEncryption, &c3.proof));
         let Some(prover) = self.prover() else {
-            let committed = c3
-                .clone()
-                .all(|(_, proof)| placeholder::commits_to(proof, &bytes));
+            let committed = canonical(params, statement, &pk_share)?
+                && placeholder::commits_to(&message.c1.proof, &pk_share)
+                && c3
+                    .clone()
+                    .all(|(_, proof)| placeholder::commits_to(proof, &bytes));
             return Ok(placeholder::verdict(committed && opens()));
         };
-        let c2 = (ProofType::C2aSkShareComputation, &message.c2a.proof);
-        let verdict = self.checked(prover, params, std::iter::once(c2).chain(c3), || {
+        let dealing = [
+            (ProofType::C1PkGeneration, &message.c1.proof),
+            (ProofType::C2aSkShareComputation, &message.c2a.proof),
+        ];
+        let verdict = self.checked(prover, params, dealing.into_iter().chain(c3), || {
+            let party = slot(committee, dealer)?;
+            if !self.dealing_holds(
+                params,
+                statement,
+                party,
+                &pk_share,
+                &message.c1.proof,
+                &message.c2a.proof,
+            )? {
+                return Ok(false);
+            }
             let me = trbfv::party(committee, message.recipient)?;
             let own = statement
                 .decode(CircuitName::PkBfv, own_key)
@@ -673,6 +696,32 @@ impl<B: Blobs> Jobs<'_, B> {
             Ok(encrypts && opens())
         })?;
         Ok(unaccused(verdict))
+    }
+
+    /// Whether a dealer's C1, for its slot `party` under this setup, proves `pk_share`, which must
+    /// decode canonically, from the secret its C2 shares, as the dealer join requires.
+    fn dealing_holds(
+        &self,
+        params: &CryptoParams,
+        statement: &Statement,
+        party: u32,
+        pk_share: &[u8],
+        c1: &ZkProof,
+        c2: &ZkProof,
+    ) -> Result<bool, JobError> {
+        let crp = trbfv::crp_poly(params)?;
+        let commitment =
+            compute_pk_commitment_from_keyshare_bytes(pk_share, &statement.config.threshold, &crp)
+                .ok();
+        let c1 = statement.decode_own(CircuitName::PkGeneration, c1, party);
+        let c2 = statement.decode_own(CircuitName::SkShareComputation, c2, party);
+        let (Some(c1), Some(c2), Some(_)) = (c1, c2, commitment) else {
+            return Ok(false);
+        };
+        Ok(canonical(params, statement, pk_share)?
+            && c1.pk_commitment() == commitment
+            && c1.sk_commitment().is_some()
+            && c1.sk_commitment() == c2.sk_commitment())
     }
 
     /// Sum the roster dealers' packed rows for this member, its own as it dealt it, into its
@@ -862,40 +911,6 @@ impl<B: Blobs> Jobs<'_, B> {
                 && root.is_some()
                 && c4.outgoing_root() == root
                 && opens_rows)
-        })?;
-        Ok(unaccused(verdict))
-    }
-
-    /// A roster member's keyshare counts when its public-key share is canonical, its C1 states
-    /// this setup and the member's slot and commits to that share, the commitment is the member's
-    /// threshold key in the aggregator's setup, and C1 holds.
-    fn check_threshold_key(
-        &self,
-        params: &CryptoParams,
-        statement: &Statement,
-        member: Address,
-        committee: &[Address],
-        threshold_key: Option<B256>,
-        keyshare: &KeyshareMessage,
-    ) -> Result<Verdict, JobError> {
-        let bytes = self.blobs.get(&keyshare.pk_share)?;
-        let threshold = &statement.config.threshold;
-        let crp = trbfv::crp_poly(params)?;
-        let canonical = PublicKeyShare::deserialize(&bytes, threshold, crp.clone())
-            .is_ok_and(|share| share.to_bytes() == bytes);
-        let c1 = &keyshare.c1.proof;
-        let Some(prover) = self.prover() else {
-            let committed = placeholder::commits_to(c1, &bytes)
-                && threshold_key.is_some_and(|key| c1.public_inputs == [key]);
-            return Ok(placeholder::verdict(canonical && committed));
-        };
-        let verdict = self.checked(prover, params, [(ProofType::C1PkGeneration, c1)], || {
-            let commitment =
-                compute_pk_commitment_from_keyshare_bytes(&bytes, threshold, &crp).ok();
-            let states = statement
-                .decode_own(CircuitName::PkGeneration, c1, slot(committee, member)?)
-                .is_some_and(|public| commitment.is_some() && public.pk_commitment() == commitment);
-            Ok(canonical && states && threshold_key.map(|key| key.0) == commitment)
         })?;
         Ok(unaccused(verdict))
     }
@@ -1183,15 +1198,15 @@ impl<B: Blobs> Jobs<'_, B> {
         member: Address,
         committee: &[Address],
         roster: &[Address],
-        keyshares: &[KeyshareMessage],
+        pk_shares: &[BlobRef],
         joins: &[ZkProof],
         setup: &Setup,
         rows: &[SetupRow],
     ) -> Result<AggregatedKey, JobError> {
         let config = &statement.config;
-        let shares = keyshares
+        let shares = pk_shares
             .iter()
-            .map(|keyshare| self.blobs.get(&keyshare.pk_share))
+            .map(|pk_share| self.blobs.get(pk_share))
             .collect::<Result<Vec<_>, _>>()?;
         let key = self.sum_shares(params, statement, &shares)?;
         let bytes = key.to_bytes();

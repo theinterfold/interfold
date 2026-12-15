@@ -7,13 +7,13 @@
 //! The synchronized DKG's own steps. Every dealer joins its C1-C3 proofs, and every member joins
 //! its C0, C2 and C4 with the roster dealers' joins, which fixes the setup the key's publication
 //! repeats. Each roster member consents to that setup. The key aggregator checks the roster
-//! members' keyshares, recipient joins and consents, and publishes the key with them. Every member
+//! members' recipient joins and consents, and publishes the key with them. Every member
 //! joins, so any member can aggregate. No step here accuses anyone: a sender whose input fails a
 //! check leaves its own slot empty.
 
 use super::{
-    Authorization, Consent, Dkg, DkgMessage, DkgSignature, DkgWork, KeyPublication,
-    KeyshareMessage, OwnSetup, Setup, SetupMessage, SetupRow, SynchronizedAuthority,
+    Authorization, Consent, Dkg, DkgMessage, DkgSignature, DkgWork, KeyPublication, OwnSetup,
+    Setup, SetupMessage, SetupRow, SynchronizedAuthority,
 };
 use crate::{
     node::{Effect, Submission, Transaction},
@@ -50,7 +50,6 @@ pub(super) struct Synchronized {
 struct OwnDealing {
     c0: ZkProof,
     c2: ZkProof,
-    pk_share: BlobRef,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,7 +104,6 @@ impl Dkg {
         c1: ZkProof,
         c2: ZkProof,
         c3: BTreeMap<Address, Vec<ZkProof>>,
-        pk_share: BlobRef,
     ) -> Vec<Effect> {
         let Some(sync) = &mut self.synchronized else {
             return Vec::new();
@@ -113,11 +111,7 @@ impl Dkg {
         if sync.own_join != OwnJoin::NotStarted {
             return Vec::new();
         }
-        sync.own = Some(OwnDealing {
-            c0,
-            c2: c2.clone(),
-            pk_share,
-        });
+        sync.own = Some(OwnDealing { c0, c2: c2.clone() });
         sync.own_join = OwnJoin::Proving;
         vec![self.run(DkgWork::JoinDealer {
             member: self.me,
@@ -293,6 +287,7 @@ impl Dkg {
                 }))
             })
             .collect();
+        let pk_shares = self.roster_pk_shares().map(<[_]>::to_vec);
         let sync = self.synchronized.as_mut().expect("checked above");
         sync.checking.extend(due.iter().map(|(dealer, _)| *dealer));
         let joins: Option<Vec<ZkProof>> = roster
@@ -307,17 +302,6 @@ impl Dkg {
                     .get(dealer)
                     .filter(|valid| **valid)
                     .and_then(|_| sync.joins.get(dealer).cloned()),
-            })
-            .collect();
-        let pk_shares: Option<Vec<_>> = roster
-            .iter()
-            .map(|dealer| match *dealer == self.me {
-                true => Some(own.pk_share),
-                false => self
-                    .shares
-                    .received
-                    .get(dealer)
-                    .map(|shares| shares.pk_share),
             })
             .collect();
         let (Recipient::NotStarted, Some(c4), Some(joins), Some(pk_shares)) =
@@ -372,28 +356,11 @@ impl Dkg {
             .is_some_and(|sync| roster.iter().all(|member| sync.setups.contains_key(member)))
     }
 
-    /// The key aggregator's checks of every roster keyshare and every other roster member's
-    /// setup, against the setup this node's recipient join fixed; none until it is fixed.
-    pub(super) fn synchronized_checks(
-        &self,
-        roster: &[Address],
-        keyshares: &[KeyshareMessage],
-    ) -> Option<Vec<Effect>> {
+    /// The key aggregator's checks of every other roster member's setup, against the setup this
+    /// node's recipient join fixed; none until it is fixed.
+    pub(super) fn synchronized_checks(&self, roster: &[Address]) -> Option<Vec<Effect>> {
         let sync = self.synchronized.as_ref()?;
         let own = sync.setup()?;
-        let keyshares =
-            roster
-                .iter()
-                .zip(keyshares)
-                .enumerate()
-                .map(|(slot, (member, keyshare))| {
-                    self.run(DkgWork::CheckKeyshare {
-                        member: *member,
-                        committee: self.members.clone(),
-                        threshold_key: own.setup.threshold_keys.get(slot).copied(),
-                        keyshare: Box::new(keyshare.clone()),
-                    })
-                });
         let setups = roster
             .iter()
             .filter(|member| !sync.rows.contains_key(*member))
@@ -406,14 +373,14 @@ impl Dkg {
                     join: sync.setups.get(member)?.join.clone(),
                 }))
             });
-        Some(keyshares.chain(setups).collect())
+        Some(setups.collect())
     }
 
     /// The key's publication proof, once every roster member's setup holds.
     pub(super) fn publish_synchronized_key(
         &self,
         roster: Vec<Address>,
-        keyshares: Vec<KeyshareMessage>,
+        pk_shares: Vec<BlobRef>,
     ) -> Option<Effect> {
         let sync = self.synchronized.as_ref()?;
         let own = sync.setup()?;
@@ -429,7 +396,7 @@ impl Dkg {
             member: self.me,
             committee: self.members.clone(),
             roster,
-            keyshares,
+            pk_shares,
             joins,
             setup: own.setup.clone(),
             rows,

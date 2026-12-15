@@ -89,12 +89,10 @@ fn the_keyshare_waits_for_every_other_roster_member_s_c4_verdict() {
         members(&[second])
     );
     let effects = node.step(NOW, decryption_key_checked(e3(1), second, true));
-    let own = own_shares(&[]);
     let [keyshare] = keyshares_sent(&effects)[..] else {
         panic!("one keyshare, got {effects:?}");
     };
-    assert_eq!(keyshare.pk_share, own.pk_share);
-    assert_eq!(keyshare.c1.proof, own.c1);
+    assert_eq!(keyshare.roster, roster_key(&node));
 }
 
 #[test]

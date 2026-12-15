@@ -17,14 +17,15 @@
 //! for a roster the one before it chose at the end of its own, and a node back from a stop waits
 //! `LISTEN` from its catch-up. The turns run on one clock from the DKG window's start and follow
 //! chain facts only, so members count the same turn whenever they woke, and they cycle until a
-//! roster is fixed. Fixing a roster starts C4.
+//! roster is fixed. Fixing a roster starts C4 and keeps the roster dealers' public-key shares,
+//! which this node checked with their shares.
 
 use super::{Dealer, Dkg, DkgMessage, Phase};
 use crate::{
     node::{Effect, Noted},
-    resend, UnixSecs,
+    resend, BlobRef, UnixSecs,
 };
-use alloy_primitives::Address;
+use alloy_primitives::{keccak256, Address, B256};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -81,6 +82,17 @@ struct Counted {
 struct Accepted {
     proposer: Address,
     dealers: Vec<Dealer>,
+    /// Each roster dealer's public-key share, in roster order.
+    pk_shares: Vec<BlobRef>,
+}
+
+/// What a keyshare names: the roster's dealers and their contributions, in roster order.
+pub fn roster_id(dealers: &[Dealer]) -> B256 {
+    let bound: Vec<u8> = dealers
+        .iter()
+        .flat_map(|dealer| [dealer.member.as_slice(), dealer.contribution.as_slice()].concat())
+        .collect();
+    keccak256(bound)
 }
 
 impl Dkg {
@@ -92,6 +104,16 @@ impl Dkg {
     pub(crate) fn roster_members(&self) -> Option<Vec<Address>> {
         let roster = self.roster()?;
         Some(roster.iter().map(|dealer| dealer.member).collect())
+    }
+
+    pub(super) fn roster_id(&self) -> Option<B256> {
+        self.roster().map(roster_id)
+    }
+
+    /// The roster dealers' public-key shares, in roster order.
+    pub(super) fn roster_pk_shares(&self) -> Option<&[BlobRef]> {
+        let accepted = self.rosters.accepted.as_ref()?;
+        Some(&accepted.pk_shares)
     }
 
     /// Whether to take `dealers` from `proposer`, live or expelled: a roster counts by its dealers'
@@ -138,7 +160,8 @@ impl Dkg {
     /// member sent, which some members may have fixed, or else chooses the first H mutually ready
     /// dealers its own report names. This node fixes the roster only once its own report names it
     /// too; until then it waits, and chooses no other, so it never splits the members over a
-    /// roster they already agree on.
+    /// roster they already agree on. Its report then names every roster dealer, so it holds each
+    /// one's checked public-key share.
     fn roster_to_fix(&self) -> Option<Accepted> {
         if self.rosters.accepted.is_some() {
             return None;
@@ -169,8 +192,24 @@ impl Dkg {
                 (self.me, dealers)
             }
         };
-        self.names_all(&self.me, &dealers)
-            .then_some(Accepted { proposer, dealers })
+        let Phase::Dealt(_, dealt) = &self.phase else {
+            return None;
+        };
+        if !self.names_all(&self.me, &dealers) {
+            return None;
+        }
+        let pk_shares = dealers
+            .iter()
+            .map(|dealer| match dealer.member == self.me {
+                true => Some(dealt.pk_share),
+                false => Some(self.shares.received.get(&dealer.member)?.pk_share),
+            })
+            .collect::<Option<_>>()?;
+        Some(Accepted {
+            proposer,
+            dealers,
+            pk_shares,
+        })
     }
 
     /// Fixes `accepted` and starts C4. Every member sends the roster it fixed, so a member that
@@ -187,6 +226,7 @@ impl Dkg {
         let sent = self.gossip(DkgMessage::Roster(accepted.dealers.clone()));
         self.rosters.proposed.clear();
         self.rosters.accepted = Some(accepted);
+        self.keep_roster_keyshares();
         let mut effects = vec![sent];
         effects.extend(self.start_decryption_key());
         effects.push(noted);

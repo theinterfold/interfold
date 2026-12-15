@@ -187,8 +187,8 @@ pub fn shares_from(e3: E3Id, dealer: u64, recipient: u64) -> Input {
     shares(e3, dealer, recipient, dealer)
 }
 
-/// Shares that claim operator `dealer`, every proof signed by operator `signer`. Each dealer's C2
-/// proofs differ, so each dealer's contribution does.
+/// Shares that claim operator `dealer`, every proof signed by operator `signer`. Each dealer's C1
+/// and C2 proofs differ, so each dealer's contribution does.
 pub fn shares(e3: E3Id, dealer: u64, recipient: u64, signer: u64) -> Input {
     let signed = |proof_type, proof: ZkProof| SignedProof {
         signature: signature(signer, proof.payload_signing_hash(e3, proof_type)),
@@ -204,6 +204,10 @@ pub fn shares(e3: E3Id, dealer: u64, recipient: u64, signer: u64) -> Input {
                 hash: B256::repeat_byte(dealer as u8),
                 len: 1_000,
             },
+            c1: signed(
+                ProofType::C1PkGeneration,
+                proof((dealer as u8).wrapping_add(0x40)),
+            ),
             shares: BlobRef {
                 hash: keccak256([dealer as u8, recipient as u8]),
                 len: 1_000,
@@ -224,7 +228,13 @@ pub fn shares(e3: E3Id, dealer: u64, recipient: u64, signer: u64) -> Input {
 pub fn contribution(e3: E3Id, n: u64, node: u64) -> Dealer {
     if n == node {
         let own = own_shares(&[]);
-        return Dealer::new(address(n), own.pk_share, &own.c2a, own.c2b.as_ref());
+        return Dealer::new(
+            address(n),
+            own.pk_share,
+            &own.c1,
+            &own.c2a,
+            own.c2b.as_ref(),
+        );
     }
     let Input::Peer(PeerMessage {
         body: Body::Dkg(DkgMessage::Shares(message)),
@@ -236,6 +246,7 @@ pub fn contribution(e3: E3Id, n: u64, node: u64) -> Dealer {
     Dealer::new(
         address(n),
         message.pk_share,
+        &message.c1.proof,
         &message.c2a.proof,
         message.c2b.as_ref().map(|c2b| &c2b.proof),
     )
@@ -326,25 +337,12 @@ pub fn decryption_key_checked(e3: E3Id, member: u64, valid: bool) -> Input {
     })
 }
 
-/// Operator `member`'s keyshare, its C1 signed by operator `signer`.
-pub fn keyshare(e3: E3Id, member: u64, signer: u64) -> Input {
-    let c1 = proof(member as u8);
+/// Operator `member`'s keyshare for the roster `roster` identifies.
+pub fn keyshare(e3: E3Id, member: u64, roster: B256) -> Input {
     Input::Peer(PeerMessage {
         e3,
         sender: address(member),
-        body: Body::Dkg(DkgMessage::Keyshare(KeyshareMessage {
-            pk_share: BlobRef {
-                hash: B256::repeat_byte(member as u8),
-                len: 1_000,
-            },
-            c1: SignedProof {
-                signature: signature(
-                    signer,
-                    c1.payload_signing_hash(e3, ProofType::C1PkGeneration),
-                ),
-                proof: c1,
-            },
-        })),
+        body: Body::Dkg(DkgMessage::Keyshare(KeyshareMessage { roster })),
     })
 }
 
@@ -381,16 +379,6 @@ pub fn proofs_folded(e3: E3Id, fold: NodeFold) -> Input {
     Input::Job(JobDone {
         e3,
         result: WorkResult::Dkg(DkgWorkResult::ProofsFolded(fold)),
-    })
-}
-
-pub fn keyshare_checked(e3: E3Id, member: u64, valid: bool) -> Input {
-    Input::Job(JobDone {
-        e3,
-        result: WorkResult::Dkg(DkgWorkResult::KeyshareChecked {
-            member: address(member),
-            verdict: verdict(valid),
-        }),
     })
 }
 

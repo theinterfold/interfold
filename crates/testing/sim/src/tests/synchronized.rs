@@ -17,6 +17,7 @@ use e3_protocol::{
     decryption::{DecryptionMessage, DecryptionWork, Plan},
     dkg::{Authorization, DkgMessage, KeyAnchors, SynchronizedAuthority},
     node::{Body, ChainFact, CryptoParams, Duty, Job, Transaction, Work, WorkResult},
+    proof::ProofType,
     testing::{e3, DECRYPTION_DEADLINE, TIMING},
     BlobRef, E3Id,
 };
@@ -147,7 +148,11 @@ fn a_synchronized_dealer_whose_proof_fails_is_left_out_and_not_accused() {
         let committee = honest.committee(&e3(1)).expect("a finalized committee");
         let faulty = committee[0];
 
-        let mut sim = committee_for(params, seed, MockJobs::with_faulty(seed, faulty));
+        let mut sim = committee_for(
+            params,
+            seed,
+            MockJobs::with_faulty(seed, faulty, ProofType::C2aSkShareComputation),
+        );
         sim.run_until(TIMING.deadline - 1);
         let case = format!("seed {seed}");
         assert!(!accused(&sim), "{case}");
@@ -228,7 +233,11 @@ fn a_synchronized_committee_decrypts_without_a_dealer_left_out_of_its_roster() {
         honest.run_until(TIMING.deadline - 1);
         let faulty = honest.committee(&e3(1)).expect("a finalized committee")[0];
 
-        let mut sim = committee_for(params, seed, MockJobs::with_faulty(seed, faulty));
+        let mut sim = committee_for(
+            params,
+            seed,
+            MockJobs::with_faulty(seed, faulty, ProofType::C2aSkShareComputation),
+        );
         sim.run_until(DECRYPTION_DEADLINE);
         let case = format!("seed {seed}");
         assert_eq!(plaintexts(&sim).len(), 1, "{case}: one plaintext");

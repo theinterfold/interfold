@@ -4,13 +4,14 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
-//! The committee key (C5). Every member keeps the roster members' keyshares and folds, so any
-//! member can take over as the key aggregator. The aggregator checks every roster member's C1,
-//! folds the members' folds a step at a time as they arrive, sums the keyshares into the key, proves
-//! C5 with the fold of them, and asks the chain writer to publish it. An aggregator that has
-//! started finishes, even after another member takes over; the chain accepts one key. A
-//! synchronized aggregator checks recipient joins and consents instead of folding
-//! (`synchronized`).
+//! The committee key (C5). Every member that accepted the roster checked each roster dealer's
+//! public-key share and C1 with its shares, and keeps the roster members' keyshares and folds, so
+//! any member can take over as the key aggregator. A keyshare is a roster member's go-ahead after
+//! its C4. Once every roster member's is here, the aggregator folds the members' folds a step at
+//! a time as they arrive, sums the public-key shares into the key, proves C5 with the fold of
+//! them, and asks the chain writer to publish it. An aggregator that has started finishes, even
+//! after another member takes over; the chain accepts one key. A synchronized aggregator checks
+//! recipient joins and consents instead of folding (`synchronized`).
 
 use super::{
     AggregatedKey, Authorization, Dkg, DkgWork, KeyPublication, KeyshareMessage, NodeFoldMessage,
@@ -46,8 +47,8 @@ pub fn roster_fold_step(filled: usize, slots: usize) -> usize {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Aggregation {
-    /// The first signed keyshare of each member. Before the roster is known every member's are
-    /// kept; only roster members' count.
+    /// The first keyshare of each member for this node's roster. Before the roster is known every
+    /// member's first is kept; only roster members' for the roster count.
     pub(super) keyshares: BTreeMap<Address, KeyshareMessage>,
     /// The first attested fold of each member, kept the same way.
     folds: BTreeMap<Address, NodeFoldMessage>,
@@ -59,7 +60,8 @@ pub(super) struct Aggregation {
 enum Work {
     /// Not this node's work, or not yet.
     Idle,
-    /// This node aggregates: it checks the keyshares and folds the roster's folds.
+    /// This node aggregates: it folds the roster's folds, or for a synchronized E3 checks the
+    /// roster's setups.
     Building(Box<Building>),
     Aggregating,
     Submitted,
@@ -67,8 +69,6 @@ enum Work {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Building {
-    /// The C1 verdict of each roster member so far.
-    verdicts: BTreeMap<Address, bool>,
     /// The fold of the roster's first `filled` slots.
     accumulator: Option<ZkProof>,
     filled: usize,
@@ -88,8 +88,21 @@ impl Default for Aggregation {
 }
 
 impl Dkg {
-    pub(super) fn wants_keyshare(&self, member: Address) -> bool {
-        self.counts_for_the_key(member) && !self.aggregation.keyshares.contains_key(&member)
+    pub(super) fn wants_keyshare(&self, member: Address, message: &KeyshareMessage) -> bool {
+        self.counts_for_the_key(member)
+            && !self.aggregation.keyshares.contains_key(&member)
+            && self
+                .roster_id()
+                .is_none_or(|roster| roster == message.roster)
+    }
+
+    /// Once the roster is fixed, a keyshare for another roster makes way for one for this.
+    pub(super) fn keep_roster_keyshares(&mut self) {
+        if let Some(roster) = self.roster_id() {
+            self.aggregation
+                .keyshares
+                .retain(|_, keyshare| keyshare.roster == roster);
+        }
     }
 
     pub(super) fn receive_keyshare(&mut self, member: Address, message: KeyshareMessage) {
@@ -110,12 +123,6 @@ impl Dkg {
 
     pub(super) fn record_fold(&mut self, member: Address, message: NodeFoldMessage) {
         self.aggregation.folds.entry(member).or_insert(message);
-    }
-
-    pub(super) fn keyshare_checked(&mut self, member: Address, valid: bool) {
-        if let Work::Building(building) = &mut self.aggregation.work {
-            building.verdicts.entry(member).or_insert(valid);
-        }
     }
 
     /// A step of the roster's fold finished. A repeated job's second result changes nothing.
@@ -168,20 +175,20 @@ impl Dkg {
         })]
     }
 
-    /// Start the aggregator's budget once every roster keyshare is here; as the aggregator, check
-    /// the keyshares, fold the roster's folds as they arrive, and aggregate once every C1 passed
-    /// and every slot is folded.
+    /// Start the aggregator's budget once every roster keyshare is here; as the aggregator, fold
+    /// the roster's folds as they arrive, and aggregate once every slot is folded.
     pub(super) fn advance_aggregation(&mut self, now: UnixSecs) -> Vec<Effect> {
-        let Some(roster) = self.roster_members() else {
+        let (Some(roster), Some(pk_shares)) = (self.roster_members(), self.roster_pk_shares())
+        else {
             return Vec::new();
         };
-        let keyshares: Option<Vec<KeyshareMessage>> = roster
+        let pk_shares = pk_shares.to_vec();
+        let all_here = roster
             .iter()
-            .map(|member| self.aggregation.keyshares.get(member).cloned())
-            .collect();
-        let Some(keyshares) = keyshares else {
+            .all(|member| self.aggregation.keyshares.contains_key(member));
+        if !all_here {
             return Vec::new();
-        };
+        }
         let synchronized = self.synchronized.is_some();
         if synchronized && !self.setups_here(&roster) {
             return Vec::new();
@@ -197,21 +204,8 @@ impl Dkg {
         if self.aggregation.work == Work::Idle && aggregator == Some(self.me) {
             let checks = match synchronized {
                 // Until its own setup is fixed the node cannot check the others'.
-                true => self.synchronized_checks(&roster, &keyshares),
-                false => Some(
-                    roster
-                        .iter()
-                        .zip(&keyshares)
-                        .map(|(member, keyshare)| {
-                            self.run(DkgWork::CheckKeyshare {
-                                member: *member,
-                                committee: self.members.clone(),
-                                threshold_key: None,
-                                keyshare: Box::new(keyshare.clone()),
-                            })
-                        })
-                        .collect(),
-                ),
+                true => self.synchronized_checks(&roster),
+                false => Some(Vec::new()),
             };
             if let Some(checks) = checks {
                 self.aggregation.work = Work::Building(Box::default());
@@ -222,13 +216,7 @@ impl Dkg {
             return effects;
         };
         if synchronized {
-            let all_valid = roster
-                .iter()
-                .all(|member| building.verdicts.get(member) == Some(&true));
-            let publish = all_valid
-                .then(|| self.publish_synchronized_key(roster, keyshares))
-                .flatten();
-            if let Some(publish) = publish {
+            if let Some(publish) = self.publish_synchronized_key(roster, pk_shares) {
                 self.aggregation.work = Work::Aggregating;
                 effects.push(publish);
             }
@@ -255,13 +243,8 @@ impl Dkg {
             }
             return effects;
         }
-        let all_valid = roster
-            .iter()
-            .all(|member| building.verdicts.get(member) == Some(&true));
-        let (true, Some(accumulator)) = (
-            all_valid && filled == roster.len(),
-            building.accumulator.clone(),
-        ) else {
+        let (true, Some(accumulator)) = (filled == roster.len(), building.accumulator.clone())
+        else {
             return effects;
         };
         let folds: Option<Vec<_>> = roster
@@ -275,7 +258,7 @@ impl Dkg {
         effects.push(self.run(DkgWork::AggregateKey {
             committee: self.members.clone(),
             roster,
-            keyshares,
+            pk_shares,
             folds,
             accumulator,
         }));

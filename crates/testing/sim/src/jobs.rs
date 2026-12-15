@@ -38,8 +38,8 @@ pub trait Jobs {
 
 pub struct MockJobs {
     rng: ChaCha8Rng,
-    /// A dealer whose C2a proof fails.
-    faulty: Option<Address>,
+    /// A dealer and its proof that fails.
+    faulty: Option<(Address, ProofType)>,
     /// A node whose decryption shares' C6 proofs fail.
     failing_shares: Option<usize>,
 }
@@ -56,10 +56,10 @@ impl MockJobs {
         }
     }
 
-    /// Mock jobs in which `dealer` deals with a C2a proof that fails.
-    pub fn with_faulty(seed: u64, dealer: Address) -> Self {
+    /// Mock jobs in which `dealer` deals with a `proof_type` proof, its C1 or its C2a, that fails.
+    pub fn with_faulty(seed: u64, dealer: Address, proof_type: ProofType) -> Self {
         Self {
-            faulty: Some(dealer),
+            faulty: Some((dealer, proof_type)),
             ..Self::new(seed)
         }
     }
@@ -115,7 +115,11 @@ impl MockJobs {
                 keys,
                 ..
             }) => {
-                let fails = self.faulty == Some(*dealer);
+                let fails = |proof_type| self.faulty == Some((*dealer, proof_type));
+                let (c1_fails, c2a_fails) = (
+                    fails(ProofType::C1PkGeneration),
+                    fails(ProofType::C2aSkShareComputation),
+                );
                 let pk_share = blob(self.hash());
                 let recipients = committee
                     .iter()
@@ -139,14 +143,17 @@ impl MockJobs {
                     })
                     .collect();
                 let c1 = ZkProof {
-                    public_inputs: vec![pk_share.hash],
+                    public_inputs: vec![match c1_fails {
+                        true => FAILS,
+                        false => pk_share.hash,
+                    }],
                     ..self.proof()
                 };
                 DkgWorkResult::SharesMade(OwnShares {
                     pk_share,
                     own_share: sealed(self.hash()),
                     c1,
-                    c2a: match fails {
+                    c2a: match c2a_fails {
                         true => ZkProof {
                             public_inputs: vec![FAILS],
                             ..self.proof()
@@ -167,16 +174,22 @@ impl MockJobs {
                     ]
                     .concat(),
                 );
+                let failing = [
+                    (ProofType::C1PkGeneration, &message.c1.proof),
+                    (ProofType::C2aSkShareComputation, &message.c2a.proof),
+                ]
+                .into_iter()
+                .find(|(_, proof)| proof.public_inputs == [FAILS]);
                 DkgWorkResult::SharesChecked {
                     dealer: *dealer,
                     // A synchronized check accuses no one: the dealer's slot stays empty.
-                    verdict: match message.c2a.proof.public_inputs == [FAILS] {
-                        true if synchronized => Verdict::Invalid,
-                        true => Verdict::Fails(fault(
-                            ProofType::C2aSkShareComputation,
-                            &message.c2a.proof,
-                        )),
-                        false => verdict(message.shares.hash == expected),
+                    verdict: match failing {
+                        Some(_) if synchronized => Verdict::Invalid,
+                        Some((proof_type, proof)) => Verdict::Fails(fault(proof_type, proof)),
+                        None => verdict(
+                            message.shares.hash == expected
+                                && message.c1.proof.public_inputs == [message.pk_share.hash],
+                        ),
                     },
                 }
             }
@@ -209,18 +222,6 @@ impl MockJobs {
                 sk_agg_commit: self.hash(),
                 esm_agg_commit: self.hash(),
             }),
-            Work::Dkg(DkgWork::CheckKeyshare {
-                member,
-                threshold_key,
-                keyshare,
-                ..
-            }) => DkgWorkResult::KeyshareChecked {
-                member: *member,
-                verdict: verdict(
-                    keyshare.c1.proof.public_inputs == [keyshare.pk_share.hash]
-                        && threshold_key.is_none_or(|key| key == keyshare.pk_share.hash),
-                ),
-            },
             Work::Dkg(DkgWork::JoinDealer { member, c1, .. }) => {
                 let pk_share = c1.public_inputs.first().copied().unwrap_or_default();
                 DkgWorkResult::DealerJoined(ZkProof {
@@ -291,12 +292,12 @@ impl MockJobs {
             Work::Dkg(DkgWork::PublishKey {
                 committee,
                 roster,
-                keyshares,
+                pk_shares,
                 setup,
                 rows,
                 ..
             }) => {
-                let shares: Vec<B256> = keyshares.iter().map(|share| share.pk_share.hash).collect();
+                let shares: Vec<B256> = pk_shares.iter().map(|share| share.hash).collect();
                 let (public_key, commitment) = committee_key(&shares);
                 // The verifier's layout, `6 + 4H`: the roster's slots from the fifth input, then
                 // its dealer batch, threshold keys, SK and bundle commitments, and the key's.
@@ -337,8 +338,8 @@ impl MockJobs {
                 first: *first,
                 accumulator: self.proof(),
             },
-            Work::Dkg(DkgWork::AggregateKey { keyshares, .. }) => {
-                let shares: Vec<B256> = keyshares.iter().map(|share| share.pk_share.hash).collect();
+            Work::Dkg(DkgWork::AggregateKey { pk_shares, .. }) => {
+                let shares: Vec<B256> = pk_shares.iter().map(|share| share.hash).collect();
                 let (public_key, commitment) = committee_key(&shares);
                 DkgWorkResult::KeyAggregated(AggregatedKey {
                     public_key,

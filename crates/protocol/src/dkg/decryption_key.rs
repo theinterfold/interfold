@@ -236,7 +236,8 @@ impl Dkg {
     }
 
     fn send_keyshare_if_due(&mut self) -> Vec<Effect> {
-        let (Some(roster), Phase::DecryptionKeySent(dealt)) = (self.roster_members(), &self.phase)
+        let (Some(roster), Some(id), Phase::DecryptionKeySent(_)) =
+            (self.roster_members(), self.roster_id(), &self.phase)
         else {
             return Vec::new();
         };
@@ -264,12 +265,9 @@ impl Dkg {
                 .collect();
             return vec![self.fail(DkgFailure::TooFewValidDecryptionKeys, invalid)];
         }
-        let message = KeyshareMessage {
-            pk_share: dealt.pk_share,
-            c1: dealt.c1.clone(),
-        };
+        let message = KeyshareMessage { roster: id };
         self.phase = Phase::KeyshareSent;
-        self.record_keyshare(self.me, message.clone());
+        self.record_keyshare(self.me, message);
         let mut effects = Vec::new();
         if !out.is_empty() {
             let (unfinished, missing) = out

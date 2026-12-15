@@ -443,7 +443,6 @@ impl Work {
             Work::Dkg(DkgWork::CheckEncryptionKey { sender, .. }) => Check::Key(*sender),
             Work::Dkg(DkgWork::CheckShares { dealer, .. }) => Check::Shares(*dealer),
             Work::Dkg(DkgWork::CheckDecryptionKey { member, .. }) => Check::DecryptionKey(*member),
-            Work::Dkg(DkgWork::CheckKeyshare { member, .. }) => Check::Keyshare(*member),
             Work::Decryption(DecryptionWork::CheckShares { member, .. }) => {
                 Check::DecryptionShares(*member)
             }
@@ -464,7 +463,6 @@ impl Work {
             Work::Dkg(DkgWork::MakeDecryptionKey { .. }) => "dkg: make the decryption key",
             Work::Dkg(DkgWork::CheckDecryptionKey { .. }) => "dkg: check a decryption key",
             Work::Dkg(DkgWork::FoldProofs { .. }) => "dkg: fold this node's proofs",
-            Work::Dkg(DkgWork::CheckKeyshare { .. }) => "dkg: check a keyshare",
             Work::Dkg(DkgWork::FoldRoster { .. }) => "dkg: fold roster members' proofs",
             Work::Dkg(DkgWork::AggregateKey { .. }) => "dkg: aggregate the committee key",
             Work::Dkg(DkgWork::JoinDealer { .. }) => "dkg: join this node's dealer proofs",
@@ -500,7 +498,6 @@ impl WorkResult {
             Self::Dkg(DkgWorkResult::DecryptionKeyChecked { member, .. }) => {
                 Check::DecryptionKey(*member)
             }
-            Self::Dkg(DkgWorkResult::KeyshareChecked { member, .. }) => Check::Keyshare(*member),
             Self::Decryption(DecryptionWorkResult::SharesChecked { member, .. }) => {
                 Check::DecryptionShares(*member)
             }
@@ -519,12 +516,10 @@ impl WorkResult {
 pub enum Check {
     /// C0.
     Key(Address),
-    /// C2 and C3, from the dealer.
+    /// C1, C2 and C3, from the dealer.
     Shares(Address),
     /// C4.
     DecryptionKey(Address),
-    /// C1, at the key aggregator.
-    Keyshare(Address),
     /// C6.
     DecryptionShares(Address),
     /// A proof an accusation brings.
@@ -2982,7 +2977,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "ea7f3fdda5efaa9d0e43b2079b3b585a26cee48e838c492fe8daf062c6670b03"
+                    "f0d13b9a4819d77462add64f3153458793a799d126120cc8d3615556eaeb2c9d"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \
@@ -3600,14 +3595,19 @@ mod tests {
             protocol: Protocol::Synchronized,
             ..params(CiphernodesCommitteeSize::Minimum)
         });
-        for (n, expected) in [(1, Classified::Drop), (2, Classified::Fetch)] {
+        for (n, live) in [(1, false), (2, true)] {
+            let expected = |if_live| if live { if_live } else { Classified::Drop };
             let secret_shared = [
-                decryption_key(e3(1), n, n),
-                keyshare(e3(1), n, n),
-                fold(e3(1), n, slot(n), n),
+                (decryption_key(e3(1), n, n), Classified::Fetch),
+                // A keyshare carries no blob, so a live member's is taken at once.
+                (
+                    keyshare(e3(1), n, B256::repeat_byte(n as u8)),
+                    Classified::Deliver,
+                ),
+                (fold(e3(1), n, slot(n), n), Classified::Fetch),
             ];
-            for sent in secret_shared {
-                assert_eq!(classified(&node, sent), expected, "operator {n}");
+            for (sent, if_live) in secret_shared {
+                assert_eq!(classified(&node, sent), expected(if_live), "operator {n}");
             }
             let setup = crate::dkg::SetupMessage {
                 join: proof(0x5e),
@@ -3617,7 +3617,11 @@ mod tests {
                 message(n, DkgMessage::Join(proof(0x10))),
                 message(n, DkgMessage::Setup(setup)),
             ] {
-                assert_eq!(classified(&synchronized, sent), expected, "operator {n}");
+                assert_eq!(
+                    classified(&synchronized, sent),
+                    expected(Classified::Fetch),
+                    "operator {n}"
+                );
             }
         }
     }

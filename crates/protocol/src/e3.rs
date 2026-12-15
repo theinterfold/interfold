@@ -553,10 +553,9 @@ impl E3 {
                 Some(accusations.waits_until(*proof_type, proof))
             }
             (_, Some(accusations)) => Some(accusations.reporting_ends()),
-            (
-                Check::Key(_) | Check::Shares(_) | Check::DecryptionKey(_) | Check::Keyshare(_),
-                None,
-            ) => self.dkg.as_ref().map(|dkg| dkg.counts_until(check)),
+            (Check::Key(_) | Check::Shares(_) | Check::DecryptionKey(_), None) => {
+                self.dkg.as_ref().map(|dkg| dkg.counts_until(check))
+            }
             (Check::DecryptionShares(_), None) => self.decryption_window_end(),
             (Check::Accused(..), None) => None,
         }
@@ -1168,7 +1167,6 @@ fn fault_of(result: &WorkResult) -> Option<(Address, Fault)> {
         }
         WorkResult::Dkg(DkgWorkResult::SharesChecked { dealer, verdict }) => (dealer, verdict),
         WorkResult::Dkg(DkgWorkResult::DecryptionKeyChecked { member, verdict })
-        | WorkResult::Dkg(DkgWorkResult::KeyshareChecked { member, verdict })
         | WorkResult::Decryption(DecryptionWorkResult::SharesChecked { member, verdict }) => {
             (member, verdict)
         }

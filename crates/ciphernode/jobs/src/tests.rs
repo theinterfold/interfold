@@ -17,7 +17,7 @@ use e3_fhe_params::BfvProfile;
 use e3_protocol::{
     accusation::Verdict,
     decryption::{DecryptionWork, DecryptionWorkResult, Plan, SharesMessage as DecryptionShares},
-    dkg::{DkgWork, DkgWorkResult, KeyshareMessage, OwnKey, OwnShares, SharesMessage},
+    dkg::{DkgWork, DkgWorkResult, OwnKey, OwnShares, SharesMessage},
     node::{CryptoParams, Job, Protocol, Work, WorkResult},
     proof::SignedProof,
     BlobRef, E3Id,
@@ -269,6 +269,7 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
         SharesMessage {
             recipient: members[recipient],
             pk_share: dealt[dealer].pk_share,
+            c1: unsigned(dealt[dealer].c1.clone()),
             shares: shares.shares.expect("every member has a key"),
             c2a: unsigned(dealt[dealer].c2a.clone()),
             c2b: dealt[dealer].c2b.clone().map(unsigned),
@@ -314,6 +315,28 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
             verdict: Verdict::Invalid
         }
     );
+    // Every proof holds, but the public-key share is another dealer's: the C1 does not prove it.
+    let another_pk_share = SharesMessage {
+        pk_share: dealt[2].pk_share,
+        ..message(0, 1)
+    };
+    let tampered = dkg(
+        &runners[1],
+        DkgWork::CheckShares {
+            dealer: members[0],
+            committee: members.clone(),
+            secret: keys[1].secret,
+            own_key: keys[1].proof.clone(),
+            message: Box::new(another_pk_share),
+        },
+    );
+    assert_eq!(
+        tampered,
+        DkgWorkResult::SharesChecked {
+            dealer: members[0],
+            verdict: Verdict::Invalid
+        }
+    );
 
     // The roster is the first two members; each sums the other's shares and its own.
     let roster = [0, 1];
@@ -344,37 +367,16 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
         })
         .collect();
 
-    let keyshares: Vec<KeyshareMessage> = roster
+    let pk_shares = roster
         .iter()
-        .map(|&member| KeyshareMessage {
-            pk_share: dealt[member].pk_share,
-            c1: unsigned(dealt[member].c1.clone()),
-        })
+        .map(|&member| dealt[member].pk_share)
         .collect();
-    for keyshare in &keyshares {
-        let checked = dkg(
-            &runners[2],
-            DkgWork::CheckKeyshare {
-                member: members[0],
-                committee: members.clone(),
-                threshold_key: None,
-                keyshare: Box::new(keyshare.clone()),
-            },
-        );
-        assert_eq!(
-            checked,
-            DkgWorkResult::KeyshareChecked {
-                member: members[0],
-                verdict: Verdict::Valid
-            }
-        );
-    }
     let key = match dkg(
         &runners[2],
         DkgWork::AggregateKey {
             committee: members.clone(),
             roster: roster.iter().map(|member| members[*member]).collect(),
-            keyshares,
+            pk_shares,
             folds: Vec::new(),
             accumulator: e3_protocol::proof::ZkProof {
                 data: BlobRef::of(b"accumulator"),
@@ -588,7 +590,7 @@ fn a_proof_larger_than_a_place_runs_alone_where_the_memory_holds_it() {
         work: Work::Dkg(DkgWork::AggregateKey {
             committee: Vec::new(),
             roster: Vec::new(),
-            keyshares: Vec::new(),
+            pk_shares: Vec::new(),
             folds: Vec::new(),
             accumulator: ZkProof {
                 data: BlobRef::of(&[0]),
@@ -638,6 +640,7 @@ fn c3_proofs_must_name_this_node_s_key_and_its_rows() {
         let message = SharesMessage {
             recipient: Address::repeat_byte(1),
             pk_share: BlobRef::of(&[1]),
+            c1: unsigned(proof(Vec::new())),
             shares: BlobRef::of(&[2]),
             c2a: unsigned(c2a.clone()),
             c2b: Some(unsigned(c2b.clone())),
