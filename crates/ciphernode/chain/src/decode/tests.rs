@@ -69,6 +69,25 @@ fn a_request_is_read_with_the_parts_its_transaction_logged_first() {
     assert!(*owner_cap);
 }
 
+/// The decoder reads every committee size the committee crate defines, so a new size such as
+/// Medium needs no second table here.
+#[test]
+fn a_request_for_any_supported_committee_size_is_read() {
+    for size in CiphernodesCommitteeSize::ALL {
+        let mut contracts = contracts();
+        contracts.crypto_configs = HashSet::from([(1, size, CONFIG)]);
+        let mut logs = request(CONFIG);
+        let mut requested = e3_requested(CONFIG);
+        requested.e3.committeeSize = size as u8;
+        logs[2] = log(contracts.interfold, &requested, 1, 2);
+        let decoded = decode(&contracts, &logs).unwrap();
+        let [Decoded::Read(PendingRead::Request { params, .. })] = decoded.as_slice() else {
+            panic!("a {size} request read, got {decoded:?}");
+        };
+        assert_eq!(params.committee_size, size);
+    }
+}
+
 #[test]
 fn a_request_for_another_crypto_configuration_is_skipped() {
     let other = request(B256::repeat_byte(0xdd));

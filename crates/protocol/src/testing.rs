@@ -344,12 +344,12 @@ pub fn keyshare_checked(e3: E3Id, member: u64, valid: bool) -> Input {
     })
 }
 
-/// One step of the roster's fold finished.
-pub fn roster_folded(e3: E3Id, slot: u32, fill: u8) -> Input {
+/// The step of the roster's fold from slot `first` finished.
+pub fn roster_folded(e3: E3Id, first: u32, fill: u8) -> Input {
     Input::Job(JobDone {
         e3,
         result: WorkResult::Dkg(DkgWorkResult::RosterFolded {
-            slot,
+            first,
             accumulator: proof(fill),
         }),
     })

@@ -248,21 +248,21 @@
         {
           "name": "ServerInfo",
           "what": "the control port of a running node, as found by connect_daemon",
-          "ref": "crates/ciphernode/daemon-server/src/lib.rs@21@pub struct ServerInfo {"
+          "ref": "crates/ciphernode/daemon-server/src/lib.rs@34@pub struct ServerInfo {"
         }
       ],
       "read_first": [
         {
           "why": "the probe that decides whether a node is running",
-          "ref": "crates/ciphernode/daemon-server/src/lib.rs@25@pub async fn connect_daemon(maybe_config: Option<&NodeConfig>)"
+          "ref": "crates/ciphernode/daemon-server/src/lib.rs@38@pub async fn connect_daemon(maybe_config: Option<&NodeConfig>)"
         },
         {
           "why": "the server side: one task per connection, one command per request",
-          "ref": "crates/ciphernode/daemon-server/src/lib.rs@58@pub async fn start_daemon_server<F, Fut>(tcp_port: u16, handler: F)"
+          "ref": "crates/ciphernode/daemon-server/src/lib.rs@71@pub async fn start_daemon_server<F, Fut>(tcp_port: u16, handler: F)"
         },
         {
           "why": "the client side: post the command, print the reply lines",
-          "ref": "crates/ciphernode/daemon-server/src/lib.rs@38@pub async fn run_on_daemon<T: Serialize>("
+          "ref": "crates/ciphernode/daemon-server/src/lib.rs@52@pub async fn run_on_daemon<T: Serialize>("
         },
         {
           "why": "where a node starts its control server and runs forwarded commands",
@@ -273,22 +273,22 @@
         {
           "pattern": "generic-where",
           "note": "the handler is a generic Fn(String) returning a future, bounded to 'static",
-          "ref": "crates/ciphernode/daemon-server/src/lib.rs@60@F: Fn(String) -> Fut + 'static,"
+          "ref": "crates/ciphernode/daemon-server/src/lib.rs@73@F: Fn(String) -> Fut + 'static,"
         },
         {
           "pattern": "result-question-mark",
           "note": "request parsing propagates read errors with ?",
-          "ref": "crates/ciphernode/daemon-server/src/lib.rs@103@buf_reader.read_line(&mut line).await?;"
+          "ref": "crates/ciphernode/daemon-server/src/lib.rs@140@head.read_line(&mut line).await?;"
         },
         {
           "pattern": "arc-shared",
           "note": "the handler is wrapped in an Arc so every connection task can use it",
-          "ref": "crates/ciphernode/daemon-server/src/lib.rs@71@let handler = Arc::new(handler);"
+          "ref": "crates/ciphernode/daemon-server/src/lib.rs@84@let handler = Arc::new(handler);"
         },
         {
           "pattern": "async-await",
           "note": "the client call is async and awaits the HTTP post",
-          "ref": "crates/ciphernode/daemon-server/src/lib.rs@38@pub async fn run_on_daemon<T: Serialize>("
+          "ref": "crates/ciphernode/daemon-server/src/lib.rs@52@pub async fn run_on_daemon<T: Serialize>("
         }
       ],
       "depends_on": ["e3-console", "e3-ciphernode-config"],

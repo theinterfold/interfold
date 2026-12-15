@@ -122,18 +122,4 @@ mod tests {
             .contains("test-only-skip-proof-aggregation"));
         assert!(validate_proof_aggregation_mode(false).is_ok());
     }
-
-    #[actix::test]
-    async fn projection_pipeline_failure_reaches_the_cli_exit_watch() -> Result<()> {
-        let system = e3_event_system::EventSystem::new().with_fresh_bus();
-        let mut health = system.failure_receiver();
-        let bus = system.handle()?.enable("projection-health");
-        bus.fail_event_pipeline("unsupported synchronized authority version");
-        assert_eq!(
-            wait_for_persistence_failure(&mut health).await?,
-            "unsupported synchronized authority version"
-        );
-        bus.publish_shutdown_and_wait().await?;
-        Ok(())
-    }
 }

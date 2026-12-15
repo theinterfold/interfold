@@ -58,6 +58,11 @@ pub(crate) fn dkg_params(params: &CryptoParams) -> Result<Arc<BfvParameters>, Jo
     Ok(profile(params)?.dkg_parameters().build_arc())
 }
 
+/// C0's configuration: the request's DKG parameters, which prove a key and check what it commits to.
+pub(crate) fn c0_config(params: &CryptoParams) -> Result<e3_zk_config::dkg::pk::Configs, JobError> {
+    e3_zk_config::dkg::pk::Configs::new(&dkg_params(params)?).map_err(JobError::crypto)
+}
+
 pub(crate) fn config(params: &CryptoParams) -> Result<TrBFVConfig, JobError> {
     let committee = params.committee_size.values();
     let threshold = threshold_params(params)?;

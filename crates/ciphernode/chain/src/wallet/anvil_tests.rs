@@ -23,7 +23,7 @@ fn call(byte: u8) -> Call {
         label: "test",
         to: Address::repeat_byte(0x77),
         data: Bytes::from(vec![byte]),
-        gas_multiplier: 1,
+        headroom: 0,
     }
 }
 

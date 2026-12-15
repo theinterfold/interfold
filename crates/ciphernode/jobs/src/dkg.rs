@@ -43,10 +43,10 @@ use e3_trbfv::{
 };
 use e3_zk_config::{CircuitName, CircuitVariant, DkgInputType};
 use e3_zk_prover::{
-    extract_node_fold_agg_commits, generate_nodes_fold_step, prove_dkg_aggregation,
-    prove_node_dkg_fold, DkgAggregationInput, DkgShareDecryptionCircuit, NodeDkgFoldInput,
-    PkAggregationCircuit, PkCircuit, PkGenerationCircuit, Provable, ShareComputationCircuit,
-    ShareEncryptionCircuit,
+    extract_node_fold_agg_commits, generate_nodes_fold_step, nodes_fold_step_len,
+    prove_dkg_aggregation, prove_node_dkg_fold, DkgAggregationInput, DkgShareDecryptionCircuit,
+    NodeDkgFoldInput, PkAggregationCircuit, PkCircuit, PkGenerationCircuit, Provable,
+    ShareComputationCircuit, ShareEncryptionCircuit,
 };
 use e3_zk_witness::{
     compute_dkg_pk_commitment_from_public_key_bytes, compute_pk_commitment_from_keyshare_bytes,
@@ -66,6 +66,9 @@ use ndarray::Array2;
 use num_bigint::BigInt;
 use rayon::prelude::*;
 use std::{collections::BTreeMap, sync::Arc};
+
+/// A C3 statement: what it proves, the recipient's slot, the share row, and its encryption.
+type C3Statement<'a> = (ProofType, usize, usize, &'a BfvEncryptionWitness);
 
 impl<B: Blobs> Jobs<'_, B> {
     pub(crate) fn run_dkg(
@@ -131,13 +134,19 @@ impl<B: Blobs> Jobs<'_, B> {
                 verdict: self.check_keyshare(params, keyshare)?,
             },
             DkgWork::FoldRoster {
-                slot,
+                first,
                 slots,
-                fold,
+                folds,
                 accumulator,
             } => DkgWorkResult::RosterFolded {
-                slot: *slot,
-                accumulator: self.fold_roster(params, *slot, *slots, fold, accumulator.as_ref())?,
+                first: *first,
+                accumulator: self.fold_roster(
+                    params,
+                    *first,
+                    *slots,
+                    folds,
+                    accumulator.as_ref(),
+                )?,
             },
             DkgWork::AggregateKey {
                 committee,
@@ -179,8 +188,7 @@ impl<B: Blobs> Jobs<'_, B> {
         let Some(prover) = self.prover() else {
             return placeholder::proof(&self.blobs, ProofType::C0PkBfv, &public.to_bytes());
         };
-        let dkg = trbfv::dkg_params(params)?;
-        let config = e3_zk_config::dkg::pk::Configs::new(&dkg).map_err(JobError::crypto)?;
+        let config = trbfv::c0_config(params)?;
         self.prove(prover, params, PkCircuit, &config, public, "c0")
     }
 
@@ -200,12 +208,10 @@ impl<B: Blobs> Jobs<'_, B> {
             return Ok(placeholder::verdict(committed));
         };
         self.checked(prover, params, [(ProofType::C0PkBfv, proof)], || {
-            let commitment = compute_dkg_pk_commitment_from_public_key_bytes(
-                &bytes,
-                trbfv::threshold_preset(params)?,
-            )
-            .ok()
-            .map(B256::from);
+            let commitment =
+                compute_dkg_pk_commitment_from_public_key_bytes(&bytes, &trbfv::c0_config(params)?)
+                    .ok()
+                    .map(B256::from);
             Ok(decodes
                 && commitment.is_some()
                 && proofs::field(proof, CircuitName::PkBfv, "pk_commitment") == commitment)
@@ -236,6 +242,7 @@ impl<B: Blobs> Jobs<'_, B> {
                 crp: trbfv::crp(params)?,
                 lambda: trbfv::lambda(params)?,
                 num_ciphertexts: trbfv::ciphertexts(params)?,
+                synchronized: None,
             },
         )
         .map_err(JobError::crypto)?;
@@ -244,7 +251,7 @@ impl<B: Blobs> Jobs<'_, B> {
             self.cipher,
             GenEsiSssRequest {
                 trbfv_config: config,
-                e_sm_raw: generated.e_sm_raw.clone(),
+                e_sm_raw: smudging_noise(&generated)?.clone(),
             },
         )
         .map_err(JobError::crypto)?;
@@ -295,7 +302,9 @@ impl<B: Blobs> Jobs<'_, B> {
         let c3_config =
             e3_zk_config::dkg::share_encryption::Configs::new(&dkg).map_err(JobError::crypto)?;
         let recipients = || {
-            committee
+            // Each other member's ciphertexts, and its share rows' C3 statements: each row's
+            // ciphertext encrypts that row under the member's key.
+            let prepared = committee
                 .par_iter()
                 .enumerate()
                 .filter(|(_, member)| **member != dealer)
@@ -318,64 +327,71 @@ impl<B: Blobs> Jobs<'_, B> {
                         true => Some(self.blobs.put(&bytes)?),
                         false => None,
                     };
-                    // C3: each share row's ciphertext encrypts that row under the recipient's key.
-                    let prove =
-                        |proof_type: ProofType, row: usize, witness: &BfvEncryptionWitness| {
-                            let Some(prover) = self.prover() else {
-                                return placeholder::proof(&self.blobs, proof_type, &bytes);
-                            };
-                            let data = ShareEncryptionCircuitData {
-                                plaintext: Plaintext::try_encode(
-                                    &witness.share_row,
-                                    Encoding::poly(),
-                                    &dkg,
-                                )
-                                .map_err(JobError::crypto)?,
-                                ciphertext: witness.ciphertext.clone(),
-                                public_key: recipient_keys[slot].clone(),
-                                u_rns: witness.u_rns.clone(),
-                                e0_rns: witness.e0_rns.clone(),
-                                e1_rns: witness.e1_rns.clone(),
-                            };
-                            let work = format!("{proof_type:?}-{slot}-{row}");
-                            self.prove(
-                                prover,
-                                params,
-                                ShareEncryptionCircuit,
-                                &c3_config,
-                                &data,
-                                &work,
-                            )
-                        };
-                    let c3 = |proof_type, witnesses: Vec<&BfvEncryptionWitness>| {
-                        witnesses
-                            .into_par_iter()
-                            .enumerate()
-                            .map(|(row, witness)| prove(proof_type, row, witness))
-                            .collect::<Result<Vec<_>, _>>()
-                    };
-                    let (c3a, c3b) = rayon::join(
-                        || {
-                            c3(
-                                ProofType::C3aSkShareEncryption,
-                                sk_witnesses[slot].iter().collect(),
-                            )
-                        },
-                        || {
-                            let rows = esi_witnesses.iter().flat_map(|esi| &esi[slot]);
-                            c3(ProofType::C3bESmShareEncryption, rows.collect())
-                        },
-                    );
-                    Ok((
-                        *member,
-                        RecipientShares {
-                            shares,
-                            c3a: c3a?,
-                            c3b: c3b?,
-                        },
-                    ))
+                    Ok((*member, slot, bytes, shares))
                 })
-                .collect::<Result<BTreeMap<_, _>, JobError>>()
+                .collect::<Result<Vec<_>, JobError>>()?;
+            let statements: Vec<C3Statement> = prepared
+                .iter()
+                .flat_map(|(_, slot, ..)| {
+                    let c3a = sk_witnesses[*slot]
+                        .iter()
+                        .enumerate()
+                        .map(|(row, witness)| {
+                            (ProofType::C3aSkShareEncryption, *slot, row, witness)
+                        });
+                    let esi = esi_witnesses.iter().flat_map(|esi| &esi[*slot]);
+                    let c3b = esi.enumerate().map(|(row, witness)| {
+                        (ProofType::C3bESmShareEncryption, *slot, row, witness)
+                    });
+                    c3a.chain(c3b)
+                })
+                .collect();
+            let recipient = |slot: usize| prepared.iter().find(|(_, s, ..)| *s == slot);
+            let proofs = match self.prover() {
+                Some(prover) => self.prove_small(
+                    prover,
+                    params,
+                    ShareEncryptionCircuit,
+                    &c3_config,
+                    &statements,
+                    |(proof_type, slot, row, _)| format!("{proof_type:?}-{slot}-{row}"),
+                    |(_, slot, _, witness)| {
+                        Ok(ShareEncryptionCircuitData {
+                            plaintext: Plaintext::try_encode(
+                                &witness.share_row,
+                                Encoding::poly(),
+                                &dkg,
+                            )
+                            .map_err(JobError::crypto)?,
+                            ciphertext: witness.ciphertext.clone(),
+                            public_key: recipient_keys[*slot].clone(),
+                            u_rns: witness.u_rns.clone(),
+                            e0_rns: witness.e0_rns.clone(),
+                            e1_rns: witness.e1_rns.clone(),
+                        })
+                    },
+                )?,
+                None => statements
+                    .iter()
+                    .map(|(proof_type, slot, ..)| {
+                        let (_, _, bytes, _) = recipient(*slot).expect("a statement's recipient");
+                        placeholder::proof(&self.blobs, *proof_type, bytes)
+                    })
+                    .collect::<Result<_, _>>()?,
+            };
+            // The proofs come in the statements' order: each recipient's C3a rows, then its C3b.
+            let mut proofs = proofs.into_iter();
+            let recipients = prepared.iter().map(|(member, slot, _, shares)| {
+                let c3a = sk_witnesses[*slot].len();
+                let c3b = esi_witnesses.iter().map(|esi| esi[*slot].len()).sum();
+                let shares = RecipientShares {
+                    shares: shares.clone(),
+                    c3a: proofs.by_ref().take(c3a).collect(),
+                    c3b: proofs.by_ref().take(c3b).collect(),
+                };
+                (*member, shares)
+            });
+            Ok::<_, JobError>(recipients.collect::<BTreeMap<_, _>>())
         };
         let dealing = || match self.prover() {
             Some(prover) => self.prove_dealing(prover, params, &generated, &sk_sss, &esi_sss),
@@ -431,7 +447,7 @@ impl<B: Blobs> Jobs<'_, B> {
             .map_err(JobError::crypto)?;
         let eek = try_poly_ntt_from_bytes(&raw(&generated.eek_raw)?, &threshold)
             .map_err(JobError::crypto)?;
-        let e_sm = try_poly_pb_from_bytes(&raw(&generated.e_sm_raw)?, &threshold)
+        let e_sm = try_poly_pb_from_bytes(&raw(smudging_noise(generated)?)?, &threshold)
             .map_err(JobError::crypto)?;
         let pk0_share = try_poly_ntt_from_bytes(&generated.pk0_share_raw, &threshold)
             .map_err(JobError::crypto)?;
@@ -894,42 +910,46 @@ impl<B: Blobs> Jobs<'_, B> {
         })
     }
 
-    /// One step of the roster's fold: `fold` goes into `slot` of the accumulator.
+    /// One step of the roster's fold: `folds` go into the slots from `first` of the accumulator.
     fn fold_roster(
         &self,
         params: &CryptoParams,
-        slot: u32,
+        first: u32,
         slots: usize,
-        fold: &ZkProof,
+        folds: &[ZkProof],
         accumulator: Option<&ZkProof>,
     ) -> Result<ZkProof, JobError> {
         let Some(prover) = self.prover() else {
             return placeholder::proof(
                 &self.blobs,
                 ProofType::C5PkAggregation,
-                &slot.to_be_bytes(),
+                &first.to_be_bytes(),
             );
         };
-        let fold = proofs::load(&self.blobs, fold, CircuitName::NodeFold)?;
-        // Slot 0 goes into the kernel on its own, so the accumulator of slot 1 is a kernel proof,
-        // which the step verifies with the kernel's key. Every later accumulator is a fold step's.
-        let previous = match slot {
-            1 => CircuitName::NodesFoldKernel,
-            _ => CircuitName::NodesFold,
+        let folds = folds
+            .iter()
+            .map(|fold| proofs::load(&self.blobs, fold, CircuitName::NodeFold))
+            .collect::<Result<Vec<_>, _>>()?;
+        let indices: Vec<u32> = (first..).take(folds.len()).collect();
+        // The first step is the kernel's, so the step after it extends a kernel proof, which it
+        // verifies with the kernel's key. Every later step extends a fold step's proof.
+        let previous = match first as usize == nodes_fold_step_len(0, slots) {
+            true => CircuitName::NodesFoldKernel,
+            false => CircuitName::NodesFold,
         };
         let accumulator = accumulator
             .map(|proof| proofs::load(&self.blobs, proof, previous))
             .transpose()?;
         let (work, artifacts) = (
-            self.work(&format!("roster-fold-{slot}")),
+            self.work(&format!("roster-fold-{first}")),
             self.artifacts(params)?,
         );
         let folded = prover.proving(|zk| {
             generate_nodes_fold_step(
                 zk,
-                &fold,
+                &folds,
+                &indices,
                 accumulator.as_ref(),
-                slot,
                 slots,
                 &work,
                 &artifacts,
@@ -1079,4 +1099,12 @@ pub(crate) fn c3_names_this_node(
             })
     };
     names(&message.c3a, &message.c2a.proof) && names(&message.c3b, &message.c2b.proof)
+}
+
+/// Secret-shared key generation always draws the smudging noise that C1 and C2b prove.
+fn smudging_noise(generated: &GenPkShareAndSkSssResponse) -> Result<&SensitiveBytes, JobError> {
+    generated
+        .e_sm_raw
+        .as_ref()
+        .ok_or_else(|| JobError::crypto("secret-shared key generation returned no smudging noise"))
 }

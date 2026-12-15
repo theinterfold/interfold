@@ -191,8 +191,8 @@ impl MockJobs {
                     data_hash: data_hash(proof),
                 })
             }
-            Work::Dkg(DkgWork::FoldRoster { slot, .. }) => DkgWorkResult::RosterFolded {
-                slot: *slot,
+            Work::Dkg(DkgWork::FoldRoster { first, .. }) => DkgWorkResult::RosterFolded {
+                first: *first,
                 accumulator: self.proof(),
             },
             Work::Dkg(DkgWork::AggregateKey { keyshares, .. }) => {

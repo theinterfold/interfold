@@ -81,9 +81,11 @@ impl Account for FakeAccount {
         }
     }
 
-    async fn send(&self, call: &Call, gas: u64) -> Result<bool, RpcError> {
+    async fn send(&self, call: &Call, estimate: u64) -> Result<bool, RpcError> {
         let mut script = self.0.lock().unwrap();
-        script.sent.push((call.clone(), gas));
+        script
+            .sent
+            .push((call.clone(), call.gas_limit(estimate, u64::MAX)));
         Ok(script.sends.pop_front().unwrap_or(true))
     }
 
@@ -182,7 +184,41 @@ async fn a_call_the_chain_takes_is_sent_once() {
             .abi_encode()
         )
     );
-    assert_eq!(gas, GAS);
+    assert_eq!(gas, GAS + GAS / 4);
+}
+
+#[test]
+fn a_gas_limit_adds_the_call_s_headroom_without_overflow() {
+    let call = |headroom| Call {
+        headroom,
+        ..acknowledgement()
+    };
+    assert_eq!(call(25).gas_limit(329_878, u64::MAX), 412_347);
+    assert_eq!(call(100).gas_limit(329_878, u64::MAX), 659_756);
+    assert_eq!(call(25).gas_limit(u64::MAX, u64::MAX), u64::MAX);
+}
+
+/// EIP-7825: 14M and its quarter would pass the 2^24 cap, so the headroom stops there. An
+/// estimate above the cap still goes out as it is: the chain decides.
+#[test]
+fn a_gas_limit_stays_under_the_transaction_cap() {
+    let call = Call {
+        headroom: 25,
+        ..acknowledgement()
+    };
+    assert_eq!(call.gas_limit(14_000_000, u64::MAX), 1 << 24);
+    assert_eq!(call.gas_limit(17_000_000, u64::MAX), 17_000_000);
+}
+
+/// An account that pays the estimate but not all of the headroom still sends, with what it pays.
+#[test]
+fn a_gas_limit_stays_within_what_the_account_pays() {
+    let call = Call {
+        headroom: 25,
+        ..acknowledgement()
+    };
+    assert_eq!(call.gas_limit(100_000, 110_000), 110_000);
+    assert_eq!(call.gas_limit(100_000, 90_000), 100_000);
 }
 
 #[tokio::test]
@@ -371,7 +407,7 @@ fn acknowledgement() -> Call {
         label: "acknowledgeNodeRelease",
         to: address!("0000000000000000000000000000000000000abc"),
         data: bytes!("01"),
-        gas_multiplier: 2,
+        headroom: 100,
     }
 }
 

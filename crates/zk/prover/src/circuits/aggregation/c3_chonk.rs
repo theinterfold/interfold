@@ -22,7 +22,7 @@ use crate::circuits::vk::{self, VkArtifacts};
 use crate::error::ZkError;
 use crate::prover::ZkProver;
 use crate::witness::CompiledCircuit;
-use e3_events::Proof;
+use crate::Proof;
 use e3_zk_config::{CircuitName, CircuitVariant};
 use serde::Serialize;
 

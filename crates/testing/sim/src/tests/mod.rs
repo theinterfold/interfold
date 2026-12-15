@@ -15,6 +15,7 @@ mod dkg;
 use crate::{Faults, Jobs, MockJobs, Sim};
 use alloy_primitives::{Address, U256};
 use e3_committee::CiphernodesCommitteeSize;
+use e3_fhe_params::BfvProfile;
 use e3_protocol::{
     node::CryptoParams,
     node::{ChainFact, CommitteeSeed},
@@ -95,12 +96,15 @@ fn committee_with<J: Jobs>(size: CiphernodesCommitteeSize, seed: u64, jobs: J) -
     sim
 }
 
-/// A request's parameters with the crypto configuration this build admits for parameter set 0 and
-/// `size`, which real jobs need to find their BFV profile.
+/// A request's parameters for the fast insecure profile, whose configuration real jobs need to
+/// find their BFV parameters.
 fn params(size: CiphernodesCommitteeSize) -> CryptoParams {
-    let base = e3_protocol::testing::params(size);
-    let configs = e3_jobs::crypto_configs().into_iter();
-    let mut matching = configs.filter(|(set, at, _)| (*set, *at) == (base.param_set, size));
-    let (_, _, config) = matching.next().expect("the build admits parameter set 0");
-    CryptoParams { config, ..base }
+    let profile = BfvProfile::SsInsecure64;
+    CryptoParams {
+        param_set: profile.param_set(),
+        config: profile
+            .crypto_config_id(size)
+            .expect("the profile supports the committee"),
+        ..e3_protocol::testing::params(size)
+    }
 }

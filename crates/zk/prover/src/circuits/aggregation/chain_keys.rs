@@ -13,9 +13,9 @@ use crate::circuits::utils::bytes_to_field_strings;
 use crate::circuits::vk;
 use crate::error::ZkError;
 use crate::prover::ZkProver;
+use crate::{CircuitName, CircuitVariant, Proof};
 use ark_bn254::Fr;
 use ark_ff::PrimeField;
-use e3_events::{CircuitName, CircuitVariant, Proof};
 
 /// The chunk circuits a final circuit verifies, in the order its key tree hashes their keys.
 pub fn chunk_circuits(final_circuit: CircuitName) -> Option<&'static [CircuitName]> {

@@ -4,7 +4,6 @@
 use anyhow::{ensure, Context, Result};
 use clap::{Parser, ValueEnum};
 use e3_committee::CiphernodesCommitteeSize;
-use e3_events::Proof;
 use e3_fhe_params::{BfvPreset, BfvProfile};
 use e3_zk_build::synchronized_x3::{build_request_dkg, StagedSources};
 use e3_zk_config::{
@@ -14,6 +13,7 @@ use e3_zk_config::{
         ThresholdShareDecryption as C6,
     },
 };
+use e3_zk_prover::Proof;
 use e3_zk_prover::{
     inputs_json_to_input_map, BBPath, CompiledCircuit, WitnessGenerator, ZkBackend, ZkProver,
 };

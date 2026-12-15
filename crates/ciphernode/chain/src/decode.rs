@@ -382,7 +382,7 @@ impl Decoder<'_> {
     /// committee size this build does not support is skipped.
     fn requested(&mut self, log: &RawLog, event: IInterfold::E3Requested) -> Option<Decoded> {
         let parts = self.requests.remove(&(log.transaction, event.e3Id))?;
-        let size = committee_size(event.e3.committeeSize)?;
+        let size = CiphernodesCommitteeSize::try_from(event.e3.committeeSize).ok()?;
         let config = (event.e3.paramSet, size, event.cryptoConfigId);
         let supported = self.contracts.crypto_configs.contains(&config);
         let (Some(attestation), true) = (parts.attestation, supported) else {
@@ -480,15 +480,6 @@ fn affects_eligibility(parameter: B256) -> bool {
     ]
     .iter()
     .any(|name| parameter == B256::right_padding_from(name.as_bytes()))
-}
-
-fn committee_size(value: u8) -> Option<CiphernodesCommitteeSize> {
-    match value {
-        0 => Some(CiphernodesCommitteeSize::Minimum),
-        1 => Some(CiphernodesCommitteeSize::Micro),
-        2 => Some(CiphernodesCommitteeSize::Small),
-        _ => None,
-    }
 }
 
 /// Checks a stage the node does not use: a value it does not know means the contracts changed.

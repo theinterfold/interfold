@@ -113,9 +113,11 @@ pub trait Provable: Send + Sync {
             )));
         }
 
-        println!(
+        tracing::debug!(
             "Verifying proof for circuit {} with e3_id {} and party_id {}",
-            proof.circuit, e3_id, party_id
+            proof.circuit,
+            e3_id,
+            party_id
         );
         prover.verify_proof_with_variant(proof, e3_id, party_id, variant, artifacts_dir)
     }

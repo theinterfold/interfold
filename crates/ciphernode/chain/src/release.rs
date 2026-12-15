@@ -7,7 +7,7 @@
 //! What the chain asks of this node's release. The registries count an operator active only once
 //! it acknowledged a release the chain accepts.
 
-use crate::{Call, Contracts, RpcError};
+use crate::{writer::REFRESH_HEADROOM, Call, Contracts, RpcError};
 use alloy::providers::Provider;
 use alloy_primitives::{Address, B256};
 use alloy_sol_types::SolCall;
@@ -107,6 +107,6 @@ pub async fn standing<P: Provider>(
         }
         .abi_encode()
         .into(),
-        gas_multiplier: 2,
+        headroom: REFRESH_HEADROOM,
     })))
 }

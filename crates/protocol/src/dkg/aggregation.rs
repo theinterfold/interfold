@@ -6,7 +6,7 @@
 
 //! The committee key (C5). Every member keeps the roster members' keyshares and folds, so any
 //! member can take over as the key aggregator. The aggregator checks every roster member's C1,
-//! folds the members' folds one at a time as they arrive, sums the keyshares into the key, proves
+//! folds the members' folds a step at a time as they arrive, sums the keyshares into the key, proves
 //! C5 with the fold of them, and asks the chain writer to publish it. An aggregator that has
 //! started finishes, even after another member takes over; the chain accepts one key.
 
@@ -27,6 +27,20 @@ use std::collections::BTreeMap;
 /// The key aggregator's budget, from when every roster keyshare is here. It also waits for every
 /// roster member's fold, which can take long to prove.
 const PUBLIC_KEY_BUDGET: UnixSecs = 40 * 60;
+
+/// Node folds that one step of the roster's fold verifies: the nodes-fold circuits'
+/// `NODES_FOLD_LEAVES`.
+const FOLDS_PER_STEP: usize = 3;
+
+/// How many slots the step after the first `filled` of `slots` takes: whole steps of three, except
+/// that a roster that fits in one step splits into one slot and the rest, so a fold step and not
+/// the kernel ends the chain, as key aggregation requires.
+pub fn roster_fold_step(filled: usize, slots: usize) -> usize {
+    match filled {
+        0 if slots <= FOLDS_PER_STEP => 1,
+        _ => FOLDS_PER_STEP.min(slots.saturating_sub(filled)),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Aggregation {
@@ -56,8 +70,8 @@ struct Building {
     /// The fold of the roster's first `filled` slots.
     accumulator: Option<ZkProof>,
     filled: usize,
-    /// One step of the fold runs at a time, and each step needs the one before it.
-    folding: bool,
+    /// The slots of the step that runs. One step runs at a time, and each needs the one before.
+    folding: Option<usize>,
 }
 
 impl Default for Aggregation {
@@ -109,14 +123,14 @@ impl Dkg {
     }
 
     /// A step of the roster's fold finished. A repeated job's second result changes nothing.
-    pub(super) fn roster_folded(&mut self, slot: u32, accumulator: ZkProof) {
+    pub(super) fn roster_folded(&mut self, first: u32, accumulator: ZkProof) {
         let Work::Building(building) = &mut self.aggregation.work else {
             return;
         };
-        if building.folding && slot as usize == building.filled {
+        if let (Some(slots), true) = (building.folding, first as usize == building.filled) {
             building.accumulator = Some(accumulator);
-            building.filled += 1;
-            building.folding = false;
+            building.filled += slots;
+            building.folding = None;
         }
     }
 
@@ -187,17 +201,22 @@ impl Dkg {
             return effects;
         };
         let (filled, folding) = (building.filled, building.folding);
-        if let Some(member) = roster.get(filled).filter(|_| !folding) {
-            if let Some(fold) = self.aggregation.folds.get(member) {
-                let step = DkgWork::FoldRoster {
-                    slot: filled as u32,
+        if filled < roster.len() && folding.is_none() {
+            let step = roster_fold_step(filled, roster.len());
+            let folds: Option<Vec<ZkProof>> = roster[filled..filled + step]
+                .iter()
+                .map(|member| Some(self.aggregation.folds.get(member)?.fold.proof.clone()))
+                .collect();
+            if let Some(folds) = folds {
+                let work = DkgWork::FoldRoster {
+                    first: filled as u32,
                     slots: roster.len(),
-                    fold: fold.fold.proof.clone(),
+                    folds,
                     accumulator: building.accumulator.clone(),
                 };
-                effects.push(self.run(step));
+                effects.push(self.run(work));
                 if let Work::Building(building) = &mut self.aggregation.work {
-                    building.folding = true;
+                    building.folding = Some(step);
                 }
             }
             return effects;

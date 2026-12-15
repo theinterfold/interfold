@@ -336,27 +336,27 @@
         {
           "name": "CommitteePublished log",
           "by": "InterfoldIndexer",
-          "ref": "crates/evm/indexer/src/indexer.rs@674@move |e: CommitteePublished, ctx| async move {"
+          "ref": "crates/evm/indexer/src/indexer.rs@689@move |e: CommitteePublished, ctx| async move {"
         },
         {
           "name": "CommitteePublicKeyChunkPublished log",
           "by": "InterfoldIndexer",
-          "ref": "crates/evm/indexer/src/indexer.rs@686@move |event: CommitteePublicKeyChunkPublished, ctx| async move {"
+          "ref": "crates/evm/indexer/src/indexer.rs@701@move |event: CommitteePublicKeyChunkPublished, ctx| async move {"
         },
         {
           "name": "CiphertextOutputPublished log",
           "by": "InterfoldIndexer",
-          "ref": "crates/evm/indexer/src/indexer.rs@762@self.add_event_handler(move |e: CiphertextOutputPublished, ctx| async move {"
+          "ref": "crates/evm/indexer/src/indexer.rs@777@self.add_event_handler(move |e: CiphertextOutputPublished, ctx| async move {"
         },
         {
           "name": "CiphertextOutputReferencePublished log",
           "by": "InterfoldIndexer",
-          "ref": "crates/evm/indexer/src/indexer.rs@785@move |event: CiphertextOutputReferencePublished, ctx| async move {"
+          "ref": "crates/evm/indexer/src/indexer.rs@800@move |event: CiphertextOutputReferencePublished, ctx| async move {"
         },
         {
           "name": "PlaintextOutputPublished log",
           "by": "InterfoldIndexer",
-          "ref": "crates/evm/indexer/src/indexer.rs@807@self.add_event_handler(move |e: PlaintextOutputPublished, ctx| async move {"
+          "ref": "crates/evm/indexer/src/indexer.rs@822@self.add_event_handler(move |e: PlaintextOutputPublished, ctx| async move {"
         }
       ],
       "emits": [],
@@ -411,19 +411,19 @@
         },
         {
           "why": "construction: reads the chain id, wires the listeners and registers the handlers",
-          "ref": "crates/evm/indexer/src/indexer.rs@572@pub async fn new("
+          "ref": "crates/evm/indexer/src/indexer.rs@587@pub async fn new("
         },
         {
           "why": "opt-in catch-up and cursor, with the reason for the opt-in in the doc",
-          "ref": "crates/evm/indexer/src/indexer.rs@927@pub fn configure_backfill(&self, start_block: Option<u64>, chunk: Option<u64>) {"
+          "ref": "crates/evm/indexer/src/indexer.rs@942@pub fn configure_backfill(&self, start_block: Option<u64>, chunk: Option<u64>) {"
         },
         {
           "why": "committee key handling: the on-chain commitment check before storage",
-          "ref": "crates/evm/indexer/src/indexer.rs@494@if let Err(error) = validate_pk_commitment("
+          "ref": "crates/evm/indexer/src/indexer.rs@509@if let Err(error) = validate_pk_commitment("
         },
         {
           "why": "the live loop: backfill, subscribe, overlap replay, restart on error",
-          "ref": "crates/evm/indexer/src/indexer.rs@1024@pub async fn listen(&self) -> Result<()> {"
+          "ref": "crates/evm/indexer/src/indexer.rs@1039@pub async fn listen(&self) -> Result<()> {"
         }
       ],
       "rust_patterns": [
@@ -440,12 +440,12 @@
         {
           "pattern": "tokio-select",
           "note": "listen() races the event listener, the block listener and the overlap replay, and restarts when one ends",
-          "ref": "crates/evm/indexer/src/indexer.rs@1125@let res = tokio::select! {"
+          "ref": "crates/evm/indexer/src/indexer.rs@1140@let res = tokio::select! {"
         },
         {
           "pattern": "arc-shared",
           "note": "handlers hold a Weak reference to the context, so the context and its listeners can be dropped",
-          "ref": "crates/evm/indexer/src/indexer.rs@620@let ctx_weak = Arc::downgrade(&ctx);"
+          "ref": "crates/evm/indexer/src/indexer.rs@635@let ctx_weak = Arc::downgrade(&ctx);"
         }
       ],
       "depends_on": ["e3-bfv-client", "e3-data-availability", "e3-evm-client", "e3-evm-contracts", "e3-fhe-params"],
@@ -485,19 +485,19 @@
         {
           "name": "request and registerE3Program transactions, sent through send_with_next_nonce",
           "by": "InterfoldContract",
-          "ref": "crates/evm/client/src/contracts.rs@430@let receipt = send_with_next_nonce(contract.request(e3_request), wallet_addr)"
+          "ref": "crates/evm/client/src/contracts.rs@432@let receipt = send_with_next_nonce(contract.request(e3_request), wallet_addr)"
         },
         {
           "name": "publishCiphertextOutput and publishPlaintextOutput transactions, sent through send_with_next_nonce",
           "by": "InterfoldContract",
-          "ref": "crates/evm/client/src/contracts.rs@481@contract.publishCiphertextOutput("
+          "ref": "crates/evm/client/src/contracts.rs@483@contract.publishCiphertextOutput("
         }
       ],
       "state": [
         {
           "name": "nonce reservations per (chain id, account), with the time each was sent",
           "where": "memory",
-          "ref": "crates/evm/client/src/nonce.rs@27@type Reservations = BTreeMap<(u64, Address), BTreeMap<u64, Instant>>;"
+          "ref": "crates/evm/client/src/nonce.rs@51@type Reservations = BTreeMap<(u64, Address), BTreeMap<u64, Instant>>;"
         },
         {
           "name": "live subscription progress flags, read by an owner that keeps a cursor",
@@ -514,7 +514,7 @@
         {
           "name": "InterfoldContract",
           "what": "typed handle to the Interfold contract, read-only or read-write by its marker type",
-          "ref": "crates/evm/client/src/contracts.rs@182@pub struct InterfoldContract<T: ProviderType> {"
+          "ref": "crates/evm/client/src/contracts.rs@184@pub struct InterfoldContract<T: ProviderType> {"
         },
         {
           "name": "EventListener",
@@ -529,17 +529,17 @@
         {
           "name": "InterfoldRead",
           "what": "read-only trait over the Interfold contract: E3 record, stage, failure reason, deadlines and quotes",
-          "ref": "crates/evm/client/src/contracts.rs@85@pub trait InterfoldRead {"
+          "ref": "crates/evm/client/src/contracts.rs@87@pub trait InterfoldRead {"
         },
         {
           "name": "InterfoldWrite",
           "what": "write trait for read-write handles: request, register program, publish outputs",
-          "ref": "crates/evm/client/src/contracts.rs@128@pub trait InterfoldWrite {"
+          "ref": "crates/evm/client/src/contracts.rs@130@pub trait InterfoldWrite {"
         },
         {
           "name": "ProviderType",
           "what": "marker trait; ReadOnly and ReadWrite select the provider behind InterfoldContract",
-          "ref": "crates/evm/client/src/contracts.rs@163@pub trait ProviderType: Clone + Send + Sync + 'static {"
+          "ref": "crates/evm/client/src/contracts.rs@165@pub trait ProviderType: Clone + Send + Sync + 'static {"
         },
         {
           "name": "ThresholdQueue",
@@ -550,11 +550,11 @@
       "read_first": [
         {
           "why": "the Interfold ABI as Rust sees it: the sol! contract with request and publish functions",
-          "ref": "crates/evm/contracts/src/lib.rs@39@interface IInterfold {"
+          "ref": "crates/evm/contracts/src/lib.rs@42@interface IInterfold {"
         },
         {
           "why": "read operations and their trait",
-          "ref": "crates/evm/client/src/contracts.rs@85@pub trait InterfoldRead {"
+          "ref": "crates/evm/client/src/contracts.rs@87@pub trait InterfoldRead {"
         },
         {
           "why": "the log subscription loop; it marks the subscription live so that an owner can replay the gap after it",
@@ -562,7 +562,7 @@
         },
         {
           "why": "the single send path that every transaction helper uses for its nonce",
-          "ref": "crates/evm/client/src/nonce.rs@55@pub async fn send_with_next_nonce<P, D>("
+          "ref": "crates/evm/client/src/nonce.rs@80@pub async fn send_with_next_nonce<P, D>("
         }
       ],
       "rust_patterns": [
@@ -574,7 +574,7 @@
         {
           "pattern": "trait-impl",
           "note": "InterfoldRead is implemented once for every InterfoldContract, whatever its provider type",
-          "ref": "crates/evm/client/src/contracts.rs@291@impl<T: Send + Sync> InterfoldRead for InterfoldContract<T>"
+          "ref": "crates/evm/client/src/contracts.rs@293@impl<T: Send + Sync> InterfoldRead for InterfoldContract<T>"
         },
         {
           "pattern": "tokio-spawn",
@@ -584,7 +584,7 @@
         {
           "pattern": "option-combinators",
           "note": "a missing wallet becomes an error through ok_or_else, then ?",
-          "ref": "crates/evm/client/src/contracts.rs@471@.ok_or_else(|| eyre::eyre!("
+          "ref": "crates/evm/client/src/contracts.rs@473@.ok_or_else(|| eyre::eyre!("
         }
       ],
       "depends_on": ["e3-utils", "e3-evm-contracts", "e3-evm-transactions", "e3-fhe-params"],
@@ -705,7 +705,7 @@
       "read_first": [
         {
           "why": "DKG: the public-key share and the secret Shamir shares",
-          "ref": "crates/bfv/threshold/src/gen_pk_share_and_sk_sss.rs@113@pub fn gen_pk_share_and_sk_sss<R: RngCore + CryptoRng>("
+          "ref": "crates/bfv/threshold/src/gen_pk_share_and_sk_sss.rs@129@pub fn gen_pk_share_and_sk_sss<R: RngCore + CryptoRng>("
         },
         {
           "why": "summing the shares a node collected",
@@ -824,7 +824,7 @@
         {
           "pattern": "unit-test",
           "note": "the encryption round trips are plain #[test] functions",
-          "ref": "crates/bfv/client/src/client.rs@385@fn test_bfv_encrypt_a64() {"
+          "ref": "crates/bfv/client/src/client.rs@434@fn test_bfv_encrypt_a64() {"
         }
       ],
       "depends_on": ["e3-fhe-params", "e3-zk-config", "e3-zk-witness", "e3-polynomial"],

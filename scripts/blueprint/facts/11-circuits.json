@@ -130,7 +130,7 @@
         },
         {
           "why": "the key equation, checked at the Fiat-Shamir point",
-          "ref": "circuits/lib/src/core/threshold/pk_generation.nr@282@Public key equation 1 failed"
+          "ref": "circuits/lib/src/core/threshold/pk_generation.nr@299@Public key equation 1 failed"
         }
       ],
       "rust_patterns": [],
@@ -173,7 +173,7 @@
         {
           "name": "sk_share_computation_final",
           "what": "the C2a statement over a verified chunk chain: the chain dealt C1's sk, and these are its share commitments",
-          "ref": "circuits/lib/src/core/dkg/share_computation_chain.nr@284@pub fn sk_share_computation_final<"
+          "ref": "circuits/lib/src/core/dkg/share_computation_chain.nr@286@pub fn sk_share_computation_final<"
         },
         {
           "name": "Configs",
@@ -188,11 +188,11 @@
         },
         {
           "why": "the final check: the sk commitment opens, the chain dealt that sk, and the chain ends on the returned commitments",
-          "ref": "circuits/lib/src/core/dkg/share_computation_chain.nr@291@assert(outputs[0] == sk_secret_digest(sk_secret), \"Secret consistency check failed\");"
+          "ref": "circuits/lib/src/core/dkg/share_computation_chain.nr@293@assert(outputs[0] == sk_secret_digest(sk_secret), \"Secret consistency check failed\");"
         },
         {
           "why": "the share-at-zero check: every limb of the sk column is the same value, which the chain's secret digest absorbs",
-          "ref": "circuits/lib/src/core/dkg/share_computation_chain.nr@91@fn check_secret_column<"
+          "ref": "circuits/lib/src/core/dkg/share_computation_chain.nr@93@fn check_secret_column<"
         },
         {
           "why": "the parity check: each window of T + 2 shares, weighted by alternating binomial coefficients, is zero modulo each prime",
@@ -239,7 +239,7 @@
         {
           "name": "e_sm_share_computation_final",
           "what": "the C2b statement over a verified chunk chain: the chain dealt C1's e_sm, and these are its share commitments",
-          "ref": "circuits/lib/src/core/dkg/share_computation_chain.nr@298@pub fn e_sm_share_computation_final<"
+          "ref": "circuits/lib/src/core/dkg/share_computation_chain.nr@300@pub fn e_sm_share_computation_final<"
         }
       ],
       "read_first": [
@@ -249,7 +249,7 @@
         },
         {
           "why": "the final check: the noise commitment opens, the chain dealt that noise, and the chain ends on the returned commitments",
-          "ref": "circuits/lib/src/core/dkg/share_computation_chain.nr@310@assert(outputs[0] == e_sm_secret_digest(e_sm_secret), \"Secret consistency check failed\");"
+          "ref": "circuits/lib/src/core/dkg/share_computation_chain.nr@312@assert(outputs[0] == e_sm_secret_digest(e_sm_secret), \"Secret consistency check failed\");"
         },
         {
           "why": "the noise commitment check, after centering each modulus",

@@ -17,6 +17,7 @@ mod roster;
 mod shares;
 mod timing;
 
+pub use aggregation::roster_fold_step;
 pub use attestation::{AttestationContext, FoldAttestation};
 pub use timing::DkgTiming;
 
@@ -249,13 +250,14 @@ pub enum DkgWork {
         committee: Vec<Address>,
         keyshare: Box<KeyshareMessage>,
     },
-    /// Fold one roster member's proof into the roster's accumulator, at `slot` of `slots`. Slots
-    /// follow the roster's order, as the final circuit requires.
+    /// Fold the next roster members' proofs into the roster's accumulator: `folds` go into the
+    /// slots from `first`, of `slots`, [`roster_fold_step`] of them. Slots follow the roster's
+    /// order, as the final circuit requires.
     FoldRoster {
-        slot: u32,
+        first: u32,
         slots: usize,
-        fold: ZkProof,
-        /// The fold of the slots before this one; none for the first.
+        folds: Vec<ZkProof>,
+        /// The fold of the slots before `first`; none for the first step.
         accumulator: Option<ZkProof>,
     },
     /// Sum the roster's public-key shares into the committee key, prove C5, and combine it with
@@ -279,7 +281,7 @@ pub enum DkgWorkResult {
     DecryptionKeyChecked { member: Address, verdict: Verdict },
     ProofsFolded(NodeFold),
     KeyshareChecked { member: Address, verdict: Verdict },
-    RosterFolded { slot: u32, accumulator: ZkProof },
+    RosterFolded { first: u32, accumulator: ZkProof },
     KeyAggregated(AggregatedKey),
 }
 
@@ -566,8 +568,8 @@ impl Dkg {
                 self.keyshare_checked(member, verdict.is_valid());
                 Vec::new()
             }
-            DkgWorkResult::RosterFolded { slot, accumulator } => {
-                self.roster_folded(slot, accumulator);
+            DkgWorkResult::RosterFolded { first, accumulator } => {
+                self.roster_folded(first, accumulator);
                 Vec::new()
             }
             DkgWorkResult::KeyAggregated(key) => self.key_aggregated(key),

@@ -8,7 +8,6 @@ pub(crate) mod records;
 mod report;
 pub(crate) mod selection;
 mod synchronized;
-mod x3_actors;
 
 #[cfg(test)]
 mod tests;
@@ -216,19 +215,13 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         .unwrap_or_else(|| root.join("circuits/benchmarks/config.json"));
     let config: selection::Config = serde_json::from_slice(&fs::read(config_path)?)?;
     let mode = options.mode.as_deref().unwrap_or(&config.mode);
-    if let Ok(profile) = mode.parse::<e3_fhe_params::BfvProfile>() {
-        let selected = profile.for_new_request()?;
-        if selected.is_sync_x3() {
-            return x3_actors::execute(root, options, selected);
-        }
-    }
     if options.candidate.is_some() {
         bail!("--candidate is only for replaying an archived Minimum proof");
     }
     let preset = match mode {
         "insecure" => BfvPreset::InsecureThreshold64,
         "secure" => BfvPreset::SecureThreshold8192,
-        _ => bail!("Unknown benchmark mode {mode}; use insecure, secure, sync-insecure-64 or sync-secure-8192"),
+        _ => bail!("Unknown benchmark mode {mode}; use insecure or secure"),
     };
     let active_path = root.join("circuits/bin/.active-preset.json");
     let active: serde_json::Value = match fs::read(active_path) {
@@ -257,20 +250,6 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         bail!("Unsupported build pair: {preset_name}/{committee_name}");
     }
     let variant = selection::variant(&options.variant)?;
-    if options.command == "request"
-        && (committee != CiphernodesCommitteeSize::Minimum
-            || !options.circuit.is_empty()
-            || options.leaf_only
-            || options.witness_only
-            || options.bench_compile
-            || options.bench_vk
-            || options.skip_gates
-            || options.export_toml
-            || options.artifacts.is_some()
-            || options.variant != "recursive")
-    {
-        bail!("SS request benchmarks the complete Minimum lifecycle with the canonical SS archive; circuit and build options apply to run");
-    }
     let cases = if matches!(options.command.as_str(), "run" | "list") {
         config.select(mode, &options.circuit)?
     } else {
@@ -333,16 +312,13 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         work.path().join("prover"),
     );
     let prover = ZkProver::new(&backend);
-    let mut stamp =
+    let stamp =
         if options.command == "run" && cases.iter().all(|case| *case == selection::Case::Config) {
             // Config has its own compilation provenance, not a runtime archive identity.
             serde_json::Value::Null
         } else {
             artifacts::validate_pair(&artifact_root, preset_name, committee_name)?
         };
-    if options.command == "request" {
-        stamp["manifest_sha256"] = artifacts::digest(&artifact_root.join("checksums.json"))?.into();
-    }
     let noir_pin = noir_pin(root)?;
     let bb_version = run(Command::new(prover.bb_binary()).arg("--version"))?;
     if !e3_zk_build::reports_version(&bb_version, &backend.config.required_bb_version) {

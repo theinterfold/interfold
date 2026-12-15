@@ -48,5 +48,3 @@ pub use proof::{DkgFoldAggCommits, Proof};
 pub use prover::{Cancel, ZkProver};
 pub use traits::Provable;
 pub use witness::{input_map, CompiledCircuit, WitnessGenerator};
-mod retained_journal;
-pub mod synchronized;

@@ -23,9 +23,9 @@
     "id": "B3",
     "supported": true,
     "refs": [
-      "crates/ciphernode/chain/src/writer.rs@330@let data = Registry::submitTicketCall {",
-      "crates/ciphernode/chain/src/writer.rs@392@let data = IInterfold::publishPlaintextOutputCall {",
-      "crates/ciphernode/chain/src/writer.rs@433@let data = ISlashingManager::proposeSlashCall {",
+      "crates/ciphernode/chain/src/writer.rs@353@let data = Registry::submitTicketCall {",
+      "crates/ciphernode/chain/src/writer.rs@415@let data = IInterfold::publishPlaintextOutputCall {",
+      "crates/ciphernode/chain/src/writer.rs@456@let data = ISlashingManager::proposeSlashCall {",
       "crates/ciphernode/chain/src/link.rs@63@pub async fn connect(&self) -> Result<RpcClient, RpcError> {"
     ],
     "line_text": [
@@ -157,7 +157,7 @@
   {
     "id": "B15",
     "supported": true,
-    "refs": ["crates/ciphernode/jobs/src/proofs.rs@104@self.pool.install(|| {"],
+    "refs": ["crates/ciphernode/jobs/src/proofs.rs@124@self.pool.install(|| {"],
     "line_text": ["self.pool.install(|| {"],
     "note": "Proof jobs run on their own bounded thread pool."
   },
@@ -166,9 +166,9 @@
     "supported": true,
     "refs": [
       "crates/ciphernode/jobs/src/lib.rs@198@self.blobs.put_sealed",
-      "crates/ciphernode/jobs/src/proofs.rs@157@store(&self.blobs, &proof)"
+      "crates/ciphernode/jobs/src/proofs.rs@303@store(&self.blobs, proof)"
     ],
-    "line_text": ["Ok(self.blobs.put_sealed(&self.sealed(secret)?)?)", "let proof = store(&self.blobs, &proof)?;"],
+    "line_text": ["Ok(self.blobs.put_sealed(&self.sealed(secret)?)?)", "let proof = store(&self.blobs, proof)?;"],
     "note": "Jobs store their results, sealed secrets and proofs, in the E3's blobs and pass references back."
   }
 ]

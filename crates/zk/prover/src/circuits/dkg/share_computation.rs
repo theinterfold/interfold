@@ -34,9 +34,9 @@ impl Provable for ShareComputationCircuit {
         config: &Self::Config,
         input: &Self::Input,
         e3_id: &str,
-        variant: e3_events::CircuitVariant,
+        variant: crate::CircuitVariant,
         artifacts_dir: &str,
-    ) -> Result<e3_events::Proof, ZkError> {
+    ) -> Result<crate::Proof, ZkError> {
         crate::circuits::aggregation::c2_chain::prove_share_computation_chain(
             prover,
             config,
@@ -53,10 +53,10 @@ impl Provable for ShareComputationCircuit {
     fn verify_with_variant(
         &self,
         prover: &crate::ZkProver,
-        proof: &e3_events::Proof,
+        proof: &crate::Proof,
         e3_id: &str,
         party_id: u64,
-        variant: e3_events::CircuitVariant,
+        variant: crate::CircuitVariant,
         artifacts_dir: &str,
     ) -> Result<bool, ZkError> {
         if !self.valid_circuits().contains(&proof.circuit) {

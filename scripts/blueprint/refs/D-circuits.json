@@ -16,12 +16,12 @@
     "id": "D2",
     "supported": true,
     "refs": [
-      "circuits/bin/recursive_aggregation/c3_fold/src/main.nr@42@verify_honk_proof(inner_vk, inner_proof, c3_public_inputs",
-      "circuits/bin/recursive_aggregation/c3_fold/src/main.nr@51@verify_honk_proof_non_zk(acc_vk, acc_proof",
-      "circuits/bin/recursive_aggregation/c3_fold_kernel/src/main.nr@36@verify_honk_proof(inner_vk, inner_proof, c3_public_inputs",
-      "circuits/bin/recursive_aggregation/c3ab_fold/src/main.nr@36@verify_honk_proof_non_zk(c3a_vk, c3a_proof",
-      "circuits/bin/recursive_aggregation/c3ab_fold/src/main.nr@37@verify_honk_proof_non_zk(c3b_vk, c3b_proof",
-      "crates/zk/prover/src/circuits/aggregation/c3_accumulator.rs@130@if proof.circuit != CircuitName::ShareEncryption {"
+      "circuits/bin/chonk/c3_chonk_app/src/main.nr@27@verify_honk_proof(leaf_vk, proofs[k], c3_public_inputs[k]",
+      "circuits/bin/recursive_aggregation/c3_chonk_tube/src/main.nr@24@std::verify_proof_with_type(",
+      "circuits/bin/recursive_aggregation/c3_chonk_accumulate/src/main.nr@34@verify_rolluphonk_proof(right_vk, right_proof",
+      "circuits/bin/recursive_aggregation/c3ab_fold/src/main.nr@62@verify_root_rolluphonk_proof(c3a_vk, c3a_proof",
+      "circuits/bin/recursive_aggregation/c3ab_fold/src/main.nr@63@verify_root_rolluphonk_proof(c3b_vk, c3b_proof",
+      "crates/zk/prover/src/circuits/aggregation/c3_chonk.rs@78@if proof.circuit != CircuitName::ShareEncryption {"
     ],
     "line_text": [
       "verify_honk_proof(leaf_vk, proofs[k], c3_public_inputs[k], leaf_key_hash);",
@@ -50,10 +50,10 @@
     "id": "D4",
     "supported": true,
     "refs": [
-      "circuits/bin/recursive_aggregation/c6_fold/src/main.nr@43@verify_honk_proof(inner_vk, inner_proof, c6_public_inputs",
-      "circuits/bin/recursive_aggregation/c6_fold/src/main.nr@52@verify_honk_proof_non_zk(acc_vk, acc_proof",
-      "circuits/bin/recursive_aggregation/c6_fold_kernel/src/main.nr@39@verify_honk_proof(inner_vk, inner_proof, c6_public_inputs",
-      "crates/zk/prover/src/circuits/aggregation/c6_accumulator.rs@124@if proof.circuit != CircuitName::ThresholdShareDecryption {"
+      "circuits/bin/chonk/c6_chonk_app/src/main.nr@30@verify_honk_proof(leaf_vk, proofs[k], c6_public_inputs[k]",
+      "circuits/bin/recursive_aggregation/c6_chonk_tube/src/main.nr@22@std::verify_proof_with_type(",
+      "circuits/bin/recursive_aggregation/c6_chonk_root/src/main.nr@30@verify_root_rolluphonk_proof(tube_vk, tube_proofs[k]",
+      "crates/zk/prover/src/circuits/aggregation/c6_chonk.rs@30@if proof.circuit != CircuitName::ThresholdShareDecryption {"
     ],
     "line_text": [
       "verify_honk_proof(leaf_vk, proofs[k], c6_public_inputs[k], leaf_key_hash);",
@@ -120,20 +120,20 @@
     "id": "D9",
     "supported": true,
     "refs": [
-      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@431@e3.pkVerifier.verify(",
+      "packages/interfold-contracts/contracts/lib/DkgPublicationLib.sol@126@e3.pkVerifier.verify(",
       "packages/interfold-contracts/contracts/verifiers/bfv/BfvPkVerifier.sol@152@circuitVerifier.verify(rawProof, publicInputs)",
       "packages/interfold-contracts/contracts/verifiers/bfv/honk/DkgAggregatorVerifier.sol@3285@contract DkgAggregatorVerifier is"
     ],
     "line_text": ["!e3.pkVerifier.verify(", "if (!circuitVerifier.verify(rawProof, publicInputs)) {", "contract DkgAggregatorVerifier is"],
-    "note": "The registry calls e3.pkVerifier (BfvPkVerifier for the BFV scheme), which forwards the proof to its immutable circuitVerifier, the DkgAggregatorVerifier Honk contract."
+    "note": "The registry's publication library calls e3.pkVerifier (BfvPkVerifier for the BFV scheme), which forwards the proof to its immutable circuitVerifier, the DkgAggregatorVerifier Honk contract."
   },
   {
     "id": "D10",
     "supported": true,
     "refs": [
-      "packages/interfold-contracts/contracts/Interfold.sol@488@address(e3.decryptionVerifier),",
-      "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@336@IDecryptionVerifier(verifierAddress).verify(",
-      "packages/interfold-contracts/contracts/verifiers/bfv/BfvDecryptionVerifier.sol@221@circuitVerifier.verify(rawProof, publicInputs)",
+      "packages/interfold-contracts/contracts/Interfold.sol@480@address(e3.decryptionVerifier),",
+      "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@366@IDecryptionVerifier(verifierAddress).verify(",
+      "packages/interfold-contracts/contracts/verifiers/bfv/BfvDecryptionVerifier.sol@223@circuitVerifier.verify(rawProof, publicInputs)",
       "packages/interfold-contracts/contracts/verifiers/bfv/honk/DecryptionAggregatorVerifier.sol@3285@contract DecryptionAggregatorVerifier is"
     ],
     "line_text": [
@@ -171,19 +171,19 @@
     "id": "D13",
     "supported": true,
     "refs": [
-      "crates/ciphernode/jobs/src/dkg.rs@184@PkCircuit, &config, public, \"c0\"",
-      "crates/ciphernode/jobs/src/dkg.rs@475@PkGenerationCircuit, &c1_config, &c1, \"c1\"",
-      "crates/ciphernode/jobs/src/dkg.rs@457@let c2a = ShareComputationCircuitData {",
-      "crates/ciphernode/jobs/src/dkg.rs@462@let c2b = ShareComputationCircuitData {",
-      "crates/ciphernode/jobs/src/dkg.rs@340@let work = format!(\"{proof_type:?}-{slot}-{row}\");",
-      "crates/ciphernode/jobs/src/dkg.rs@728@let (c4a, c4b) = rayon::join("
+      "crates/ciphernode/jobs/src/dkg.rs@192@PkCircuit, &config, public, \"c0\"",
+      "crates/ciphernode/jobs/src/dkg.rs@491@PkGenerationCircuit, &c1_config, &c1, \"c1\"",
+      "crates/ciphernode/jobs/src/dkg.rs@473@let c2a = ShareComputationCircuitData {",
+      "crates/ciphernode/jobs/src/dkg.rs@478@let c2b = ShareComputationCircuitData {",
+      "crates/ciphernode/jobs/src/dkg.rs@357@format!(\"{proof_type:?}-{slot}-{row}\")",
+      "crates/ciphernode/jobs/src/dkg.rs@744@let (c4a, c4b) = rayon::join("
     ],
     "line_text": [
       "self.prove(prover, params, PkCircuit, &config, public, \"c0\")",
       "|| self.prove(prover, params, PkGenerationCircuit, &c1_config, &c1, \"c1\"),",
       "let c2a = ShareComputationCircuitData {",
       "let c2b = ShareComputationCircuitData {",
-      "let work = format!(\"{proof_type:?}-{slot}-{row}\");",
+      "|(proof_type, slot, row, _)| format!(\"{proof_type:?}-{slot}-{row}\"),",
       "let (c4a, c4b) = rayon::join("
     ],
     "note": "Each node's DKG jobs prove C0 PkBfv, C1 PkGeneration, C2 ShareComputation (a and b), C3 ShareEncryption per slot and row, and C4 DkgShareDecryption (a and b)."
@@ -192,9 +192,9 @@
     "id": "D14",
     "supported": true,
     "refs": [
-      "crates/ciphernode/jobs/src/dkg.rs@944@fn aggregate_key(",
-      "crates/ciphernode/jobs/src/dkg.rs@989@prove_with_variant(zk, &c5_config, &c5",
-      "crates/ciphernode/jobs/src/dkg.rs@1009@prove_dkg_aggregation(zk, &input, &work, &artifacts, params.committee_size)"
+      "crates/ciphernode/jobs/src/dkg.rs@964@fn aggregate_key(",
+      "crates/ciphernode/jobs/src/dkg.rs@1009@prove_with_variant(zk, &c5_config, &c5",
+      "crates/ciphernode/jobs/src/dkg.rs@1029@prove_dkg_aggregation(zk, &input, &work, &artifacts, params.committee_size)"
     ],
     "line_text": [
       "fn aggregate_key(",

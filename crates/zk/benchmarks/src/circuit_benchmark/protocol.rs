@@ -22,16 +22,6 @@ pub(crate) struct Configuration {
     pub committee: CiphernodesCommitteeSize,
 }
 
-pub(super) enum Input<'a> {
-    SsActors,
-    X3Actors {
-        profile: e3_fhe_params::BfvProfile,
-        request_pins: &'a serde_json::Value,
-        test: &'a str,
-    },
-    SavedSs(&'a serde_json::Value),
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct Outcome {
     pub measurement: Stage,
@@ -54,26 +44,6 @@ impl Outcome {
         self.measurement.finish(start.elapsed(), &result);
         self.error = result.as_ref().err().map(|error| format!("{error:#}"));
         result
-    }
-
-    fn actor_export(
-        &mut self,
-        command: &mut Command,
-        output: &Path,
-        validate: impl FnOnce(&serde_json::Value) -> Result<()>,
-    ) -> Result<FoldedArtifacts> {
-        self.execute(command, &output.join("integration.log"))?;
-        let export = read_json(&output.join("integration_summary.json")).and_then(|document| {
-            validate(&document)?;
-            if summary(&document)["benchmark_config"]["proof_aggregation_enabled"] != true {
-                bail!("Integration export has proof aggregation disabled");
-            }
-            folded(&document)
-        });
-        if let Err(error) = &export {
-            self.export_failure(error);
-        }
-        export
     }
 }
 
@@ -337,6 +307,7 @@ fn collect(
     let result = (|| -> Result<()> {
         results.artifact_stamp = validate_active(root, cfg)?;
         let artifacts = folded(document)?;
+        write_json(&output.join("integration_summary.json"), summary(document))?;
         results
             .artifacts
             .insert("dkg".into(), artifact_measures(&artifacts.dkg_aggregator)?);
@@ -344,7 +315,6 @@ fn collect(
             "dec".into(),
             artifact_measures(&artifacts.decryption_aggregator)?,
         );
-        write_json(&output.join("integration_summary.json"), summary(document))?;
         let folded_path = output.join("folded_artifacts.json");
         write_json(
             &folded_path,

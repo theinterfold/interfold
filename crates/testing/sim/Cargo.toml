@@ -19,3 +19,4 @@ tokio = { workspace = true }
 
 [dev-dependencies]
 e3-committee = { workspace = true }
+e3-fhe-params = { workspace = true, features = ["abi-encoding"] }

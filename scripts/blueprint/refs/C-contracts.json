@@ -2,23 +2,23 @@
   {
     "id": "C1",
     "supported": true,
-    "refs": ["packages/interfold-contracts/contracts/Interfold.sol@413@requestCommittee("],
+    "refs": ["packages/interfold-contracts/contracts/Interfold.sol@405@requestCommittee("],
     "line_text": ["dependencies.registry.requestCommittee("],
     "note": "Interfold.request calls dependencies.registry.requestCommittee, and that registry is an ICiphernodeRegistry."
   },
   {
     "id": "C2",
     "supported": true,
-    "refs": ["packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@763@onCommitteeFinalized("],
+    "refs": ["packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@733@onCommitteeFinalized("],
     "line_text": ["_interfoldFor(e3Id).onCommitteeFinalized(e3Id);"],
     "note": "finalizeCommittee calls _interfoldFor(e3Id).onCommitteeFinalized once it marks the committee Finalized."
   },
   {
     "id": "C3",
     "supported": true,
-    "refs": ["packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@391@onCommitteePublished("],
-    "line_text": ["_interfoldFor(e3Id).onCommitteePublished(e3Id, pkCommitment);"],
-    "note": "publishCommittee calls _interfoldFor(e3Id).onCommitteePublished after the DKG anchors are stored."
+    "refs": ["packages/interfold-contracts/contracts/lib/DkgPublicationLib.sol@93@context.controller.onCommitteePublished("],
+    "line_text": ["context.controller.onCommitteePublished("],
+    "note": "publishCommittee runs DkgPublicationLib.publishSecretShared, which calls the controller's onCommitteePublished after it stores the DKG anchors."
   },
   {
     "id": "C4",
@@ -31,8 +31,8 @@
     "id": "C5",
     "supported": true,
     "refs": [
-      "packages/interfold-contracts/contracts/Interfold.sol@430@InterfoldLifecycle.publishCiphertext(",
-      "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@530@e3.e3Program.verify("
+      "packages/interfold-contracts/contracts/Interfold.sol@422@InterfoldLifecycle.publishCiphertext(",
+      "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@560@e3.e3Program.verify("
     ],
     "line_text": ["InterfoldLifecycle.publishCiphertext(", "e3.e3Program.verify("],
     "note": "publishCiphertext reaches e3Program.verify through _isValidCiphertextHash, after the ciphertext verifier check."
@@ -41,8 +41,8 @@
     "id": "C6",
     "supported": true,
     "refs": [
-      "packages/interfold-contracts/contracts/Interfold.sol@472@_verifyPlaintext(e3Id",
-      "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@336@IDecryptionVerifier(verifierAddress).verify("
+      "packages/interfold-contracts/contracts/Interfold.sol@464@_verifyPlaintext(e3Id",
+      "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@366@IDecryptionVerifier(verifierAddress).verify("
     ],
     "line_text": ["_verifyPlaintext(e3Id, keccak256(plaintextOutput), proof);", "!IDecryptionVerifier(verifierAddress).verify("],
     "note": "publishPlaintextOutput calls _verifyPlaintext, which runs InterfoldLifecycle.verifyPlaintext and then the decryption verifier's verify."
@@ -51,19 +51,19 @@
     "id": "C7",
     "supported": true,
     "refs": [
-      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@380@_verifyAndStoreDkgAnchors(",
-      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@431@e3.pkVerifier.verify("
+      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@385@DkgPublicationLib.publishSecretShared(",
+      "packages/interfold-contracts/contracts/lib/DkgPublicationLib.sol@126@e3.pkVerifier.verify("
     ],
-    "line_text": ["_verifyAndStoreDkgAnchors(", "!e3.pkVerifier.verify("],
-    "note": "publishCommittee calls _verifyAndStoreDkgAnchors, which runs e3.pkVerifier.verify on the DKG proof before storing anchors."
+    "line_text": ["DkgPublicationLib.publishSecretShared(", "!e3.pkVerifier.verify("],
+    "note": "publishCommittee calls DkgPublicationLib.publishSecretShared, whose check runs e3.pkVerifier.verify on the DKG proof before it stores the anchors."
   },
   {
     "id": "C8",
     "supported": true,
     "refs": [
-      "packages/interfold-contracts/contracts/Interfold.sol@733@InterfoldPricing.processE3Failure(",
+      "packages/interfold-contracts/contracts/Interfold.sol@720@InterfoldPricing.processE3Failure(",
       "packages/interfold-contracts/contracts/lib/InterfoldPricing.sol@162@refundManager.calculateRefund(",
-      "packages/interfold-contracts/contracts/Interfold.sol@755@escrowSlashedFunds("
+      "packages/interfold-contracts/contracts/Interfold.sol@742@escrowSlashedFunds("
     ],
     "line_text": [
       "InterfoldPricing.processE3Failure(",
@@ -76,7 +76,7 @@
     "id": "C9",
     "supported": true,
     "refs": [
-      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@319@eligibilityAt(",
+      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@337@eligibilityAt(",
       "packages/interfold-contracts/contracts/lib/RegistrySortitionLib.sol@354@ticketToken().getPastVotes("
     ],
     "line_text": [
@@ -131,7 +131,7 @@
     "id": "C13",
     "supported": true,
     "refs": [
-      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@337@RegistrySortitionLib.requestRandomness(",
+      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@355@RegistrySortitionLib.requestRandomness(",
       "packages/interfold-contracts/contracts/lib/RegistrySortitionLib.sol@541@provider.requestRandomness(e3Id)"
     ],
     "line_text": [
@@ -222,9 +222,9 @@
     "id": "C20",
     "supported": true,
     "refs": [
-      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@618@submitTicket(",
-      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@717@finalizeCommittee(",
-      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@355@publishCommittee("
+      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@587@submitTicket(",
+      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@686@finalizeCommittee(",
+      "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@373@publishCommittee("
     ],
     "line_text": [
       "function submitTicket(uint256 e3Id, uint256 ticketNumber) external {",

@@ -522,3 +522,21 @@ fn c3_proofs_must_name_this_node_s_key_and_its_rows() {
     missing.pop();
     assert!(!checks(missing, rows_for(&c2b)));
 }
+
+/// The machine schedules the roster's fold steps and the circuits fix how many slots each takes,
+/// so the two rules must agree for every roster size.
+#[test]
+fn the_machine_folds_the_roster_in_the_steps_the_circuits_take() {
+    for slots in 2..=64 {
+        let mut filled = 0;
+        while filled < slots {
+            let step = e3_protocol::dkg::roster_fold_step(filled, slots);
+            assert_eq!(
+                step,
+                e3_zk_prover::nodes_fold_step_len(filled, slots),
+                "{filled} of {slots}"
+            );
+            filled += step;
+        }
+    }
+}

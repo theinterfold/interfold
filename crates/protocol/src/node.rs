@@ -396,7 +396,7 @@ impl Work {
             Work::Dkg(DkgWork::CheckDecryptionKey { .. }) => "dkg: check a decryption key",
             Work::Dkg(DkgWork::FoldProofs { .. }) => "dkg: fold this node's proofs",
             Work::Dkg(DkgWork::CheckKeyshare { .. }) => "dkg: check a keyshare",
-            Work::Dkg(DkgWork::FoldRoster { .. }) => "dkg: fold a roster member's proof",
+            Work::Dkg(DkgWork::FoldRoster { .. }) => "dkg: fold roster members' proofs",
             Work::Dkg(DkgWork::AggregateKey { .. }) => "dkg: aggregate the committee key",
             Work::Decryption(_) => "decryption",
             Work::Accusation(_) => "accusation: verify a proof",

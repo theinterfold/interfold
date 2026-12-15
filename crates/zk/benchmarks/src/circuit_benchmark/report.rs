@@ -3,12 +3,17 @@
 use super::{
     protocol::{self, ProofArtifact},
     records::Record,
-    x3_actors,
 };
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fs, path::Path};
+
+/// Whether a saved run came from main's SyncDec x3 actor benchmark, whose report has its own shape.
+fn is_actor_mode(mode: Option<&str>) -> bool {
+    mode.and_then(|name| name.parse::<e3_fhe_params::BfvProfile>().ok())
+        .is_some_and(|profile| profile.is_sync_x3())
+}
 
 #[derive(Default, Deserialize)]
 struct HistoricalStage {
@@ -331,7 +336,7 @@ pub(crate) fn load(input: &Path, summary: Option<&Path>, gas_path: Option<&Path>
             "Saved run mode {run} disagrees with summary mode {measured}"
         );
     }
-    if x3_actors::is_actor_mode(run_mode.or(summary_mode)) {
+    if is_actor_mode(run_mode.or(summary_mode)) {
         if summary.is_some()
             && protocol::summary(&protocol::read_json(&saved_summary)?) != &integration
         {
@@ -424,7 +429,7 @@ pub(crate) fn render(data: &Data) -> Result<String> {
     let mode = data.metadata["benchmark_mode"]
         .as_str()
         .or_else(|| data.integration["benchmark_config"]["mode"].as_str());
-    if x3_actors::is_actor_mode(mode) {
+    if is_actor_mode(mode) {
         settings(
             &mut out,
             "Request pin provenance",

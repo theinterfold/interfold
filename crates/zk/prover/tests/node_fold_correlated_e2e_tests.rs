@@ -29,6 +29,7 @@ use e3_zk_config::{CircuitName, CircuitVariant};
 use e3_zk_prover::test_utils::{
     fold_witness_field_strings, fold_witness_input_map, load_vk_artifacts,
 };
+use e3_zk_prover::Proof;
 use e3_zk_prover::{generate_c3_chonk_chain, Provable, ZkProver};
 use e3_zk_prover::{CompiledCircuit, WitnessGenerator};
 use e3_zk_prover::{

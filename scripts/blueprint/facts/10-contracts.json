@@ -16,87 +16,87 @@
         {
           "name": "publishCiphertextOutput",
           "by": "anyone (output checked by InterfoldLifecycle)",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@426@function publishCiphertextOutput("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@418@function publishCiphertextOutput("
         },
         {
           "name": "publishPlaintextOutput",
           "by": "anyone (decryption proof required)",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@442@function publishPlaintextOutput("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@434@function publishPlaintextOutput("
         },
         {
           "name": "onCommitteeFinalized",
           "by": "CiphernodeRegistryOwnable",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@766@function onCommitteeFinalized("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@753@function onCommitteeFinalized("
         },
         {
           "name": "onCommitteePublished",
           "by": "CiphernodeRegistryOwnable",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@790@function onCommitteePublished("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@777@function onCommitteePublished("
         },
         {
           "name": "onE3Failed",
           "by": "CiphernodeRegistryOwnable or SlashingManager",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@822@function onE3Failed("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@809@function onE3Failed("
         },
         {
           "name": "markE3Failed",
           "by": "anyone (after deadline and grace period)",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@855@function markE3Failed("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@842@function markE3Failed("
         },
-        { "name": "cancelE3", "by": "requester", "ref": "packages/interfold-contracts/contracts/Interfold.sol@884@function cancelE3(" },
+        { "name": "cancelE3", "by": "requester", "ref": "packages/interfold-contracts/contracts/Interfold.sol@871@function cancelE3(" },
         {
           "name": "processE3Failure",
           "by": "anyone",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@732@function processE3Failure("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@719@function processE3Failure("
         },
         {
           "name": "escrowSlashedFunds",
           "by": "SlashingManager",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@744@function escrowSlashedFunds("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@731@function escrowSlashedFunds("
         },
         {
           "name": "claimReward",
           "by": "ciphernode (pending reward holder)",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@1168@function claimReward("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@1155@function claimReward("
         },
         {
           "name": "treasuryClaim",
           "by": "treasury account",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@1215@function treasuryClaim("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@1202@function treasuryClaim("
         },
         {
           "name": "registerE3Program",
           "by": "owner/governance",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@613@function registerE3Program("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@605@function registerE3Program("
         }
       ],
       "emits": [
-        { "name": "E3Requested", "by": "Interfold", "ref": "packages/interfold-contracts/contracts/Interfold.sol@421@emit E3Requested(" },
+        { "name": "E3Requested", "by": "Interfold", "ref": "packages/interfold-contracts/contracts/Interfold.sol@413@emit E3Requested(" },
         {
           "name": "PlaintextOutputPublished",
           "by": "Interfold",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@477@emit PlaintextOutputPublished("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@469@emit PlaintextOutputPublished("
         },
         {
           "name": "CommitteeFinalized",
           "by": "Interfold",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@781@emit CommitteeFinalized("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@768@emit CommitteeFinalized("
         },
         {
           "name": "CommitteeFormed",
           "by": "Interfold",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@813@emit CommitteeFormed("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@800@emit CommitteeFormed("
         },
         {
           "name": "SlashedFundsEscrowed",
           "by": "Interfold",
-          "ref": "packages/interfold-contracts/contracts/Interfold.sol@762@emit SlashedFundsEscrowed("
+          "ref": "packages/interfold-contracts/contracts/Interfold.sol@749@emit SlashedFundsEscrowed("
         },
-        { "name": "E3Failed", "by": "Interfold", "ref": "packages/interfold-contracts/contracts/Interfold.sol@910@emit E3Failed(" },
+        { "name": "E3Failed", "by": "Interfold", "ref": "packages/interfold-contracts/contracts/Interfold.sol@897@emit E3Failed(" },
         {
           "name": "CiphertextOutputReferencePublished",
           "by": "InterfoldLifecycle (called by Interfold)",
-          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@432@emit IInterfold.CiphertextOutputReferencePublished("
+          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@462@emit IInterfold.CiphertextOutputReferencePublished("
         }
       ],
       "state": [
@@ -164,7 +164,7 @@
         },
         {
           "why": "the stage and proof rules that the callbacks and output functions delegate to",
-          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@42@library InterfoldLifecycle {"
+          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@50@library InterfoldLifecycle {"
         },
         { "why": "the stage vocabulary", "ref": "packages/interfold-contracts/contracts/interfaces/IInterfold.sol@52@enum E3Stage {" }
       ],
@@ -199,111 +199,111 @@
         {
           "name": "requestCommittee",
           "by": "Interfold (onlyInterfold)",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@287@function requestCommittee("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@296@function requestCommittee("
         },
         {
           "name": "publishCommittee",
           "by": "anyone (DKG proof checked on-chain)",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@355@function publishCommittee("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@373@function publishCommittee("
         },
         {
           "name": "publishCommitteePublicKey",
           "by": "ciphernode (active committee member)",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@397@function publishCommitteePublicKey("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@424@function publishCommitteePublicKey("
         },
         {
           "name": "submitTicket",
           "by": "ciphernode (enabled node)",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@618@function submitTicket("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@587@function submitTicket("
         },
         {
           "name": "finalizeCommittee",
           "by": "anyone (after submission window)",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@717@function finalizeCommittee("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@686@function finalizeCommittee("
         },
         {
           "name": "releaseCommittee",
           "by": "anyone (once the E3 is terminal)",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@770@function releaseCommittee("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@739@function releaseCommittee("
         },
         {
           "name": "addCiphernode",
           "by": "owner/governance or BondingRegistry",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@553@function addCiphernode("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@522@function addCiphernode("
         },
         {
           "name": "removeCiphernode",
           "by": "owner/governance or BondingRegistry",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@592@function removeCiphernode("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@561@function removeCiphernode("
         },
         {
           "name": "expelCommitteeMember",
           "by": "SlashingManager",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@1170@function expelCommitteeMember("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@1139@function expelCommitteeMember("
         }
       ],
       "emits": [
         {
           "name": "CommitteeProofPublished",
           "by": "CiphernodeRegistryOwnable",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@393@emit CommitteeProofPublished("
+          "ref": "packages/interfold-contracts/contracts/lib/DkgPublicationLib.sol@97@emit ICiphernodeRegistry.CommitteeProofPublished("
         },
         {
           "name": "CiphernodeAdded",
           "by": "CiphernodeRegistryOwnable",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@583@emit CiphernodeAdded("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@552@emit CiphernodeAdded("
         },
         {
           "name": "TicketSubmitted",
           "by": "CiphernodeRegistryOwnable",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@658@emit TicketSubmitted("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@627@emit TicketSubmitted("
         },
         {
           "name": "SortitionCommitteeFinalized",
           "by": "CiphernodeRegistryOwnable",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@764@emit SortitionCommitteeFinalized("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@733@emit SortitionCommitteeFinalized("
         },
         {
           "name": "CommitteeFormationFailed",
           "by": "CiphernodeRegistryOwnable",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@740@emit CommitteeFormationFailed("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@709@emit CommitteeFormationFailed("
         },
         {
           "name": "CommitteeMemberExpelled",
           "by": "CiphernodeRegistryOwnable",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@1196@emit CommitteeMemberExpelled("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@1165@emit CommitteeMemberExpelled("
         }
       ],
       "state": [
         {
           "name": "ciphernodes: zk-kit lazy incremental Merkle tree (LazyIMTData) of ciphernodes",
           "where": "chain",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@124@LazyIMTData public ciphernodes;"
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@129@LazyIMTData public ciphernodes;"
         },
         {
           "name": "ciphernodeEnabled: per-node enabled flag",
           "where": "chain",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@127@mapping(address node => bool enabled) public ciphernodeEnabled"
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@132@mapping(address node => bool enabled) public ciphernodeEnabled"
         },
         {
           "name": "committees: per-E3 committee record",
           "where": "chain",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@139@mapping(uint256 e3Id => Committee committee) internal committees"
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@144@mapping(uint256 e3Id => Committee committee) internal committees"
         },
         {
           "name": "roots: tree root snapshot per E3",
           "where": "chain",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@133@mapping(uint256 e3Id => uint256 root) public roots"
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@138@mapping(uint256 e3Id => uint256 root) public roots"
         },
         {
           "name": "publicKeyHashes: committee public key hash per E3",
           "where": "chain",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@136@mapping(uint256 e3Id => bytes32 publicKeyHash) public publicKeyHashes"
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@141@mapping(uint256 e3Id => bytes32 publicKeyHash) public publicKeyHashes"
         },
         {
           "name": "sortitionTicketPrices: ticket price frozen per E3",
           "where": "chain",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@200@mapping(uint256 e3Id => uint256 ticketPrice) public sortitionTicketPrices"
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@205@mapping(uint256 e3Id => uint256 ticketPrice) public sortitionTicketPrices"
         }
       ],
       "key_types": [
@@ -321,15 +321,15 @@
       "read_first": [
         {
           "why": "the entry point and the access modifiers (onlyInterfold, onlyOwnerOrBondingVault)",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@38@contract CiphernodeRegistryOwnable is"
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@39@contract CiphernodeRegistryOwnable is"
         },
         {
           "why": "how Interfold starts a committee",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@287@function requestCommittee("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@296@function requestCommittee("
         },
         {
           "why": "the sortition entry point for ciphernodes",
-          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@618@function submitTicket("
+          "ref": "packages/interfold-contracts/contracts/registry/CiphernodeRegistryOwnable.sol@587@function submitTicket("
         },
         {
           "why": "the ranking, randomness and release logic the registry delegates to",
@@ -1450,12 +1450,12 @@
         {
           "name": "BfvDecryptionVerifier.ciphernodeRegistry: source of the DKG anchors",
           "where": "chain",
-          "ref": "packages/interfold-contracts/contracts/verifiers/bfv/BfvDecryptionVerifier.sol@109@ICiphernodeRegistry public immutable ciphernodeRegistry;"
+          "ref": "packages/interfold-contracts/contracts/verifiers/bfv/BfvDecryptionVerifier.sol@110@ICiphernodeRegistry public immutable ciphernodeRegistry;"
         },
         {
           "name": "BfvDecryptionVerifier.expectedC6FoldKeyHash: VK anchor for the decryption circuit",
           "where": "chain",
-          "ref": "packages/interfold-contracts/contracts/verifiers/bfv/BfvDecryptionVerifier.sol@114@bytes32 public immutable expectedC6FoldKeyHash;"
+          "ref": "packages/interfold-contracts/contracts/verifiers/bfv/BfvDecryptionVerifier.sol@116@bytes32 public immutable expectedC6FoldKeyHash;"
         },
         {
           "name": "BfvPkVerifierRouter.routes: verifier builds the router can dispatch to",
@@ -1477,7 +1477,7 @@
         },
         {
           "why": "the decryption proof check and its public input layout",
-          "ref": "packages/interfold-contracts/contracts/verifiers/bfv/BfvDecryptionVerifier.sol@56@contract BfvDecryptionVerifier is IDecryptionVerifier {"
+          "ref": "packages/interfold-contracts/contracts/verifiers/bfv/BfvDecryptionVerifier.sol@57@contract BfvDecryptionVerifier is IDecryptionVerifier {"
         },
         {
           "why": "how the router chooses a build by VK anchors",
@@ -1514,27 +1514,27 @@
         {
           "name": "InterfoldLifecycle.publishCiphertext",
           "by": "Interfold.publishCiphertextOutput",
-          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@369@function publishCiphertext("
+          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@399@function publishCiphertext("
         },
         {
           "name": "InterfoldLifecycle.verifyPlaintext",
           "by": "Interfold.publishPlaintextOutput",
-          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@311@function verifyPlaintext("
+          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@341@function verifyPlaintext("
         },
         {
           "name": "InterfoldLifecycle.validateAndSnapshotCommitteeFinalization",
           "by": "Interfold.onCommitteeFinalized",
-          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@263@function validateAndSnapshotCommitteeFinalization("
+          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@293@function validateAndSnapshotCommitteeFinalization("
         },
         {
           "name": "InterfoldLifecycle.reportFailure",
           "by": "Interfold.onE3Failed",
-          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@618@function reportFailure("
+          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@648@function reportFailure("
         },
         {
           "name": "InterfoldLifecycle.cancelE3",
           "by": "Interfold.cancelE3",
-          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@855@function cancelE3("
+          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@963@function cancelE3("
         },
         {
           "name": "InterfoldPricing.recordRequestPayment",
@@ -1586,12 +1586,12 @@
         {
           "name": "CiphertextOutputReferencePublished",
           "by": "InterfoldLifecycle",
-          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@432@emit IInterfold.CiphertextOutputReferencePublished("
+          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@462@emit IInterfold.CiphertextOutputReferencePublished("
         },
         {
           "name": "E3FailureReclassified",
           "by": "InterfoldLifecycle",
-          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@689@emit IInterfold.E3FailureReclassified("
+          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@719@emit IInterfold.E3FailureReclassified("
         },
         {
           "name": "TreasuryCredited",
@@ -1636,7 +1636,7 @@
       "read_first": [
         {
           "why": "the stage and proof rules that Interfold calls",
-          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@42@library InterfoldLifecycle {"
+          "ref": "packages/interfold-contracts/contracts/lib/InterfoldLifecycle.sol@50@library InterfoldLifecycle {"
         },
         {
           "why": "fee quoting, payments and reward credits",

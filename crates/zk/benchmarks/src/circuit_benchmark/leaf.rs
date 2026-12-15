@@ -9,8 +9,8 @@ use super::{
     Options,
 };
 use anyhow::{bail, Result};
-use e3_events::Proof;
 use e3_zk_config::{CircuitName, CircuitVariant};
+use e3_zk_prover::Proof;
 use e3_zk_prover::{
     CompiledCircuit, DkgShareDecryptionCircuit, Provable, ShareComputationCircuit,
     WitnessGenerator, ZkProver,

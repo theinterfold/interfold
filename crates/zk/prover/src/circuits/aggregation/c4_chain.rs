@@ -15,7 +15,7 @@ use crate::circuits::vk;
 use crate::error::ZkError;
 use crate::prover::ZkProver;
 use crate::witness::CompiledCircuit;
-use e3_events::{CircuitName, CircuitVariant, Proof};
+use crate::{CircuitName, CircuitVariant, Proof};
 use e3_zk_config::dkg::share_decryption::Configs;
 use e3_zk_witness::dkg::share_decryption::{Inputs, ShareDecryptionCircuitData};
 use e3_zk_witness::dkg::share_decryption_chain::LimbChain;

@@ -20,12 +20,12 @@
         {
           "name": "BfvParamSet",
           "what": "one preset's degree, plaintext modulus and moduli, ready to build BFV parameters",
-          "ref": "crates/bfv/params/src/presets.rs@262@pub struct BfvParamSet {"
+          "ref": "crates/bfv/params/src/presets.rs@267@pub struct BfvParamSet {"
         },
         {
           "name": "PresetError",
           "what": "error type: unknown preset, missing threshold or DKG pair, or an insecure lambda",
-          "ref": "crates/bfv/params/src/presets.rs@217@pub enum PresetError {"
+          "ref": "crates/bfv/params/src/presets.rs@222@pub enum PresetError {"
         }
       ],
       "read_first": [
@@ -50,17 +50,17 @@
         {
           "pattern": "enum-match",
           "note": "metadata() maps each preset to its degree, modulus count, party count and security tier",
-          "ref": "crates/bfv/params/src/presets.rs@400@pub fn metadata(&self) -> PresetMetadata"
+          "ref": "crates/bfv/params/src/presets.rs@418@pub fn metadata(&self) -> PresetMetadata"
         },
         {
           "pattern": "thiserror-enum",
           "note": "PresetError derives Debug and the thiserror Error impl through the ThisError alias",
-          "ref": "crates/bfv/params/src/presets.rs@216@#[derive(ThisError, Debug)]"
+          "ref": "crates/bfv/params/src/presets.rs@221@#[derive(ThisError, Debug)]"
         },
         {
           "pattern": "impl-from",
           "note": "a preset converts into its BfvParamSet with From",
-          "ref": "crates/bfv/params/src/presets.rs@536@impl From<BfvPreset> for BfvParamSet {"
+          "ref": "crates/bfv/params/src/presets.rs@569@impl From<BfvPreset> for BfvParamSet {"
         },
         {
           "pattern": "builder-pattern",
@@ -104,21 +104,21 @@
         {
           "name": "DecryptionDomainLimbs",
           "what": "the decryption-domain hash split into two u128 values",
-          "ref": "crates/committee/hash/src/lib.rs@36@pub struct DecryptionDomainLimbs {"
+          "ref": "crates/committee/hash/src/lib.rs@70@pub struct DecryptionDomainLimbs {"
         }
       ],
       "read_first": [
         {
           "why": "the committee hash: keccak256 over the raw addresses in order",
-          "ref": "crates/committee/hash/src/lib.rs@42@pub fn hash_committee_addresses"
+          "ref": "crates/committee/hash/src/lib.rs@76@pub fn hash_committee_addresses"
         },
         {
           "why": "the E3 decryption domain: the ABI-encoded fields hashed together",
-          "ref": "crates/committee/hash/src/lib.rs@82@pub fn hash_decryption_domain("
+          "ref": "crates/committee/hash/src/lib.rs@116@pub fn hash_decryption_domain("
         },
         {
           "why": "the limb split that feeds the Noir public inputs",
-          "ref": "crates/committee/hash/src/lib.rs@52@pub fn split_committee_hash"
+          "ref": "crates/committee/hash/src/lib.rs@86@pub fn split_committee_hash"
         },
         {
           "why": "the Solidity library the committee hash must match",
@@ -129,7 +129,7 @@
         {
           "pattern": "iterator-chain",
           "note": "the addresses are flattened into one byte buffer before hashing",
-          "ref": "crates/committee/hash/src/lib.rs@45@.flat_map(|addr| addr.into_array())"
+          "ref": "crates/committee/hash/src/lib.rs@79@.flat_map(|addr| addr.into_array())"
         },
         {
           "pattern": "serde-derive",
@@ -139,7 +139,7 @@
         {
           "pattern": "unit-test",
           "note": "unit tests sit in the same file",
-          "ref": "crates/committee/hash/src/lib.rs@133@#[test]"
+          "ref": "crates/committee/hash/src/lib.rs@167@#[test]"
         }
       ],
       "depends_on": [],
@@ -481,11 +481,11 @@
       "read_first": [
         {
           "why": "per-node RNGs preserve distinct mutexes",
-          "ref": "crates/testing/support/src/lib.rs@22@pub fn derive_shared_rng("
+          "ref": "crates/testing/support/src/lib.rs@24@pub fn derive_shared_rng("
         },
         {
           "why": "read-only discovery of an existing proof backend",
-          "ref": "crates/testing/support/src/lib.rs@31@pub async fn find_bb()"
+          "ref": "crates/testing/support/src/lib.rs@33@pub async fn find_bb()"
         }
       ],
       "rust_patterns": [],
@@ -533,7 +533,7 @@
       "read_first": [
         {
           "why": "fake_encrypt: reads the committee key, encrypts the plaintext, writes the ciphertext and its commitment",
-          "ref": "crates/testing/system/src/bin/fake_encrypt.rs@52@fn main() -> Result<(), Box<dyn std::error::Error>> {"
+          "ref": "crates/testing/system/src/bin/fake_encrypt.rs@56@fn main() -> Result<(), Box<dyn std::error::Error>> {"
         }
       ],
       "rust_patterns": [],

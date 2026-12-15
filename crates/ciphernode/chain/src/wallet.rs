@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     fs,
+    future::IntoFuture,
     io::{self, Write},
     path::PathBuf,
     sync::{Mutex as SyncMutex, PoisonError},
@@ -392,15 +393,16 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
     /// RPC node's pending count can miss a transaction that another node behind the same endpoint
     /// accepted a moment ago, so a new nonce also skips the ones this process sent recently. The
     /// turn ends before the receipt, so a slow confirmation holds up no other call.
-    async fn send(&self, call: &Call, gas: u64) -> Result<bool, RpcError> {
+    async fn send(&self, call: &Call, estimate: u64) -> Result<bool, RpcError> {
         let key = call_hash(call);
         let _driving = self.driving(key);
-        let fees = self
-            .provider
-            .estimate_eip1559_fees()
-            .await
-            .map_err(RpcError::new)?;
         let account = self.provider.default_signer_address();
+        // Independent reads: together they take one round trip.
+        let (fees, balance) = tokio::try_join!(
+            self.provider.estimate_eip1559_fees(),
+            self.provider.get_balance(account).into_future(),
+        )
+        .map_err(RpcError::new)?;
         let (nonce, pending) = {
             let mut nonces = self.nonces.lock().await;
             let mined = self
@@ -449,9 +451,11 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
                 .unmined
                 .insert(send.nonce, unmined)
                 .map_err(RpcError::new)?;
+            let affordable = balance / U256::from(send.fees.max_fee_per_gas.max(1));
+            let affordable = u64::try_from(affordable).unwrap_or(u64::MAX);
             let request = self
                 .request(call)
-                .with_gas_limit(gas)
+                .with_gas_limit(call.gas_limit(estimate, affordable))
                 .with_max_fee_per_gas(send.fees.max_fee_per_gas)
                 .with_max_priority_fee_per_gas(send.fees.max_priority_fee_per_gas)
                 .with_chain_id(self.chain_id)
@@ -553,7 +557,7 @@ mod tests {
             label: "acknowledgeNodeRelease",
             to: Address::repeat_byte(1),
             data: Bytes::from_static(&[1]),
-            gas_multiplier: 1,
+            headroom: 0,
         }
     }
 

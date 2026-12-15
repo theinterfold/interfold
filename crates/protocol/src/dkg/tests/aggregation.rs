@@ -43,16 +43,16 @@ fn aggregations(effects: &[Effect]) -> usize {
     aggregations.count()
 }
 
-/// The steps of the roster's fold in `effects`: each slot, the fold going into it, and the
-/// accumulator it extends.
-fn fold_steps(effects: &[Effect]) -> Vec<(u32, &ZkProof, Option<&ZkProof>)> {
+/// The steps of the roster's fold in `effects`: each step's first slot, the folds going into it,
+/// and the accumulator it extends.
+fn fold_steps(effects: &[Effect]) -> Vec<(u32, Vec<&ZkProof>, Option<&ZkProof>)> {
     let steps = jobs(effects).into_iter().filter_map(|work| match work {
         DkgWork::FoldRoster {
-            slot,
-            fold,
+            first,
+            folds,
             accumulator,
             ..
-        } => Some((*slot, fold, accumulator.as_ref())),
+        } => Some((*first, folds.iter().collect(), accumulator.as_ref())),
         _ => None,
     });
     steps.collect()
@@ -208,14 +208,17 @@ fn the_roster_is_folded_a_step_at_a_time_as_its_folds_arrive() {
     node.step(NOW, keyshare(e3(1), second, second));
     let effects = node.step(NOW, proofs_folded(e3(1), node_fold(0xf0)));
     let effects = node.step(NOW, sign(first, signing(&effects)));
-    assert_eq!(fold_steps(&effects), [(0, &node_fold(0xf0).proof, None)]);
+    assert_eq!(
+        fold_steps(&effects),
+        [(0, vec![&node_fold(0xf0).proof], None)]
+    );
     let effects = node.step(NOW, fold(e3(1), second, 1, second));
     assert!(fold_steps(&effects).is_empty(), "one step at a time");
     let effects = node.step(NOW, roster_folded(e3(1), 0, 0xa0));
-    let [(1, _, Some(accumulator))] = fold_steps(&effects)[..] else {
+    let [(1, _, Some(accumulator))] = &fold_steps(&effects)[..] else {
         panic!("the next slot, got {effects:?}");
     };
-    assert_eq!(accumulator, &proof(0xa0));
+    assert_eq!(*accumulator, &proof(0xa0));
 }
 
 /// The circuit fixes the slots' order, so a later member's fold waits for the earlier ones.
@@ -228,7 +231,31 @@ fn a_fold_that_arrives_early_waits_for_its_slot() {
     assert!(fold_steps(&effects).is_empty());
     let effects = node.step(NOW, proofs_folded(e3(1), node_fold(0xf0)));
     let effects = node.step(NOW, sign(first, signing(&effects)));
-    assert_eq!(fold_steps(&effects), [(0, &node_fold(0xf0).proof, None)]);
+    assert_eq!(
+        fold_steps(&effects),
+        [(0, vec![&node_fold(0xf0).proof], None)]
+    );
+}
+
+/// A step verifies three node folds; a roster that fits in one step splits, so the key's fold ends
+/// on a fold step rather than the kernel.
+#[test]
+fn the_roster_folds_three_slots_a_step() {
+    let schedule = |slots| {
+        let mut steps = Vec::new();
+        let mut filled = 0;
+        while filled < slots {
+            let step = crate::dkg::roster_fold_step(filled, slots);
+            steps.push(step);
+            filled += step;
+        }
+        steps
+    };
+    assert_eq!(schedule(2), [1, 1]);
+    assert_eq!(schedule(3), [1, 2]);
+    assert_eq!(schedule(5), [3, 2]);
+    assert_eq!(schedule(14), [3, 3, 3, 3, 2]);
+    assert_eq!(schedule(34), [[3; 11].as_slice(), &[1]].concat());
 }
 
 #[test]

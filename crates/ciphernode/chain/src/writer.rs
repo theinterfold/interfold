@@ -57,13 +57,21 @@ const LONGEST_RETRY: Duration = Duration::from_secs(600);
 /// must go on to its next refresh, which a stuck one would block.
 const REFRESH_LIMIT: Duration = Duration::from_secs(30 * 60);
 
-/// Tickets estimated at the same time land one after another, and a later insertion into the top
-/// N can cost more than its estimate.
-const TICKET_GAS_MULTIPLIER: u64 = 2;
+/// What a call touches can change between its estimate and its inclusion, as an insert into a tree
+/// that others write, and a sub-call then runs out of gas. So every call may use this much more
+/// than its estimate, in percent of it. Unused gas is refunded.
+const GAS_HEADROOM: u64 = 25;
 
-/// A refresh writes the registries' checkpoints at `block.timestamp`, which can cost more than at
-/// the block it was estimated in.
-const REFRESH_GAS_MULTIPLIER: u64 = 2;
+/// Tickets estimated at the same time land one after another, and a later insertion into the top
+/// N can cost as much again as its estimate.
+const TICKET_HEADROOM: u64 = 100;
+
+/// A refresh writes the registries' checkpoints at `block.timestamp`, which can cost as much again
+/// as at the block it was estimated in. A release acknowledgement refreshes too.
+pub(crate) const REFRESH_HEADROOM: u64 = 100;
+
+/// The most gas one transaction may use (EIP-7825, active on Ethereum and Sepolia).
+const MAX_TRANSACTION_GAS: u64 = 1 << 24;
 
 /// One contract call for the operator to send.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,8 +80,19 @@ pub struct Call {
     pub label: &'static str,
     pub to: Address,
     pub data: Bytes,
-    /// The gas limit as a multiple of the estimate.
-    pub gas_multiplier: u64,
+    /// The gas it may use above its estimate, in percent of the estimate.
+    pub headroom: u64,
+}
+
+impl Call {
+    /// The gas limit for the call at `estimate`: the estimate and its headroom, but no more than one
+    /// transaction may use or the account can pay (`affordable`). It is never below the estimate,
+    /// so a call that fits its estimate still goes out.
+    pub fn gas_limit(&self, estimate: u64, affordable: u64) -> u64 {
+        let headroom = estimate.saturating_mul(self.headroom) / 100;
+        let cap = MAX_TRANSACTION_GAS.min(affordable);
+        estimate.saturating_add(headroom).min(cap).max(estimate)
+    }
 }
 
 /// One call of a submission and how the chain shows that it is finished.
@@ -122,8 +141,13 @@ pub trait Account {
     /// will run: the two can differ for as long as the newest blocks are unconfirmed.
     fn estimate(&self, call: &Call) -> impl Future<Output = Result<Estimate, RpcError>> + Send;
 
-    /// Sends `call` with the gas limit `gas` and waits for its receipt: whether it succeeded.
-    fn send(&self, call: &Call, gas: u64) -> impl Future<Output = Result<bool, RpcError>> + Send;
+    /// Sends `call` with its gas limit for `estimate` (see [`Call::gas_limit`]) and waits for its
+    /// receipt: whether it succeeded.
+    fn send(
+        &self,
+        call: &Call,
+        estimate: u64,
+    ) -> impl Future<Output = Result<bool, RpcError>> + Send;
 
     /// Where the chain holds the operator's copy of `chunk`.
     fn key_chunk(&self, chunk: &KeyChunk)
@@ -194,7 +218,7 @@ impl<A: Account, B: BlobStore> Writer<A, B> {
                 label: "refreshOperatorStatus",
                 to: self.contracts.bonding,
                 data: data.abi_encode().into(),
-                gas_multiplier: REFRESH_GAS_MULTIPLIER,
+                headroom: REFRESH_HEADROOM,
             },
             reverts: reverts::refresh,
             chunk: None,
@@ -273,7 +297,6 @@ async fn attempt<A: Account>(
             return Ok(None);
         }
     };
-    let gas = gas.saturating_mul(call.gas_multiplier);
     if !account.send(call, gas).await? {
         warn!(%of, call = call.label, "the transaction reverted on chain; checking it again");
         return Ok(None);
@@ -318,7 +341,7 @@ fn calls(
             label,
             to,
             data: data.into(),
-            gas_multiplier: 1,
+            headroom: GAS_HEADROOM,
         },
         reverts,
         chunk: None,
@@ -332,7 +355,7 @@ fn calls(
                 ticketNumber: U256::from(*ticket),
             };
             let mut ticket = registry("submitTicket", data.abi_encode(), reverts::ticket);
-            ticket.call.gas_multiplier = TICKET_GAS_MULTIPLIER;
+            ticket.call.headroom = TICKET_HEADROOM;
             vec![ticket]
         }
         Transaction::FinalizeCommittee => {

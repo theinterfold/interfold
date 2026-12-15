@@ -124,7 +124,7 @@
       "state": [],
       "key_types": [],
       "read_first": [
-        { "why": "minimal shared Interfold wire surface", "ref": "crates/evm/contracts/src/lib.rs@39@interface IInterfold {" },
+        { "why": "minimal shared Interfold wire surface", "ref": "crates/evm/contracts/src/lib.rs@42@interface IInterfold {" },
         {
           "why": "checks against compiled Solidity",
           "ref": "crates/evm/contracts/src/abi_consistency.rs@178@fn declared_bindings_match_solidity() {"

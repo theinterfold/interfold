@@ -53,7 +53,7 @@
           "what": "an operator-signed message from another member",
           "ref": "crates/protocol/src/node.rs@258@pub struct PeerMessage {"
         },
-        { "name": "DkgWork", "what": "the DKG jobs the machine asks for", "ref": "crates/protocol/src/dkg/mod.rs@193@pub enum DkgWork {" },
+        { "name": "DkgWork", "what": "the DKG jobs the machine asks for", "ref": "crates/protocol/src/dkg/mod.rs@194@pub enum DkgWork {" },
         {
           "name": "ZkProof",
           "what": "a proof and its public inputs, as the verifiers take them",
@@ -260,7 +260,7 @@
         {
           "name": "sends the chain has not mined, kept across restarts in unmined.json",
           "where": "disk",
-          "ref": "crates/ciphernode/chain/src/wallet.rs@78@struct Unmined {"
+          "ref": "crates/ciphernode/chain/src/wallet.rs@79@struct Unmined {"
         }
       ],
       "key_types": [
@@ -287,22 +287,22 @@
         {
           "name": "Writer",
           "what": "turns submissions into calls, with retries and stage checks",
-          "ref": "crates/ciphernode/chain/src/writer.rs@150@pub struct Writer<A, B> {"
+          "ref": "crates/ciphernode/chain/src/writer.rs@174@pub struct Writer<A, B> {"
         },
         {
           "name": "Account",
           "what": "estimates and sends a call from the operator's account",
-          "ref": "crates/ciphernode/chain/src/writer.rs@120@pub trait Account {"
+          "ref": "crates/ciphernode/chain/src/writer.rs@139@pub trait Account {"
         },
         {
           "name": "Wallet",
           "what": "Account over an alloy wallet provider, sending over HTTP",
-          "ref": "crates/ciphernode/chain/src/wallet.rs@39@pub struct Wallet<P> {"
+          "ref": "crates/ciphernode/chain/src/wallet.rs@40@pub struct Wallet<P> {"
         },
         {
           "name": "Call",
           "what": "one contract call the writer sends",
-          "ref": "crates/ciphernode/chain/src/writer.rs@70@pub struct Call {"
+          "ref": "crates/ciphernode/chain/src/writer.rs@78@pub struct Call {"
         }
       ],
       "read_first": [
@@ -324,7 +324,7 @@
         },
         {
           "why": "the writer of the operator's submissions",
-          "ref": "crates/ciphernode/chain/src/writer.rs@166@pub fn new(account: A, blobs: B, contracts: Contracts) -> Self {"
+          "ref": "crates/ciphernode/chain/src/writer.rs@190@pub fn new(account: A, blobs: B, contracts: Contracts) -> Self {"
         }
       ],
       "rust_patterns": [],
@@ -390,7 +390,7 @@
         {
           "name": "bb's proving files, one folder per E3, deleted when its work ends",
           "where": "disk",
-          "ref": "crates/ciphernode/jobs/src/proofs.rs@128@fn directory(e3: E3Id) -> String {"
+          "ref": "crates/ciphernode/jobs/src/proofs.rs@212@fn directory(e3: E3Id) -> String {"
         }
       ],
       "key_types": [
@@ -402,12 +402,12 @@
         {
           "name": "Proofs",
           "what": "real circuits, or placeholders for mock verifiers",
-          "ref": "crates/ciphernode/jobs/src/proofs.rs@26@pub enum Proofs {"
+          "ref": "crates/ciphernode/jobs/src/proofs.rs@29@pub enum Proofs {"
         },
         {
           "name": "Circuits",
           "what": "the prover with its own bounded thread pool",
-          "ref": "crates/ciphernode/jobs/src/proofs.rs@37@pub struct Circuits {"
+          "ref": "crates/ciphernode/jobs/src/proofs.rs@46@pub struct Circuits {"
         },
         {
           "name": "JobError",

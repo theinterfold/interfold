@@ -47,6 +47,7 @@ use e3_zk_prover::test_utils::{
     generate_c3_chonk_chain_with_substituted_key, generate_c3_chonk_tubes,
     generate_c6_chonk_root_with_substituted_key, load_vk_artifacts,
 };
+use e3_zk_prover::Proof;
 use e3_zk_prover::{
     generate_c3_chonk_chain, generate_c6_chonk_root, Provable, ZkBackend, ZkError, ZkProver,
 };
