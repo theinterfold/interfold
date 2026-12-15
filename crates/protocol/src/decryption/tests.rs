@@ -533,3 +533,32 @@ fn an_expelled_owner_s_delivered_share_still_counts() {
     );
     assert_eq!(combined(&effects), vec![members(&[a, b])]);
 }
+
+/// An aggregator the chain expels while it checks does not go on to combine.
+#[test]
+fn an_aggregator_expelled_while_it_checks_does_not_combine() {
+    let [a, b, ..] = ordered();
+    let mut decryption = synchronized(a, &[a, b], true);
+    ciphertext(&mut decryption);
+    deliver(&mut decryption, NOW, ciphertext_checked(Some(C0)));
+    let effects = deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_made(e3(1), own_decryption_shares(0xd6)),
+    );
+    deliver(&mut decryption, NOW, sign(a, signing(&effects)));
+    let effects = deliver(&mut decryption, NOW, decryption_shares(e3(1), b, b));
+    assert_eq!(checked(&effects), members(&[a, b]));
+    decryption.expel(NOW, address(a));
+    deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), a, true),
+    );
+    let effects = deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), b, true),
+    );
+    assert!(combined(&effects).is_empty());
+}

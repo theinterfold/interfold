@@ -653,7 +653,9 @@ impl Decryption {
                 message: Box::new(message),
             }))
         }));
-        if valid.len() > self.threshold() {
+        // A member the chain expelled while it checked combines nothing; one that started goes on.
+        let leads = self.failover.aggregator(&self.members, &self.expelled) == Some(self.me);
+        if valid.len() > self.threshold() && leads {
             self.aggregation = Aggregation::Combining;
             let shares = valid
                 .iter()
