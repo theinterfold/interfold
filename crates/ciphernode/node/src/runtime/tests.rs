@@ -226,27 +226,61 @@ async fn parts_with<B: BlobStore>(
 }
 
 /// One step that left one effect, for an E3 the machine does not hold, in the outbox.
-fn left_in_the_outbox() -> Step {
-    let effect = Effect::Note(Note {
-        e3: E3Id {
-            chain_id: 1,
-            number: U256::from(1),
-        },
+/// The E3 of the note [`leave_a_marker`] leaves, which no step names.
+const MARKER: E3Id = E3Id {
+    chain_id: 1,
+    number: U256::from_limbs([999, 0, 0, 0]),
+};
+
+/// Leaves a note in the outbox after the journal's last step, as a stopped node leaves the effects
+/// it had not acknowledged. A note is always owed, so the start's recovery records it in the one
+/// dispatch that ends or restarts every effect left, and the loop acknowledges what that dispatch
+/// ended before it looks at its stop again.
+fn leave_a_marker(dir: &Path) {
+    let path = dir.join("journal.redb");
+    let stored = Journal::read_existing(&path).unwrap_or_default();
+    let last = stored
+        .journal
+        .last()
+        .map(|(seq, _)| *seq)
+        .or(stored.snapshot.as_ref().map(|(seq, _)| *seq))
+        .unwrap_or(0);
+    let seq = last + 1;
+    let note = Effect::Note(Note {
+        e3: MARKER,
         event: Noted::ProofFailed {
             member: Address::ZERO,
             proof_type: ProofType::C0PkBfv,
         },
     });
-    Step {
-        seq: 1,
+    let step = Step {
+        seq,
         entry: bincode::serialize(&(0u64, Input::Tick)).unwrap(),
         effects: vec![(
-            EffectKey { seq: 1, index: 0 },
-            bincode::serialize(&effect).unwrap(),
+            EffectKey { seq, index: 0 },
+            bincode::serialize(&note).unwrap(),
         )],
         snapshot: None,
         answers: None,
-    }
+    };
+    Journal::open(&path).unwrap().commit(step).unwrap();
+}
+
+/// Waits until the start has recovered what the last stop left: the marker is in the notes.
+async fn recovered(dir: &Path) {
+    let notes = dir.join("notes");
+    let marked = async {
+        while !crate::notes::read(&notes, 0, usize::MAX)
+            .unwrap_or_default()
+            .iter()
+            .any(|entry| entry.note.e3 == MARKER)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), marked)
+        .await
+        .expect("the start recovers what the last stop left within a minute");
 }
 
 /// What the last stop left waits for the chain: until the reader has caught up, nothing says
@@ -258,20 +292,20 @@ async fn recovered_work_waits_for_the_first_catch_up() {
         logs_fail: true,
         ..Chain::default()
     };
-    for (chain, left) in [(behind, 1), (Chain::default(), 0)] {
-        let dir = tempfile::tempdir().unwrap();
-        let (settings, mut parts, _peers) = parts(dir.path(), chain).await;
-        parts.journal.commit(left_in_the_outbox()).unwrap();
-        run(
-            settings,
-            parts,
-            tokio::time::sleep(Duration::from_millis(300)),
-        )
-        .await
-        .unwrap();
-        let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
-        assert_eq!(stored.outbox.len(), left);
-    }
+    let dir = tempfile::tempdir().unwrap();
+    leave_a_marker(dir.path());
+    let (settings, waiting, _peers) = parts(dir.path(), behind).await;
+    let stop = tokio::time::sleep(Duration::from_millis(300));
+    run(settings, waiting, stop).await.unwrap();
+    let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
+    assert_eq!(stored.outbox.len(), 1, "behind the chain");
+
+    let dir = tempfile::tempdir().unwrap();
+    leave_a_marker(dir.path());
+    let (settings, current, _peers) = parts(dir.path(), Chain::default()).await;
+    run(settings, current, recovered(dir.path())).await.unwrap();
+    let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
+    assert!(stored.outbox.is_empty(), "caught up");
 }
 
 /// A release that no longer runs an E3's BFV profile refuses to start while that E3 runs: saved
@@ -403,8 +437,8 @@ async fn a_clean_stop_leaves_a_snapshot_and_the_outbox() {
         logs_fail: true,
         ..Chain::default()
     };
-    let (settings, mut parts, _peers) = parts(dir.path(), behind).await;
-    parts.journal.commit(left_in_the_outbox()).unwrap();
+    leave_a_marker(dir.path());
+    let (settings, parts, _peers) = parts(dir.path(), behind).await;
     let stop = tokio::time::sleep(Duration::from_millis(100));
     run(settings, parts, stop).await.unwrap();
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
@@ -1255,19 +1289,6 @@ async fn a_plaintext_call_carries_the_decryption_window() {
     assert_eq!(*account.0.lock().unwrap(), [Some(deadline)]);
 }
 
-/// Resolves once the node in `dir` recorded its first note. A start past the DKG deadline notes the
-/// DKG's failure in the same pass that ends or starts its recovered work.
-async fn first_note(dir: &Path) {
-    let noted = async {
-        while crate::notes::read(&dir.join("notes"), 0, 1).map_or(true, |notes| notes.is_empty()) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(60), noted)
-        .await
-        .expect("the start notes the DKG's failure within a minute");
-}
-
 /// A store that counts the reads of an E3's data: a job that starts reads what it works on.
 #[derive(Clone, Default)]
 struct CountingBlobs {
@@ -1380,10 +1401,11 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
             Protocol::SecretShared,
         )]);
     }
+    leave_a_marker(dir.path());
     let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
     second.operator = operator(ME);
     let published = second.network.0.clone();
-    let stop = first_note(dir.path());
+    let stop = recovered(dir.path());
     run(settings, second, stop).await.unwrap();
     assert_eq!(published.load(Ordering::SeqCst), 0);
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
@@ -1452,14 +1474,15 @@ async fn a_recovered_check_past_its_deadline_does_not_run() {
                 assert!(!engine.machine().owes(&checks[0]));
             }
         }
+        leave_a_marker(dir.path());
         let blobs = CountingBlobs::default();
-        let (settings, mut second, _peers) = parts_with(
-            dir.path(),
-            Chain::default(),
-            blobs.clone(),
-            configs(&params),
-        )
-        .await;
+        // The chain is read late, as after a long stop: the first ticks come before recovery.
+        let late = Chain {
+            listed_failures: 3,
+            ..Chain::default()
+        };
+        let (settings, mut second, _peers) =
+            parts_with(dir.path(), late, blobs.clone(), configs(&params)).await;
         second.operator = operator(ME);
         let (reads, path) = (blobs.reads.clone(), dir.path().to_path_buf());
         let stop = async move {
@@ -1474,7 +1497,7 @@ async fn a_recovered_check_past_its_deadline_does_not_run() {
                         .await
                         .expect("the owed check starts and reads the key");
                 }
-                false => first_note(&path).await,
+                false => recovered(&path).await,
             }
         };
         run(settings, second, stop).await.unwrap();
@@ -1584,9 +1607,10 @@ async fn recovered_decryption_work_past_its_window_does_not_go_out() {
             Protocol::SecretShared,
         )]);
     }
+    leave_a_marker(dir.path());
     let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
     second.operator = signer;
-    let stop = tokio::time::sleep(Duration::from_millis(300));
+    let stop = recovered(dir.path());
     run(settings, second, stop).await.unwrap();
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
     let left: Vec<Effect> = stored
