@@ -695,10 +695,6 @@ impl Dkg {
         &self.members
     }
 
-    pub(crate) fn expelled(&self) -> &BTreeSet<Address> {
-        &self.expelled
-    }
-
     /// This node's sealed decryption key, once it sent its keyshare.
     pub(crate) fn decryption_key(&self) -> Option<SealedRef> {
         self.sealed_key

@@ -427,7 +427,13 @@ impl E3 {
         let handover = Handover {
             roster,
             key,
-            expelled: dkg.expelled().clone(),
+            // The E3 records every expulsion; a DKG that failed here stopped recording them.
+            expelled: dkg
+                .members()
+                .iter()
+                .filter(|member| !self.committee.contains(*member))
+                .copied()
+                .collect(),
             convicted: self
                 .accusations
                 .as_ref()

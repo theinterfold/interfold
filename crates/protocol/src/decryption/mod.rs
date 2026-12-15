@@ -181,6 +181,7 @@ pub(crate) struct Handover {
     /// A roster member's sealed decryption key, if the key was published as this node's DKG made
     /// it; none outside the roster.
     pub(crate) key: Option<SealedRef>,
+    /// The members the chain expelled since it finalized the committee.
     pub(crate) expelled: BTreeSet<Address>,
     /// Members that H members found sending a failing proof, who aggregate no phase.
     pub(crate) convicted: BTreeSet<Address>,

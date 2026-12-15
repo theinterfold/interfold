@@ -11,7 +11,7 @@ use crate::{
         Authorization, DkgProofs, DkgWork, FoldAttestation, KeyPublication, OwnShares,
         RecipientShares,
     },
-    node::{Job, Submission, Transaction, Work},
+    node::{ChainFact, Job, Submission, Transaction, Work},
     proof::ZkProof,
 };
 use alloy_primitives::B256;
@@ -396,6 +396,51 @@ fn decryption_gets_this_node_s_key_only_for_the_roster_it_summed() {
     };
     assert_eq!(decryption_work(&mut summed), 1);
     assert_eq!(decryption_work(&mut other), 0);
+}
+
+/// The chain can expel a member after this node's DKG failed here, when the deadline passed before
+/// the node read the key's publication. Decryption still leaves the expelled member out of its
+/// turn to aggregate, so the next member checks the shares at once.
+#[test]
+fn an_expulsion_read_after_the_local_deadline_still_reaches_decryption() {
+    let [first, second, third] = ordered();
+    let mut node = verified_all(second);
+    node.step(NOW, ready(first, &[first, second, third], second));
+    node.step(NOW, ready(third, &[first, second, third], second));
+    node.step(NOW, roster(first, &[second, third], second));
+    assert_eq!(accepted(&node), Some(members(&[second, third])));
+    let effects = node.step(NOW, decryption_key_made(e3(1), own_decryption_key(0xd4)));
+    node.step(NOW, sign(second, signing(&effects)));
+    let late = TIMING.deadline + 1;
+    node.step(late, Input::Tick);
+    let expelled = ChainFact::MemberExpelled {
+        e3: e3(1),
+        member: address(first),
+    };
+    node.step(late, chain(12, expelled));
+    node.step(
+        late,
+        key_published(13, e3(1), committee(), members(&[second, third])),
+    );
+    node.step(late, ciphertext_ready(14, e3(1)));
+    node.step(late, ciphertext_fetched(e3(1)));
+    let effects = node.step(
+        late,
+        decryption_shares_made(e3(1), own_decryption_shares(0x66)),
+    );
+    node.step(late, sign(second, signing(&effects)));
+    let effects = node.step(late, decryption_shares(e3(1), third, third));
+    let checked: Vec<Address> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Run(Job {
+                work: Work::Decryption(DecryptionWork::CheckShares { member, .. }),
+                ..
+            }) => Some(*member),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(checked, members(&[second, third]));
 }
 
 /// The DKG deadline can pass before the node reads the key's publication: it restarted, or its
