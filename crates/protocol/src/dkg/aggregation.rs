@@ -304,10 +304,9 @@ impl Dkg {
     }
 
     /// A member's keyshare and fold count once the roster holds it; before the roster is known
-    /// any member's are kept.
+    /// any live member's are kept.
     pub(super) fn counts_for_the_key(&self, member: Address) -> bool {
         member != self.me
-            && self.is_member(member)
             && self
                 .roster_members()
                 .is_none_or(|roster| roster.contains(&member))

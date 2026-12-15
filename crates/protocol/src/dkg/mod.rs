@@ -756,9 +756,13 @@ impl Dkg {
     }
 
     /// Whether a message like `message` from `sender` still counts here, whatever its signatures:
-    /// what a fetch of its blobs is for. A sender sends one message of each kind.
+    /// what a fetch of its blobs is for. A sender sends one message of each kind. Only a live
+    /// member's count: no roster takes an expelled member, and expelling a roster member fails
+    /// the DKG.
     pub(crate) fn wants(&self, sender: Address, message: &DkgMessage) -> bool {
         self.running()
+            && self.is_member(sender)
+            && self.is_live(&sender)
             && match message {
                 DkgMessage::EncryptionKey(_) => self.wants_key(sender),
                 DkgMessage::Shares(_) => self.wants_shares(sender),

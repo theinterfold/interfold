@@ -3227,6 +3227,67 @@ mod tests {
         assert_eq!(node.classify(0, &live), Classified::Fetch);
     }
 
+    /// No roster takes an expelled member, so before any roster is accepted, neither its C4,
+    /// keyshare, and fold nor, in a synchronized E3, its join and setup are fetched. A live
+    /// member's are.
+    #[test]
+    fn an_expelled_member_s_later_dkg_messages_are_not_fetched_before_a_roster() {
+        let mut committee = members([1, 2]);
+        committee.sort();
+        let slot = |n: u64| committee.iter().position(|m| *m == address(n)).unwrap() as u64;
+        let started = |params: CryptoParams| {
+            let mut node = node();
+            let request = ChainFact::E3Requested {
+                e3: e3(1),
+                params,
+                interfold: INTERFOLD,
+                attestation: ATTESTATION,
+                request: REQUEST,
+                committee_deadline: COMMITTEE_DEADLINE,
+                seed: None,
+                lifecycle_deadline: LIFECYCLE_DEADLINE,
+            };
+            node.step(0, chain(10, request));
+            node.step(0, finalized(11, e3(1), members([1, 2])));
+            node.step(0, expelled(12, 1));
+            node
+        };
+        let classified = |node: &Node, sent: Input| node.classify(0, &peer_message(sent));
+        let message = |n: u64, message: DkgMessage| {
+            Input::Peer(PeerMessage {
+                e3: e3(1),
+                sender: address(n),
+                body: Body::Dkg(message),
+            })
+        };
+
+        let node = started(params(CiphernodesCommitteeSize::Minimum));
+        let synchronized = started(CryptoParams {
+            protocol: Protocol::Synchronized,
+            ..params(CiphernodesCommitteeSize::Minimum)
+        });
+        for (n, expected) in [(1, Classified::Drop), (2, Classified::Fetch)] {
+            let secret_shared = [
+                decryption_key(e3(1), n, n),
+                keyshare(e3(1), n, n),
+                fold(e3(1), n, slot(n), n),
+            ];
+            for sent in secret_shared {
+                assert_eq!(classified(&node, sent), expected, "operator {n}");
+            }
+            let setup = crate::dkg::SetupMessage {
+                join: proof(0x5e),
+                consent: Default::default(),
+            };
+            for sent in [
+                message(n, DkgMessage::Join(proof(0x10))),
+                message(n, DkgMessage::Setup(setup)),
+            ] {
+                assert_eq!(classified(&synchronized, sent), expected, "operator {n}");
+            }
+        }
+    }
+
     /// An encryption key counts until the key cutoff: its fetch is owed until then, and from then on
     /// a re-send is not fetched, even before the step that closes key collection.
     #[test]

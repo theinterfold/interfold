@@ -59,8 +59,6 @@ impl Dkg {
 
     pub(super) fn admits_roster(&self, proposer: Address, dealers: &[Dealer]) -> bool {
         let well_formed = self.rosters.accepted.is_none()
-            && self.is_member(proposer)
-            && self.is_live(&proposer)
             && dealers.len() == self.h()
             && dealers
                 .windows(2)

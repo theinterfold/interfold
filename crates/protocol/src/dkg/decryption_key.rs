@@ -155,10 +155,7 @@ impl Dkg {
         let in_roster = self
             .roster_members()
             .is_none_or(|roster| roster.contains(&member));
-        in_roster
-            && member != self.me
-            && self.is_member(member)
-            && !self.decryption_keys.received.contains_key(&member)
+        in_roster && member != self.me && !self.decryption_keys.received.contains_key(&member)
     }
 
     pub(super) fn receive_decryption_key(

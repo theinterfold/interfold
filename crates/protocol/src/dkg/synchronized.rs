@@ -151,7 +151,6 @@ impl Dkg {
             .as_ref()
             .is_some_and(|sync| !sync.joins.contains_key(&dealer))
             && dealer != self.me
-            && self.is_member(dealer)
             && self
                 .roster_members()
                 .is_none_or(|roster| roster.contains(&dealer))

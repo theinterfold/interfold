@@ -254,11 +254,7 @@ impl Dkg {
     /// Shares need this node's key to open.
     /// A live dealer's shares count, and only its first: the roster takes no expelled dealer.
     pub(super) fn wants_shares(&self, dealer: Address) -> bool {
-        self.own_key().is_some()
-            && dealer != self.me
-            && self.is_member(dealer)
-            && self.is_live(&dealer)
-            && !self.shares.received.contains_key(&dealer)
+        self.own_key().is_some() && dealer != self.me && !self.shares.received.contains_key(&dealer)
     }
 
     pub(super) fn receive_shares(
@@ -291,8 +287,6 @@ impl Dkg {
 
     pub(super) fn admits_ready(&self, reporter: Address, dealers: &[Dealer]) -> bool {
         reporter != self.me
-            && self.is_member(reporter)
-            && self.is_live(&reporter)
             && dealers.len() >= self.h()
             && dealers
                 .windows(2)
