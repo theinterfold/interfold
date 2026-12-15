@@ -23,8 +23,14 @@ pub use inbox::{inbox, Inbox, InboxWriter};
 use e3_protocol::{
     node::{Admission, PeerMessage},
     wire::Envelope,
+    UnixSecs,
 };
 use std::{future::Future, time::SystemTime};
+use tokio::sync::watch;
+
+/// The end of a caller's window, in Unix seconds, which its later steps can set or move: from then
+/// on it wants no answer. `None` while the window has no end yet.
+pub type Until = watch::Receiver<Option<UnixSecs>>;
 
 /// What the node needs from the network. Inbound, an adapter delivers each peer message whose
 /// envelope opens and that is for this node, before it fetches any blob the message names.
@@ -37,12 +43,13 @@ pub trait Network: Send + Sync + 'static {
         until: Option<SystemTime>,
     ) -> impl Future<Output = Result<(), NetworkError>> + Send;
 
-    /// Brings the blobs `message` names into the node's store, from the peers that sent it, but
-    /// starts no read from `until` on: the fetch then ends as `Late`.
+    /// Brings the blobs `message` names into the node's store, from the peers that sent it. From
+    /// `until` on, as it stands then, it starts no read and the fetch ends as `Late`, also when the
+    /// last blob comes after.
     fn fetch(
         &self,
         message: PeerMessage,
-        until: Option<SystemTime>,
+        until: Until,
     ) -> impl Future<Output = Result<(), NetworkError>> + Send;
 
     /// Deals only with those `admission` names from now on: another sender's message is neither

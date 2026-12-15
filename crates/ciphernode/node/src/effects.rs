@@ -120,21 +120,17 @@ struct Task {
     key: EffectKey,
     owing: Owing,
     handle: AbortHandle,
-    job: Option<JobControl>,
-}
-
-/// What reaches a job from outside its task.
-struct JobControl {
-    /// Reaches its blocking work, which aborting the task cannot stop.
-    cancel: Cancel,
-    /// The time from which the machine no longer owes it, as of the last step.
+    /// The time from which the machine no longer owes it, as of the last step: the work that
+    /// waits, a job for a place or a fetch for a peer, reads it there.
     until: watch::Sender<Option<UnixSecs>>,
+    /// Reaches a job's blocking work, which aborting the task cannot stop.
+    cancel: Option<Cancel>,
 }
 
 impl Task {
     fn stop(&self) {
-        if let Some(job) = &self.job {
-            job.cancel.cancel();
+        if let Some(cancel) = &self.cancel {
+            cancel.cancel();
         }
         self.handle.abort();
     }
@@ -212,7 +208,8 @@ where
                 now.push(Event::Done(key));
                 continue;
             }
-            let mut job_control = None;
+            let (owed_until, until) = watch::channel(until);
+            let mut cancel = None;
             let handle = match effect {
                 Effect::Sign(signing) => {
                     now.push(Event::Result(key, self.sign(signing)));
@@ -223,16 +220,13 @@ where
                     now.push(Event::Done(key));
                     continue;
                 }
-                Effect::Gossip(message) => self.gossip(key, message, until),
+                Effect::Gossip(message) => self.gossip(key, message, *until.borrow()),
                 Effect::Run(job) => {
-                    let (cancel, (owed_until, until)) = (Cancel::default(), watch::channel(until));
-                    job_control = Some(JobControl {
-                        cancel: cancel.clone(),
-                        until: owed_until,
-                    });
-                    self.run(key, job, cancel, until)
+                    let job_cancel = Cancel::default();
+                    cancel = Some(job_cancel.clone());
+                    self.run(key, job, job_cancel, until)
                 }
-                Effect::Submit(submission) => self.submit(key, submission, until),
+                Effect::Submit(submission) => self.submit(key, submission, *until.borrow()),
                 Effect::Fetch(fetch) => self.fetch(key, fetch),
                 Effect::FetchBlobs(fetch) => self.fetch_blobs(key, fetch, until),
                 Effect::ReadEligibility(read) => self.read_eligibility(key, read),
@@ -241,15 +235,16 @@ where
                 key,
                 owing,
                 handle: handle.abort_handle(),
-                job: job_control,
+                until: owed_until,
+                cancel,
             });
         }
         now
     }
 
     /// Stops the tasks the machine no longer owes, also those whose time passed before the step
-    /// that ends them. Their effects are done. A job not yet at work learns its time as
-    /// a step moves it.
+    /// that ends them. Their effects are done. A task still owed learns its time as a step moves
+    /// it: a job not yet at work, and a fetch between its reads.
     pub(crate) fn stop_ended(&mut self, machine: &Node) -> Vec<EffectKey> {
         let (mut ended, now) = (Vec::new(), now());
         self.tasks.retain(|_, tasks| {
@@ -259,17 +254,13 @@ where
                 }
                 let until = machine.owed_until(&task.owing);
                 let owed = machine.owes(&task.owing) && until.is_none_or(|until| now < until);
-                match (&task.job, owed) {
-                    (_, false) => {
-                        task.stop();
-                        ended.push(task.key);
-                    }
-                    (Some(job), true) => {
-                        job.until.send_if_modified(|owed_until| {
-                            std::mem::replace(owed_until, until) != until
-                        });
-                    }
-                    (None, true) => {}
+                if owed {
+                    task.until.send_if_modified(|owed_until| {
+                        std::mem::replace(owed_until, until) != until
+                    });
+                } else {
+                    task.stop();
+                    ended.push(task.key);
                 }
                 owed
             });
@@ -457,15 +448,14 @@ where
         })
     }
 
-    /// Brings in the blobs of a peer's message, but starts no read from `until` on.
+    /// Brings in the blobs of a peer's message, but starts no read from `until` on, as it stands.
     fn fetch_blobs(
         &self,
         key: EffectKey,
         fetch: BlobFetch,
-        until: Option<UnixSecs>,
+        until: watch::Receiver<Option<UnixSecs>>,
     ) -> JoinHandle<()> {
         let (network, events) = (self.network.clone(), self.events.clone());
-        let until = until.map(|until| UNIX_EPOCH + Duration::from_secs(until));
         tokio::spawn(async move {
             let BlobFetch { message, attempt } = fetch;
             let result = match network.fetch(message.clone(), until).await {

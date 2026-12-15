@@ -9,7 +9,7 @@
 //! starve another's. A blob's bytes count only while its read runs. A fetch no caller waits for
 //! any more starts no read.
 
-use crate::NetworkError;
+use crate::{NetworkError, Until};
 use alloy_primitives::{Address, B256};
 use e3_protocol::{
     node::{PeerMessage, MAX_MESSAGE_BLOBS},
@@ -18,7 +18,7 @@ use e3_protocol::{
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     hash::Hash,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::oneshot;
 
@@ -27,7 +27,26 @@ pub(crate) type Done = oneshot::Sender<Result<(), NetworkError>>;
 /// A caller of a fetch, which wants its answer until it goes away or until its time.
 pub(crate) struct Waiter {
     pub(crate) done: Done,
-    pub(crate) until: Option<SystemTime>,
+    pub(crate) until: Until,
+}
+
+impl Waiter {
+    /// Whether the caller's time has come by `now`, as its window stands now.
+    fn late(&self, now: SystemTime) -> bool {
+        self.until
+            .borrow()
+            .is_some_and(|until| now >= UNIX_EPOCH + Duration::from_secs(until))
+    }
+
+    /// Answers that the blobs are in, or that they came too late for the caller.
+    pub(crate) fn done(self, now: SystemTime) {
+        let late = self.late(now);
+        let _ = self.done.send(if late {
+            Err(NetworkError::Late)
+        } else {
+            Ok(())
+        });
+    }
 }
 
 const MAX_ACTIVE: usize = 8;
@@ -230,7 +249,7 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
     }
 
     /// The read's blob is in the store.
-    pub(crate) fn stored(&mut self, ticket: u64) {
+    pub(crate) fn stored(&mut self, ticket: u64, now: SystemTime) {
         let Some(running) = self.release(ticket) else {
             return;
         };
@@ -239,7 +258,9 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
         };
         fetch.outstanding -= 1;
         if fetch.outstanding == 0 {
-            self.finish(running.fetch, Ok(()));
+            for waiter in self.end(running.fetch) {
+                waiter.done(now);
+            }
         }
     }
 
@@ -255,14 +276,14 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
         if next < fetch.peers.len() {
             fetch.waiting.push_front((running.blob, next));
         } else {
-            self.finish(running.fetch, Err(NetworkError::Unavailable));
+            self.finish(running.fetch, NetworkError::Unavailable);
         }
     }
 
     /// Storing a blob failed, which no other peer can change.
     pub(crate) fn abort(&mut self, ticket: u64, failure: NetworkError) {
         if let Some(running) = self.release(ticket) {
-            self.finish(running.fetch, Err(failure));
+            self.finish(running.fetch, failure);
         }
     }
 
@@ -272,7 +293,7 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
         let mut unwanted = Vec::new();
         for (number, fetch) in &mut self.fetches {
             for waiter in std::mem::take(&mut fetch.waiters) {
-                if waiter.until.is_some_and(|until| now >= until) {
+                if waiter.late(now) {
                     let _ = waiter.done.send(Err(NetworkError::Late));
                 } else if !waiter.done.is_closed() {
                     fetch.waiters.push(waiter);
@@ -283,7 +304,7 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
             }
         }
         for number in unwanted {
-            self.finish(number, Err(NetworkError::Late));
+            self.finish(number, NetworkError::Late);
         }
     }
 
@@ -296,19 +317,24 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
             .map(|(number, _)| *number)
             .collect();
         for fetch in late {
-            self.finish(fetch, Err(NetworkError::Unavailable));
+            self.finish(fetch, NetworkError::Unavailable);
         }
     }
 
-    fn finish(&mut self, number: u64, result: Result<(), NetworkError>) {
+    fn finish(&mut self, number: u64, failure: NetworkError) {
+        for waiter in self.end(number) {
+            let _ = waiter.done.send(Err(failure.clone()));
+        }
+    }
+
+    /// Ends fetch `number`, and gives back its callers. Reads still running keep their place:
+    /// their bytes are still coming.
+    fn end(&mut self, number: u64) -> Vec<Waiter> {
         let Some(fetch) = self.fetches.remove(&number) else {
-            return;
+            return Vec::new();
         };
         self.of_message.remove(&fetch.id);
-        // Reads still running keep their place: their bytes are still coming.
-        for waiter in fetch.waiters {
-            let _ = waiter.done.send(result.clone());
-        }
+        fetch.waiters
     }
 }
 
@@ -320,7 +346,19 @@ mod tests {
         node::Body,
         testing::{address, e3},
     };
-    use tokio::sync::oneshot::Receiver;
+    use tokio::sync::{oneshot::Receiver, watch};
+
+    /// A window with no end yet.
+    fn open() -> Until {
+        watch::channel(None).1
+    }
+
+    /// The time `secs` seconds into the Unix epoch.
+    fn at(secs: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    const NOW: u64 = 1_000_000;
 
     fn blob(n: u64, len: u64) -> BlobRef {
         BlobRef {
@@ -349,7 +387,7 @@ mod tests {
         blobs: Vec<BlobRef>,
         peers: Vec<u8>,
     ) -> Receiver<Result<(), NetworkError>> {
-        add_until(fetcher, sender, n, blobs, peers, None)
+        add_until(fetcher, sender, n, blobs, peers, open())
     }
 
     fn add_until(
@@ -358,7 +396,7 @@ mod tests {
         n: u8,
         blobs: Vec<BlobRef>,
         peers: Vec<u8>,
-        until: Option<SystemTime>,
+        until: Until,
     ) -> Receiver<Result<(), NetworkError>> {
         let (done, result) = oneshot::channel();
         let wanted = Wanted {
@@ -407,7 +445,7 @@ mod tests {
         assert_eq!(first.len(), MAX_ACTIVE_PER_PEER);
         let _result = add(&mut fetcher, 2, 2, blobs(50, 1), vec![7]);
         let ticket = first.pop().unwrap().ticket;
-        fetcher.stored(ticket);
+        fetcher.stored(ticket, at(NOW));
         let next = fetcher.next_reads(SystemTime::now());
         assert_eq!(next[0].peer, 7, "the sender with none running goes first");
     }
@@ -421,7 +459,7 @@ mod tests {
         let _second = add(&mut fetcher, 2, 2, vec![b], vec![2]);
         let reads = fetcher.next_reads(SystemTime::now());
         assert_eq!(reads.len(), 1, "both would pass the limit");
-        fetcher.stored(reads[0].ticket);
+        fetcher.stored(reads[0].ticket, at(NOW));
         assert_eq!(
             fetcher.next_reads(SystemTime::now()).len(),
             1,
@@ -451,7 +489,7 @@ mod tests {
         let mut fetcher = Fetcher::default();
         let result = add(&mut fetcher, 1, 1, blobs(0, 2), vec![1]);
         for read in fetcher.next_reads(SystemTime::now()) {
-            fetcher.stored(read.ticket);
+            fetcher.stored(read.ticket, at(NOW));
         }
         result.await.unwrap().unwrap();
     }
@@ -462,9 +500,17 @@ mod tests {
         let first = add(&mut fetcher, 1, 1, blobs(0, 1), vec![1]);
         let (done, second) = oneshot::channel();
         let id = message(1, 1).id();
-        assert!(fetcher.join(&id, Waiter { done, until: None }).is_none());
+        assert!(fetcher
+            .join(
+                &id,
+                Waiter {
+                    done,
+                    until: open()
+                }
+            )
+            .is_none());
         let reads = fetcher.next_reads(SystemTime::now());
-        fetcher.stored(reads[0].ticket);
+        fetcher.stored(reads[0].ticket, at(NOW));
         first.await.unwrap().unwrap();
         second.await.unwrap().unwrap();
     }
@@ -480,7 +526,7 @@ mod tests {
             result.await.unwrap(),
             Err(NetworkError::Unavailable)
         ));
-        fetcher.stored(reads[0].ticket);
+        fetcher.stored(reads[0].ticket, at(NOW));
         let _next = add(&mut fetcher, 2, 2, blobs(10, 8), vec![1, 2, 3, 4]);
         assert_eq!(
             fetcher.next_reads(SystemTime::now()).len(),
@@ -501,7 +547,14 @@ mod tests {
                 missing,
                 peers: vec![1u8],
             };
-            fetcher.add(wanted, Waiter { done, until: None }, Instant::now());
+            fetcher.add(
+                wanted,
+                Waiter {
+                    done,
+                    until: open(),
+                },
+                Instant::now(),
+            );
             assert!(matches!(result.await.unwrap(), Err(NetworkError::Busy)));
         }
     }
@@ -511,9 +564,9 @@ mod tests {
     #[tokio::test]
     async fn a_fetch_past_its_time_in_the_queue_starts_no_read() {
         let mut fetcher = Fetcher::default();
-        let now = SystemTime::now();
-        let late = add_until(&mut fetcher, 1, 1, blobs(0, 1), vec![1], Some(now));
-        assert!(fetcher.next_reads(now).is_empty());
+        let until = watch::channel(Some(NOW)).1;
+        let late = add_until(&mut fetcher, 1, 1, blobs(0, 1), vec![1], until);
+        assert!(fetcher.next_reads(at(NOW)).is_empty());
         assert!(matches!(late.await.unwrap(), Err(NetworkError::Late)));
     }
 
@@ -522,17 +575,56 @@ mod tests {
     #[tokio::test]
     async fn a_fetch_past_its_time_asks_no_further_peer() {
         let mut fetcher = Fetcher::default();
-        let now = SystemTime::now();
-        let until = now + Duration::from_secs(60);
-        let result = add_until(&mut fetcher, 1, 1, blobs(0, 2), vec![1, 2], Some(until));
-        let reads = fetcher.next_reads(now);
+        let until = watch::channel(Some(NOW + 60)).1;
+        let result = add_until(&mut fetcher, 1, 1, blobs(0, 2), vec![1, 2], until);
+        let reads = fetcher.next_reads(at(NOW));
         assert_eq!(reads.len(), 2);
         fetcher.failed(reads[0].ticket);
-        assert!(fetcher.next_reads(until).is_empty());
+        assert!(fetcher.next_reads(at(NOW + 60)).is_empty());
         assert!(matches!(result.await.unwrap(), Err(NetworkError::Late)));
         assert_eq!(fetcher.tickets.len(), 1, "the running read keeps its place");
-        fetcher.stored(reads[1].ticket);
+        fetcher.stored(reads[1].ticket, at(NOW));
         assert!(fetcher.tickets.is_empty());
+    }
+
+    /// A window that gets its end after the fetch started, as an early share's does when the
+    /// ciphertext comes, ends the fetch at that end: a peer that fails then is followed by no other.
+    #[tokio::test]
+    async fn a_fetch_takes_the_end_its_window_gets_later() {
+        let mut fetcher = Fetcher::default();
+        let (end, until) = watch::channel(None);
+        let result = add_until(&mut fetcher, 1, 1, blobs(0, 1), vec![1, 2], until);
+        let reads = fetcher.next_reads(at(NOW));
+        assert_eq!(reads.len(), 1);
+        end.send_replace(Some(NOW + 60));
+        fetcher.failed(reads[0].ticket);
+        assert!(fetcher.next_reads(at(NOW + 60)).is_empty());
+        assert!(matches!(result.await.unwrap(), Err(NetworkError::Late)));
+    }
+
+    /// Callers of one fetch each have their own window: a blob that comes after one's end and
+    /// before the other's is late for the first and in time for the second.
+    #[tokio::test]
+    async fn each_caller_of_a_fetch_hears_by_its_own_window() {
+        let mut fetcher = Fetcher::default();
+        let later = add_until(
+            &mut fetcher,
+            1,
+            1,
+            blobs(0, 1),
+            vec![1],
+            watch::channel(Some(NOW + 60)).1,
+        );
+        let (done, earlier) = oneshot::channel();
+        let joined = Waiter {
+            done,
+            until: watch::channel(Some(NOW + 30)).1,
+        };
+        assert!(fetcher.join(&message(1, 1).id(), joined).is_none());
+        let reads = fetcher.next_reads(at(NOW));
+        fetcher.stored(reads[0].ticket, at(NOW + 30));
+        assert!(matches!(earlier.await.unwrap(), Err(NetworkError::Late)));
+        assert!(later.await.unwrap().is_ok());
     }
 
     /// A caller that went away, as when the node stopped owing the fetch, wants nothing.

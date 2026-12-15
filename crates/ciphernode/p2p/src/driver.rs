@@ -15,7 +15,7 @@ use crate::{
     protocols::{Protocols, Standing},
     serving::{BlobRequest, Serving},
     transport::{DialGuard, RecentDials},
-    Network, NetworkError,
+    Network, NetworkError, Until,
 };
 use alloy_primitives::{Address, B256};
 use e3_blobs::{BlobStore, MemoryBlobs};
@@ -131,7 +131,7 @@ enum Command {
     },
     Fetch {
         message: PeerMessage,
-        until: Option<SystemTime>,
+        until: Until,
         done: Done,
     },
     Close {
@@ -302,11 +302,7 @@ impl Network for P2p {
         result.await.map_err(|_| NetworkError::Stopped)?
     }
 
-    async fn fetch(
-        &self,
-        message: PeerMessage,
-        until: Option<SystemTime>,
-    ) -> Result<(), NetworkError> {
+    async fn fetch(&self, message: PeerMessage, until: Until) -> Result<(), NetworkError> {
         let (done, result) = oneshot::channel();
         self.send(Command::Fetch {
             message,
@@ -724,7 +720,7 @@ impl<S: BlobStore> Driver<S> {
     /// same message answers this caller too.
     fn fetch(&mut self, message: PeerMessage, waiter: Waiter) {
         let id = message.id();
-        let Some(Waiter { done, until }) = self.fetcher.join(&id, waiter) else {
+        let Some(waiter) = self.fetcher.join(&id, waiter) else {
             return;
         };
         // A message can name one blob many times; one read brings it.
@@ -734,14 +730,14 @@ impl<S: BlobStore> Driver<S> {
             .filter(|blob| !self.blobs.has(message.e3, blob))
             .collect();
         if missing.is_empty() {
-            let _ = done.send(Ok(()));
+            waiter.done(SystemTime::now());
             return;
         }
         let (Some(peers), true) = (
             self.sources.get(&id).cloned(),
             missing.iter().all(|blob| blob.len <= MAX_BLOB_BYTES),
         ) else {
-            let _ = done.send(Err(NetworkError::Unavailable));
+            let _ = waiter.done.send(Err(NetworkError::Unavailable));
             return;
         };
         let wanted = Wanted {
@@ -749,8 +745,7 @@ impl<S: BlobStore> Driver<S> {
             missing,
             peers,
         };
-        self.fetcher
-            .add(wanted, Waiter { done, until }, Instant::now());
+        self.fetcher.add(wanted, waiter, Instant::now());
         self.start_reads();
     }
 
@@ -945,7 +940,7 @@ impl<S: BlobStore> Driver<S> {
 
     fn on_stored(&mut self, read: u64, stored: Stored) {
         match stored {
-            Stored::Kept => self.fetcher.stored(read),
+            Stored::Kept => self.fetcher.stored(read, SystemTime::now()),
             Stored::Wrong => self.fetcher.failed(read),
             Stored::Failed(error) => self.fetcher.abort(read, NetworkError::Store(error)),
         }

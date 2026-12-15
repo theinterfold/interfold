@@ -16,7 +16,7 @@ use e3_crypto::Cipher;
 use e3_data_availability::DataReference;
 use e3_engine::{Step, Store};
 use e3_jobs::{JobLimits, Proofs};
-use e3_p2p::{InboxWriter, NetworkError};
+use e3_p2p::{InboxWriter, NetworkError, Until};
 use e3_protocol::{
     accusation::{AccusationMessage, SignedVote},
     node::{Admission, Body, CryptoConfigs, CryptoParams, Effect, Note, Noted, PeerMessage},
@@ -134,7 +134,7 @@ impl Network for Counting {
         Ok(())
     }
 
-    async fn fetch(&self, _: PeerMessage, _: Option<SystemTime>) -> Result<(), NetworkError> {
+    async fn fetch(&self, _: PeerMessage, _: Until) -> Result<(), NetworkError> {
         Ok(())
     }
 
@@ -979,7 +979,7 @@ async fn a_ballot_s_close_reaches_the_network_and_the_writer() {
         .expect("the vote, the fetch and the slash go out");
     let window = UNIX_EPOCH + Duration::from_secs(closes);
     assert_eq!(*network.sends.lock().unwrap(), [Some(window)]);
-    assert_eq!(*network.fetches.lock().unwrap(), [Some(window)]);
+    assert_eq!(network.fetch_windows(), [Some(closes)]);
     assert_eq!(*account.0.lock().unwrap(), [Some(closes)]);
     assert!(done.try_recv().is_err());
 }
@@ -1020,7 +1020,15 @@ async fn a_task_past_its_time_stops_before_the_step_that_ends_its_work() {
 #[derive(Default)]
 struct Stalled {
     sends: std::sync::Mutex<Vec<Option<SystemTime>>>,
-    fetches: std::sync::Mutex<Vec<Option<SystemTime>>>,
+    fetches: std::sync::Mutex<Vec<Until>>,
+}
+
+impl Stalled {
+    /// Each fetch's window as it stands now.
+    fn fetch_windows(&self) -> Vec<Option<UnixSecs>> {
+        let fetches = self.fetches.lock().unwrap();
+        fetches.iter().map(|until| *until.borrow()).collect()
+    }
 }
 
 impl Network for Stalled {
@@ -1029,7 +1037,7 @@ impl Network for Stalled {
         pending().await
     }
 
-    async fn fetch(&self, _: PeerMessage, until: Option<SystemTime>) -> Result<(), NetworkError> {
+    async fn fetch(&self, _: PeerMessage, until: Until) -> Result<(), NetworkError> {
         self.fetches.lock().unwrap().push(until);
         pending().await
     }
@@ -1041,6 +1049,56 @@ impl Network for Stalled {
     }
 
     async fn close(&self) {}
+}
+
+/// A share fetched before the chain names the ciphertext has no end yet: the step that names it
+/// gives the fetch under way its window's end, which the network reads between its reads.
+#[tokio::test]
+async fn an_early_fetch_takes_the_end_its_ciphertext_brings() {
+    use e3_protocol::{node::ChainFact, testing::*, Machine};
+    let dir = tempfile::tempdir().unwrap();
+    let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
+    let network = Arc::new(Stalled::default());
+    let (mut effects, _done) = effects(settings, parts, network.clone(), NoAccount);
+    let mut node = Node::new(address(ME));
+    let members = vec![address(1), address(2), address(ME)];
+    node.step(0, requested(10, e3(1)));
+    node.step(0, finalized(11, e3(1), members.clone()));
+    node.step(0, key_published(12, e3(1), members.clone(), members));
+    let Input::Peer(message) = decryption_shares(e3(1), 1, 1) else {
+        unreachable!("the fixture makes a peer's message")
+    };
+    let effect = node
+        .step(0, Input::Announced(message))
+        .into_iter()
+        .find(|effect| matches!(effect, Effect::FetchBlobs(_)))
+        .expect("the share's blobs are fetched");
+    let owing = effect.owing();
+    let key = EffectKey { seq: 1, index: 0 };
+    assert!(effects
+        .dispatch(&node, vec![Pending { key, effect }])
+        .is_empty());
+    let asked = async {
+        while network.fetches.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), asked)
+        .await
+        .expect("the fetch goes out");
+    assert_eq!(network.fetch_windows(), [None]);
+
+    let ready = ChainFact::CiphertextReady {
+        e3: e3(1),
+        ciphertext: CIPHERTEXT_DATA,
+        commitment: CIPHERTEXT_COMMITMENT,
+        deadline: now() + 3600,
+    };
+    node.step(0, chain(13, ready));
+    let window = node.owed_until(&owing);
+    assert!(window.is_some());
+    assert!(effects.stop_ended(&node).is_empty());
+    assert_eq!(network.fetch_windows(), [window]);
 }
 
 /// A decryption send still under way at the deadline ends there, so the effect is done and no

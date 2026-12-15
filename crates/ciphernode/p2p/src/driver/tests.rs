@@ -273,7 +273,11 @@ async fn received(node: &mut Node) -> PeerMessage {
 }
 
 async fn fetch(node: &Node, message: PeerMessage) -> Result<(), NetworkError> {
-    tokio::time::timeout(WAIT, node.p2p.fetch(message, None))
+    fetch_until(node, message, tokio::sync::watch::channel(None).1).await
+}
+
+async fn fetch_until(node: &Node, message: PeerMessage, until: Until) -> Result<(), NetworkError> {
+    tokio::time::timeout(WAIT, node.p2p.fetch(message, until))
         .await
         .expect("a fetch ends in time")
 }
@@ -296,6 +300,19 @@ async fn a_broadcast_reaches_every_peer_and_its_blobs_come_on_request() {
         fetch(node, message.clone()).await.unwrap();
         assert!(message.blobs().iter().all(|blob| node.blobs.has(blob)));
     }
+}
+
+/// Blobs already in the store answer a caller at once, but not one whose window has ended.
+#[tokio::test(flavor = "multi_thread")]
+async fn blobs_already_here_are_late_for_a_caller_whose_window_ended() {
+    let [first, mut second, _third] = network().await;
+    let message = key(&first, 1);
+    publish(&first, signed(message.clone(), 1, 10)).await;
+    assert_eq!(received(&mut second).await, message);
+    fetch(&second, message.clone()).await.unwrap();
+    let ended = tokio::sync::watch::channel(Some(0)).1;
+    let result = fetch_until(&second, message, ended).await;
+    assert!(matches!(result, Err(NetworkError::Late)), "{result:?}");
 }
 
 /// A launcher may know a peer's address but not its identity.
