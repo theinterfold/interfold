@@ -585,22 +585,21 @@ async fn an_outage_after_the_first_catch_up_does_not_end_the_node() {
         .unwrap();
 }
 
-/// The node's effects over `network`, and the channel where effects that finish later report.
-fn effects<N: Network>(
+/// The node's effects over `network` and `account`, and the channel where effects that finish
+/// later report.
+fn effects<N: Network, A: Account + Send + Sync + 'static>(
     settings: Settings,
     parts: Parts<Chain, NoAccount, Counting, MemoryBlobs>,
     network: Arc<N>,
-) -> (
-    Effects<Chain, NoAccount, N, MemoryBlobs>,
-    mpsc::Receiver<Event>,
-) {
+    account: A,
+) -> (Effects<Chain, A, N, MemoryBlobs>, mpsc::Receiver<Event>) {
     let (events, done) = mpsc::channel(8);
     let effects = Effects::new(EffectParts {
         rpc: Arc::new(parts.rpc),
         operator: parts.operator,
         blobs: parts.blobs.clone(),
         jobs: Arc::new(parts.jobs),
-        writer: Arc::new(Writer::new(parts.account, parts.blobs, settings.contracts)),
+        writer: Arc::new(Writer::new(account, parts.blobs, settings.contracts)),
         network,
         availability: parts.availability,
         events,
@@ -649,7 +648,7 @@ async fn a_decryption_message_past_its_window_does_not_go_out() {
     // The wall clock is long past the fixture's deadline, which the machine has not seen.
     let node = decrypting(DECRYPTION_DEADLINE);
     let network = Arc::new(Counting::default());
-    let (mut effects, mut done) = effects(settings, parts, network.clone());
+    let (mut effects, mut done) = effects(settings, parts, network.clone(), NoAccount);
     let share = EffectKey { seq: 1, index: 0 };
     let key = EffectKey { seq: 1, index: 1 };
     let pending = vec![
@@ -668,11 +667,13 @@ async fn a_decryption_message_past_its_window_does_not_go_out() {
     assert_eq!(network.0.load(Ordering::SeqCst), 1);
 }
 
-/// A network that never finishes a send.
-struct Stalled;
+/// A network that never finishes a send, and keeps the window each send was given.
+#[derive(Default)]
+struct Stalled(std::sync::Mutex<Vec<Option<SystemTime>>>);
 
 impl Network for Stalled {
-    async fn publish(&self, _: Envelope, _: Option<SystemTime>) -> Result<(), NetworkError> {
+    async fn publish(&self, _: Envelope, until: Option<SystemTime>) -> Result<(), NetworkError> {
+        self.0.lock().unwrap().push(until);
         pending().await
     }
 
@@ -696,8 +697,10 @@ async fn a_decryption_send_that_never_finishes_ends_at_its_window() {
     use e3_protocol::testing::*;
     let dir = tempfile::tempdir().unwrap();
     let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
-    let node = decrypting(now() + 2);
-    let (mut effects, mut done) = effects(settings, parts, Arc::new(Stalled));
+    let deadline = now() + 2;
+    let node = decrypting(deadline);
+    let network = Arc::new(Stalled::default());
+    let (mut effects, mut done) = effects(settings, parts, network.clone(), NoAccount);
     let share = EffectKey { seq: 1, index: 0 };
     let pending = vec![Pending {
         key: share,
@@ -708,6 +711,81 @@ async fn a_decryption_send_that_never_finishes_ends_at_its_window() {
         .await
         .expect("the send ends at the window");
     assert!(matches!(ended, Some(Event::Done(done)) if done == share));
+    let window = UNIX_EPOCH + Duration::from_secs(deadline);
+    assert_eq!(*network.0.lock().unwrap(), [Some(window)]);
+}
+
+/// An account that keeps the window of each call it is asked to estimate, and never answers.
+#[derive(Clone, Default)]
+struct Recording(Arc<std::sync::Mutex<Vec<Option<u64>>>>);
+
+impl Account for Recording {
+    async fn estimate(&self, call: &Call) -> Result<Estimate, RpcError> {
+        self.0.lock().unwrap().push(call.until);
+        pending().await
+    }
+
+    async fn send(&self, _: &Call, _: u64) -> Result<bool, RpcError> {
+        pending().await
+    }
+
+    async fn key_chunk(&self, _: &KeyChunk) -> Result<OnChain, RpcError> {
+        pending().await
+    }
+
+    fn drive(&self, _: &Call) -> impl Send + '_ {}
+
+    async fn free_abandoned(&self) -> Result<(), RpcError> {
+        Ok(())
+    }
+}
+
+/// The plaintext's call carries the decryption window to the account, which checks it before
+/// every read that hands over the calldata and before the broadcast.
+#[tokio::test]
+async fn a_plaintext_call_carries_the_decryption_window() {
+    use e3_protocol::{
+        decryption::PlaintextPublication,
+        node::{Submission, Transaction},
+        proof::ZkProof,
+        testing::e3,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
+    let deadline = now() + 600;
+    let node = decrypting(deadline);
+    let publication = PlaintextPublication {
+        plaintext: parts.blobs.put(e3(1), b"plaintext").unwrap(),
+        proof: ZkProof {
+            data: parts.blobs.put(e3(1), b"proof").unwrap(),
+            public_inputs: Vec::new(),
+        },
+    };
+    let account = Recording::default();
+    let (mut effects, _done) = effects(
+        settings,
+        parts,
+        Arc::new(Counting::default()),
+        account.clone(),
+    );
+    let submission = Submission {
+        e3: e3(1),
+        transaction: Transaction::PublishPlaintext(publication),
+    };
+    let pending = vec![Pending {
+        key: EffectKey { seq: 1, index: 0 },
+        effect: Effect::Submit(submission),
+    }];
+    assert!(effects.dispatch(&node, pending).is_empty());
+    let asked = async {
+        while account.0.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), asked)
+        .await
+        .expect("the writer asks the account");
+    assert_eq!(*account.0.lock().unwrap(), [Some(deadline)]);
 }
 
 /// DKG work a stopped node left past the DKG deadline does not go out after a start. A DKG message
@@ -760,6 +838,51 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
     let stop = tokio::time::sleep(Duration::from_millis(300));
     run(settings, second, stop).await.unwrap();
     assert_eq!(published.load(Ordering::SeqCst), 0);
+    let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
+    assert!(stored.outbox.is_empty(), "the recovered send is ended");
+}
+
+/// A step that ends an E3's work deletes its files, whatever its input: the recovery tick takes
+/// the same path as every step.
+#[tokio::test]
+async fn a_step_that_ends_an_e3_s_work_closes_its_files() {
+    use e3_protocol::{
+        node::{ChainFact, Stage},
+        testing::*,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
+    let blobs = parts.blobs.clone();
+    let held = blobs.put(e3(1), b"the E3's working blob").unwrap();
+    let journal = Journal::open(dir.path().join("steps.redb")).unwrap();
+    let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
+    let members = vec![address(1), address(2), address(ME)];
+    let inputs = [
+        requested(10, e3(1)),
+        finalized(11, e3(1), members.clone()),
+        key_published(12, e3(1), members.clone(), members),
+        ciphertext_ready(13, e3(1)),
+    ];
+    for input in inputs {
+        let (next, pending) = engine.apply(5, input).unwrap();
+        engine = next;
+        for Pending { key, .. } in pending {
+            engine.acknowledge(key).unwrap();
+        }
+    }
+    let (mut effects, _done) = effects(settings, parts, Arc::new(Counting::default()), NoAccount);
+    let mut admitted = engine.machine().admission();
+    let complete = ChainFact::StageChanged {
+        e3: e3(1),
+        stage: Stage::Complete,
+    };
+    for (input, ends) in [(Input::Tick, false), (chain(14, complete), true)] {
+        let working = working_e3s(engine.machine());
+        let (next, pending) = engine.apply(6, input).unwrap();
+        engine = next;
+        after_step(&mut engine, &mut effects, &mut admitted, working, pending).unwrap();
+        assert_eq!(!blobs.has(e3(1), &held), ends);
+    }
 }
 
 /// Decryption work a stopped node left past its window does not go out after a start: the first
