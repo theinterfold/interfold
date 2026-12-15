@@ -19,7 +19,7 @@ use super::{
 use crate::{
     failover::Failover,
     node::{Effect, Submission, Transaction},
-    proof::{ProofType, ZkProof},
+    proof::ZkProof,
     UnixSecs,
 };
 use alloy_primitives::Address;
@@ -88,22 +88,16 @@ impl Default for Aggregation {
 }
 
 impl Dkg {
-    pub(super) fn admits_keyshare(&self, member: Address, message: &KeyshareMessage) -> bool {
-        self.counts_for_the_key(member)
-            && !self.aggregation.keyshares.contains_key(&member)
-            && message
-                .c1
-                .is_signed_by(member, self.e3, ProofType::C1PkGeneration)
+    pub(super) fn wants_keyshare(&self, member: Address) -> bool {
+        self.counts_for_the_key(member) && !self.aggregation.keyshares.contains_key(&member)
     }
 
     pub(super) fn receive_keyshare(&mut self, member: Address, message: KeyshareMessage) {
         self.aggregation.keyshares.insert(member, message);
     }
 
-    pub(super) fn admits_fold(&self, member: Address, message: &NodeFoldMessage) -> bool {
-        self.counts_for_the_key(member)
-            && !self.aggregation.folds.contains_key(&member)
-            && self.attests(member, message)
+    pub(super) fn wants_fold(&self, member: Address) -> bool {
+        self.counts_for_the_key(member) && !self.aggregation.folds.contains_key(&member)
     }
 
     pub(super) fn receive_fold(&mut self, member: Address, message: NodeFoldMessage) {

@@ -193,51 +193,67 @@ impl Accusations {
         sender: Address,
         message: &AccusationMessage,
     ) -> bool {
-        match message {
-            AccusationMessage::Accuse {
-                accused,
-                proof_type,
-                proof,
-                vote,
-            } => {
-                let ballot = Ballot::of(&vote.vote);
-                let opens_or_joins = match self.cases.get(&ballot) {
-                    Some(case) => !case.votes.contains_key(&sender),
-                    None => {
-                        !self.opened.contains(&(sender, ballot.accusation_id))
-                            && !self.ruled_out(*proof_type, &proof.proof, ballot.data_hash)
-                    }
-                };
-                sender != *accused
-                    && self.is_member(*accused)
-                    && vote.vote.accusation_id == accusation_id(self.e3, *accused, *proof_type)
-                    && proof.is_signed_by(*accused, self.e3, *proof_type)
-                    && self.counts(now, sender, vote)
-                    && opens_or_joins
-            }
-            AccusationMessage::Vote(vote) => {
-                let ballot = Ballot::of(&vote.vote);
-                let useful = match self.cases.get(&ballot) {
-                    Some(case) => case.accused != sender && !case.votes.contains_key(&sender),
-                    None => {
-                        // A closed window's votes go at the next step; they hold no room now.
-                        let waiting = self
+        self.wants(sender, message)
+            && match message {
+                AccusationMessage::Accuse {
+                    accused,
+                    proof_type,
+                    proof,
+                    vote,
+                } => {
+                    vote.vote.accusation_id == accusation_id(self.e3, *accused, *proof_type)
+                        && proof.is_signed_by(*accused, self.e3, *proof_type)
+                        && self.counts(now, sender, vote)
+                }
+                AccusationMessage::Vote(vote) => {
+                    let ballot = Ballot::of(&vote.vote);
+                    // A closed window's votes go at the next step; they hold no room now.
+                    let room = self.cases.contains_key(&ballot)
+                        || self
                             .early
                             .iter()
                             .filter(|(early, votes)| {
                                 votes.contains_key(&sender) && now < self.closes(early)
                             })
-                            .count();
-                        waiting < EARLY_VOTES_PER_MEMBER
-                            && !self
-                                .early
-                                .get(&ballot)
-                                .is_some_and(|votes| votes.contains_key(&sender))
-                    }
-                };
-                useful && self.counts(now, sender, vote)
+                            .count()
+                            < EARLY_VOTES_PER_MEMBER;
+                    room && self.counts(now, sender, vote)
+                }
             }
-        }
+    }
+
+    /// Whether a message like `message` from `sender` still counts here, whatever its signatures
+    /// and its time: what a fetch of its proof is for. An accusation stops counting once its
+    /// sender or accused is expelled, or once this node's check rules its proof out before a
+    /// window for it opens.
+    pub(crate) fn wants(&self, sender: Address, message: &AccusationMessage) -> bool {
+        let ballot = message.ballot();
+        let votes = self.validity != 0 && self.is_member(sender);
+        votes
+            && match message {
+                AccusationMessage::Accuse {
+                    accused,
+                    proof_type,
+                    proof,
+                    ..
+                } => {
+                    let opens_or_joins = match self.cases.get(&ballot) {
+                        Some(case) => !case.votes.contains_key(&sender),
+                        None => {
+                            !self.opened.contains(&(sender, ballot.accusation_id))
+                                && !self.ruled_out(*proof_type, &proof.proof, ballot.data_hash)
+                        }
+                    };
+                    sender != *accused && self.is_member(*accused) && opens_or_joins
+                }
+                AccusationMessage::Vote(_) => match self.cases.get(&ballot) {
+                    Some(case) => case.accused != sender && !case.votes.contains_key(&sender),
+                    None => !self
+                        .early
+                        .get(&ballot)
+                        .is_some_and(|votes| votes.contains_key(&sender)),
+                },
+            }
     }
 
     /// Whether this node's own check shows that `proof` is not evidence under `data_hash`.

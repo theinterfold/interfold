@@ -133,7 +133,7 @@ impl SharesMessage {
             )
     }
 
-    fn is_signed_by(&self, dealer: Address, e3: E3Id) -> bool {
+    pub(super) fn is_signed_by(&self, dealer: Address, e3: E3Id) -> bool {
         self.signed_proofs()
             .all(|(proof_type, proof)| proof.is_signed_by(dealer, e3, proof_type))
     }
@@ -252,12 +252,13 @@ impl Dkg {
 
     /// Shares can only be for a key this node has sent, so they count from then on.
     /// Shares need this node's key to open.
-    pub(super) fn admits_shares(&self, dealer: Address, message: &SharesMessage) -> bool {
+    /// A live dealer's shares count, and only its first: the roster takes no expelled dealer.
+    pub(super) fn wants_shares(&self, dealer: Address) -> bool {
         self.own_key().is_some()
             && dealer != self.me
             && self.is_member(dealer)
+            && self.is_live(&dealer)
             && !self.shares.received.contains_key(&dealer)
-            && message.is_signed_by(dealer, self.e3)
     }
 
     pub(super) fn receive_shares(

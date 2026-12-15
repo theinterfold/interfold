@@ -25,14 +25,14 @@ pub(super) struct Keys {
 }
 
 impl Dkg {
-    pub(super) fn admits_key(&self, sender: Address, message: &KeyMessage) -> bool {
+    /// A key counts from a live member that sent none yet, while keys are collected: the DKG
+    /// leaves an expelled member's key out of the shares.
+    pub(super) fn wants_key(&self, sender: Address) -> bool {
         self.collecting_keys()
             && sender != self.me
             && self.is_member(sender)
+            && self.is_live(&sender)
             && !self.keys.received.contains_key(&sender)
-            && message
-                .proof
-                .is_signed_by(sender, self.e3, ProofType::C0PkBfv)
     }
 
     pub(super) fn receive_key(&mut self, sender: Address, message: KeyMessage) -> Vec<Effect> {

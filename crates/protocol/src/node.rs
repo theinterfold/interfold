@@ -348,6 +348,7 @@ impl Body {
     /// How long the message counts: a node neither takes it nor sends it after that.
     pub fn scope(&self) -> Scope {
         match self {
+            Body::Dkg(DkgMessage::EncryptionKey(_)) => Scope::Keys,
             Body::Dkg(_) => Scope::Dkg,
             Body::Decryption(_) => Scope::Decryption,
             Body::Accusation(message) => Scope::Ballot(message.ballot()),
@@ -891,6 +892,8 @@ pub enum Scope {
     /// While the DKG runs: until the chain publishes the key, or the DKG fails here, at the latest
     /// at the DKG deadline.
     Dkg,
+    /// While the DKG runs, until the key cutoff: an encryption key counts for nothing after it.
+    Keys,
     /// While decryption runs: until it ends here, at the latest at the decryption deadline. A
     /// share must not go out after the window, when the E3 fails for want of the plaintext.
     Decryption,
@@ -1542,6 +1545,9 @@ impl Machine for Node {
         };
         self.count_checks(&applied);
         effects.extend(applied);
+        for state in self.e3s.values_mut() {
+            state.free_fetches(now);
+        }
         effects
     }
 
@@ -2513,6 +2519,7 @@ mod tests {
             panic!("one fetch: {effects:?}");
         };
         assert_eq!(fetch.attempt, 0);
+        let first = fetch_owing(&effects);
         let failed = |attempt| {
             Input::FetchFailed(FetchFailed {
                 e3: e3(1),
@@ -2533,6 +2540,8 @@ mod tests {
             &effects[..],
             [Effect::FetchBlobs(BlobFetch { attempt: 1, .. })]
         ));
+        assert!(!node.owes(&first), "the failed try");
+        assert!(node.owes(&fetch_owing(&effects)));
     }
 
     #[test]
@@ -2707,12 +2716,21 @@ mod tests {
         journal.extend(bincode::serialize(&aggregator).unwrap());
         journal.extend(bincode::serialize(&effects).unwrap());
         journal.extend(bincode::serialize(&roster_folded(e3(1), 1, 0xa1)).unwrap());
+        // A node bringing in a key's blobs, whose slot holds the message, and its restart.
+        let mut fetching = Node::new(address(ME));
+        fetching.step(30, requested(10, e3(1)));
+        fetching.step(30, finalized(11, e3(1), members([1, 2])));
+        let fetch = fetch_owing(&fetching.step(30, announced(key_from(e3(1), 1))));
+        let snapshot = bincode::serialize(&fetching).unwrap();
+        let restarted: Node = bincode::deserialize(&snapshot).unwrap();
+        assert!(restarted.owes(&fetch));
+        journal.extend(snapshot);
         assert_eq!(
             (crate::ENCODING_VERSION, keccak256(&journal)),
             (
                 1,
                 alloy_primitives::b256!(
-                    "e56ce661d341ab1f67d99fb9148ed377ba504eee60eb10e8c2db29c12112ce47"
+                    "6edb2282bb28630c8adb8afc8df958c39d35b4660d7d0548c29185699717695b"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \
@@ -3142,6 +3160,94 @@ mod tests {
         assert_eq!(node.classify(DECRYPTION_DEADLINE, &share), Classified::Drop);
         node.step(DECRYPTION_DEADLINE, Input::Tick);
         assert!(node.next_deadline() != Some(DECRYPTION_DEADLINE));
+    }
+
+    /// What the fetch `effects` start is owed for.
+    fn fetch_owing(effects: &[Effect]) -> Owing {
+        effects
+            .iter()
+            .find(|effect| matches!(effect, Effect::FetchBlobs(_)))
+            .expect("a fetch")
+            .owing()
+    }
+
+    fn expelled(block: u64, member: u64) -> Input {
+        let fact = ChainFact::MemberExpelled {
+            e3: e3(1),
+            member: address(member),
+        };
+        chain(block, fact)
+    }
+
+    /// The contract takes any share that verifies, so the chain expelling a contributor leaves its
+    /// share good for the plaintext: its fetch goes on, also after a restart, and the share is
+    /// taken when it arrives.
+    #[test]
+    fn an_expelled_contributor_s_share_is_still_fetched() {
+        let mut node = node();
+        node.step(0, requested(10, e3(1)));
+        node.step(0, finalized(11, e3(1), members([1, 2])));
+        let roster = vec![address(1), address(2), address(ME)];
+        node.step(0, key_published(12, e3(1), members([1, 2]), roster));
+        node.step(0, ciphertext_ready(13, e3(1)));
+        let share = peer_message(decryption_shares(e3(1), 1, 1));
+        let fetch = fetch_owing(&node.step(0, Input::Announced(share.clone())));
+        node.step(0, expelled(14, 1));
+        assert!(node.owes(&fetch));
+        let restarted: Node = bincode::deserialize(&bincode::serialize(&node).unwrap()).unwrap();
+        assert!(restarted.owes(&fetch), "after a restart");
+        node.step(0, Input::Peer(share.clone()));
+        assert!(!node.owes(&fetch));
+        assert!(
+            !node.e3(&e3(1)).unwrap().admits(0, &share),
+            "the share is here"
+        );
+    }
+
+    /// The DKG leaves an expelled member's key and shares out, so once the chain expels a member,
+    /// neither its message on the way nor another it sends is fetched.
+    #[test]
+    fn an_expelled_member_s_key_and_shares_are_not_fetched() {
+        let mut node = node();
+        node.step(0, requested(10, e3(1)));
+        node.step(0, finalized(11, e3(1), members([1, 2])));
+        let effects = node.step(0, key_made(e3(1), own_key(0xee)));
+        node.step(0, sign(ME, signing(&effects)));
+        let key = fetch_owing(&node.step(0, announced(key_from(e3(1), 1))));
+        let shares = fetch_owing(&node.step(0, announced(shares_from(e3(1), 1, ME))));
+        assert!(node.owes(&key) && node.owes(&shares));
+
+        node.step(0, expelled(12, 1));
+        assert!(!node.owes(&key) && !node.owes(&shares));
+        let another_key = crate::testing::key(e3(1), 1, proof(0x77), 1);
+        for sent in [key_from(e3(1), 1), another_key, shares_from(e3(1), 1, ME)] {
+            assert_eq!(node.classify(0, &peer_message(sent)), Classified::Drop);
+        }
+        let live = peer_message(key_from(e3(1), 2));
+        assert_eq!(node.classify(0, &live), Classified::Fetch);
+    }
+
+    /// An encryption key counts until the key cutoff: its fetch is owed until then, and from then on
+    /// a re-send is not fetched, even before the step that closes key collection.
+    #[test]
+    fn a_key_counts_until_the_key_cutoff() {
+        let mut node = node();
+        node.step(0, requested(10, e3(1)));
+        node.step(0, finalized(11, e3(1), members([1, 2])));
+        let key = peer_message(key_from(e3(1), 1));
+        let fetch = fetch_owing(&node.step(0, Input::Announced(key.clone())));
+        let cutoff = TIMING.key_cutoff();
+        assert_eq!(node.owed_until(&fetch), Some(cutoff));
+        let failed = FetchFailed {
+            e3: e3(1),
+            sender: key.sender,
+            kind: key.body.kind(),
+            id: key.id(),
+            attempt: 0,
+        };
+        node.step(0, Input::FetchFailed(failed));
+        assert_eq!(node.classify(cutoff - 1, &key), Classified::Fetch);
+        assert_eq!(node.classify(cutoff, &key), Classified::Drop);
     }
 
     /// A DKG effect leaves the node only before the DKG deadline: a step can commit one just before

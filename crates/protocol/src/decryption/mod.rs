@@ -376,15 +376,22 @@ impl Decryption {
     /// the message names.
     pub(crate) fn admits(&self, sender: Address, message: &DecryptionMessage) -> bool {
         let DecryptionMessage::Shares(shares) = message;
-        self.failure.is_none()
-            && sender != self.me
-            && self.contributors().contains(&sender)
-            && !self.shares.contains_key(&sender)
+        self.wants(sender)
             && !shares.shares.is_empty()
             && shares.shares.len() == shares.c6.len()
             && shares.c6.iter().all(|proof| {
                 proof.is_signed_by(sender, self.e3, ProofType::C6ThresholdShareDecryption)
             })
+    }
+
+    /// Whether shares from `sender` still count here, whatever they carry: a contributor's first,
+    /// until decryption fails. The chain expelling a contributor leaves its share good for the
+    /// plaintext.
+    pub(crate) fn wants(&self, sender: Address) -> bool {
+        self.failure.is_none()
+            && sender != self.me
+            && self.contributors().contains(&sender)
+            && !self.shares.contains_key(&sender)
     }
 
     pub(crate) fn job_done(&mut self, now: UnixSecs, result: DecryptionWorkResult) -> Vec<Effect> {

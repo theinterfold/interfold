@@ -66,16 +66,16 @@ pub struct E3 {
     fetching: BTreeMap<(Address, Kind), Fetching>,
 }
 
-/// One message whose blobs this node brings in, at most one try at a time. The slot frees for the
-/// sender's next message once this one can count for nothing: its scope is no longer owed, or the
-/// chain expelled the sender or the member it accuses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// One message whose blobs this node brings in, at most one try at a time. The slot holds while
+/// the message would still be admitted, as far as its sender's signatures were: its scope is owed
+/// and its handler still wants a message like it from its sender. Once it counts for nothing, the
+/// slot frees for the sender's next message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Fetching {
     id: B256,
     attempt: u32,
     running: bool,
-    scope: Scope,
-    accused: Option<Address>,
+    message: PeerMessage,
 }
 
 /// Where this node is in the selection of the request's committee.
@@ -583,7 +583,7 @@ impl E3 {
             .fetching
             .iter()
             .filter(|((_, kind), _)| *kind == Kind::Accusation)
-            .filter_map(|(_, fetching)| self.scope_until(fetching.scope));
+            .filter_map(|(_, fetching)| self.scope_until(fetching.message.body.scope()));
         checks.chain(fetches).max()
     }
 
@@ -592,7 +592,7 @@ impl E3 {
         match scope {
             Scope::Held | Scope::Record | Scope::Ballot(_) => true,
             Scope::Live => self.running(),
-            Scope::Dkg => self.running() && self.dkg_running(),
+            Scope::Dkg | Scope::Keys => self.running() && self.dkg_running(),
             Scope::Decryption => self.running() && self.decryption_running(),
         }
     }
@@ -601,6 +601,7 @@ impl E3 {
     fn scope_until(&self, scope: Scope) -> Option<UnixSecs> {
         match scope {
             Scope::Dkg => self.dkg.as_ref().map(Dkg::deadline),
+            Scope::Keys => self.dkg.as_ref().map(Dkg::key_cutoff),
             Scope::Decryption => self.decryption_window_end(),
             Scope::Ballot(ballot) => self
                 .accusations
@@ -694,6 +695,38 @@ impl E3 {
             }
     }
 
+    /// Whether `message`, admitted or on its way, would still count here, whatever the time and
+    /// its signatures: the work its scope covers runs, and its handler still wants a message like
+    /// it from its sender. Its scope's end bounds it in time.
+    fn wants(&self, message: &PeerMessage) -> bool {
+        let sender = message.sender;
+        self.scope_runs(message.body.scope())
+            && match &message.body {
+                Body::Dkg(body) => self.dkg.as_ref().is_some_and(|dkg| dkg.wants(sender, body)),
+                Body::Decryption(_) => self
+                    .decryption
+                    .as_ref()
+                    .is_some_and(|decryption| decryption.wants(sender)),
+                Body::Accusation(body) => self
+                    .accusations
+                    .as_ref()
+                    .is_some_and(|accusations| accusations.wants(sender, body)),
+            }
+    }
+
+    /// Frees the slots whose message no longer counts at `now`, which the node does after every
+    /// step: whatever ends what a message counts for, a deadline, a verdict, a roster or an
+    /// expulsion, frees its slot in the same step. Between steps, only time ends a slot.
+    pub(crate) fn free_fetches(&mut self, now: UnixSecs) {
+        let fetching = std::mem::take(&mut self.fetching);
+        self.fetching = fetching
+            .into_iter()
+            .filter(|(_, fetching)| {
+                self.scope_owed(now, fetching.message.body.scope()) && self.wants(&fetching.message)
+            })
+            .collect();
+    }
+
     /// What to do with `message`, which has its handler here. Each sender fills its own slot per
     /// kind, and an honest one has one message for it (work is committed before it is sent), so
     /// the slot fetches only the first message it is offered, retrying it after a failure: what
@@ -707,7 +740,7 @@ impl E3 {
         }
         let slot = (message.sender, message.body.kind());
         let taken = self.fetching.get(&slot);
-        match taken.filter(|fetching| self.scope_owed(now, fetching.scope)) {
+        match taken.filter(|fetching| self.scope_owed(now, fetching.message.body.scope())) {
             None => Classified::Fetch,
             Some(fetching) if fetching.id == message.id() && !fetching.running => Classified::Fetch,
             Some(_) => Classified::Drop,
@@ -727,11 +760,7 @@ impl E3 {
             id,
             attempt,
             running: true,
-            scope: message.body.scope(),
-            accused: match &message.body {
-                Body::Accusation(accusation) => accusation.accused(),
-                Body::Dkg(_) | Body::Decryption(_) => None,
-            },
+            message: message.clone(),
         };
         self.fetching.insert(slot, fetching);
         Effect::FetchBlobs(BlobFetch { message, attempt })
@@ -875,8 +904,6 @@ impl E3 {
 
     pub(crate) fn expel(&mut self, now: UnixSecs, member: Address) -> Vec<Effect> {
         self.committee.remove(&member);
-        self.fetching
-            .retain(|(sender, _), fetching| *sender != member && fetching.accused != Some(member));
         let mut effects = Vec::new();
         if let Some(dkg) = self.dkg_mut() {
             effects.extend(dkg.expel(now, member));
@@ -893,12 +920,6 @@ impl E3 {
     pub(crate) fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {
         self.note_turns_long_past(now);
         self.pass_check_deadlines(now);
-        // A reply to a fetch no longer owed finds the message past its scope, and drops it.
-        let fetching = std::mem::take(&mut self.fetching);
-        self.fetching = fetching
-            .into_iter()
-            .filter(|(_, fetching)| self.scope_owed(now, fetching.scope))
-            .collect();
         let mut effects = Vec::new();
         for duty in Duty::ALL {
             let Some((stage, deadline, _)) = self.owed(duty) else {
@@ -963,7 +984,7 @@ impl E3 {
         let fetches = self
             .fetching
             .values()
-            .filter_map(|fetching| self.scope_until(fetching.scope));
+            .filter_map(|fetching| self.scope_until(fetching.message.body.scope()));
         [
             self.ends_at(),
             work.flatten(),

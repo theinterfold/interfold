@@ -752,18 +752,47 @@ impl Dkg {
     /// Whether this node takes `message` from `sender` now; it can tell before it fetches any blob
     /// the message names.
     pub(crate) fn admits(&self, sender: Address, message: &DkgMessage) -> bool {
+        self.wants(sender, message) && self.sender_signed(sender, message)
+    }
+
+    /// Whether a message like `message` from `sender` still counts here, whatever its signatures:
+    /// what a fetch of its blobs is for. A sender sends one message of each kind.
+    pub(crate) fn wants(&self, sender: Address, message: &DkgMessage) -> bool {
         self.running()
             && match message {
-                DkgMessage::EncryptionKey(message) => self.admits_key(sender, message),
-                DkgMessage::Shares(message) => self.admits_shares(sender, message),
+                DkgMessage::EncryptionKey(_) => self.wants_key(sender),
+                DkgMessage::Shares(_) => self.wants_shares(sender),
                 DkgMessage::Ready(dealers) => self.admits_ready(sender, dealers),
                 DkgMessage::Roster(dealers) => self.admits_roster(sender, dealers),
-                DkgMessage::DecryptionKey(message) => self.admits_decryption_key(sender, message),
-                DkgMessage::Keyshare(message) => self.admits_keyshare(sender, message),
-                DkgMessage::NodeFold(message) => self.admits_fold(sender, message),
+                DkgMessage::DecryptionKey(_) => self.wants_decryption_key(sender),
+                DkgMessage::Keyshare(_) => self.wants_keyshare(sender),
+                DkgMessage::NodeFold(_) => self.wants_fold(sender),
                 DkgMessage::Join(_) => self.admits_join(sender),
                 DkgMessage::Setup(_) => self.admits_setup(sender),
             }
+    }
+
+    /// Whether `sender` signed what `message` carries as its own.
+    fn sender_signed(&self, sender: Address, message: &DkgMessage) -> bool {
+        match message {
+            DkgMessage::EncryptionKey(message) => {
+                message
+                    .proof
+                    .is_signed_by(sender, self.e3, ProofType::C0PkBfv)
+            }
+            DkgMessage::Shares(message) => message.is_signed_by(sender, self.e3),
+            DkgMessage::DecryptionKey(message) => message.is_signed_by(sender, self.e3),
+            DkgMessage::Keyshare(message) => {
+                message
+                    .c1
+                    .is_signed_by(sender, self.e3, ProofType::C1PkGeneration)
+            }
+            DkgMessage::NodeFold(message) => self.attests(sender, message),
+            DkgMessage::Ready(_)
+            | DkgMessage::Roster(_)
+            | DkgMessage::Join(_)
+            | DkgMessage::Setup(_) => true,
+        }
     }
 
     pub(crate) fn job_done(&mut self, now: UnixSecs, result: DkgWorkResult) -> Vec<Effect> {
@@ -923,6 +952,11 @@ impl Dkg {
     /// the node.
     pub(crate) fn deadline(&self) -> UnixSecs {
         self.timing.deadline
+    }
+
+    /// The key cutoff: key collection ends here, and a key counts for nothing from then on.
+    pub(crate) fn key_cutoff(&self) -> UnixSecs {
+        self.timing.key_cutoff()
     }
 
     /// The time from which `check`'s verdict no longer counts here: a key's at the key cutoff,
