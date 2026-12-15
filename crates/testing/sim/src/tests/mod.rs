@@ -11,6 +11,7 @@ mod accusations;
 mod crashes;
 mod decryption;
 mod dkg;
+mod synchronized;
 
 use crate::{Faults, Jobs, MockJobs, Sim};
 use alloy_primitives::{Address, U256};
@@ -38,6 +39,12 @@ fn committee(size: CiphernodesCommitteeSize, seed: u64) -> Sim {
 }
 
 fn committee_with<J: Jobs>(size: CiphernodesCommitteeSize, seed: u64, jobs: J) -> Sim<J> {
+    committee_for(params(size), seed, jobs)
+}
+
+/// The same committee for a request with `params`.
+fn committee_for<J: Jobs>(params: CryptoParams, seed: u64, jobs: J) -> Sim<J> {
+    let size = params.committee_size;
     let operators: Vec<u64> = (1..=size.values().n as u64 + 1).collect();
     let mut sim = Sim::with_jobs(seed, &operators, FAULTS, jobs);
     sim.set_chain_lag(0, 30);
@@ -74,7 +81,7 @@ fn committee_with<J: Jobs>(size: CiphernodesCommitteeSize, seed: u64, jobs: J) -
         1,
         ChainFact::E3Requested {
             e3: e3(1),
-            params: params(size),
+            params,
             interfold: INTERFOLD,
             attestation: ATTESTATION,
             request: REQUEST,
@@ -105,6 +112,19 @@ fn params(size: CiphernodesCommitteeSize) -> CryptoParams {
         config: profile
             .crypto_config_id(size)
             .expect("the profile supports the committee"),
+        ..e3_protocol::testing::params(size)
+    }
+}
+
+/// A synchronized request's parameters for the fast insecure profile, which no release admits.
+fn synchronized_params(size: CiphernodesCommitteeSize) -> CryptoParams {
+    let profile = BfvProfile::SyncDecX3Insecure64;
+    CryptoParams {
+        param_set: profile.param_set(),
+        config: profile
+            .crypto_config_id(size)
+            .expect("the profile supports the committee"),
+        protocol: e3_protocol::node::Protocol::Synchronized,
         ..e3_protocol::testing::params(size)
     }
 }
