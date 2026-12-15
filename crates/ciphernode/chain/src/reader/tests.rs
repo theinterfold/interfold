@@ -590,6 +590,21 @@ async fn a_request_carries_the_seed_its_own_transaction_fulfilled() {
     assert_eq!(facts, vec![seed, request]);
 }
 
+/// A node that stopped partway through block 11 starts reading there again. A chain node whose
+/// confirmed head is still below that block does not let the reader count as caught up: the rest
+/// of the block's logs is still to come.
+#[tokio::test]
+async fn a_reader_is_caught_up_only_once_it_read_the_block_it_started_from() {
+    let node = FakeNode::default();
+    node.with(|chain| chain.head = 10);
+    let mut reader = Reader::new(node.clone(), contracts(), 0, 1_000, 11, POLL);
+    reader.poll().await.unwrap();
+    assert!(!reader.caught_up(), "the chain node is behind the start");
+    node.with(|chain| chain.head = 11);
+    reader.poll().await.unwrap();
+    assert!(reader.caught_up());
+}
+
 /// Over a WebSocket the chain node announces the contracts' logs, so the reader asks it nothing
 /// while the chain is quiet, reads a quiet chain once a minute, and reads an announced log at once.
 #[tokio::test(start_paused = true)]

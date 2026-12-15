@@ -168,6 +168,8 @@ pub struct Reader<R> {
     window: LogWindow,
     /// The first block not read yet.
     next: u64,
+    /// The block the reader started from.
+    start: u64,
     /// The chain node's head at the last poll.
     head: u64,
     /// The wait between polls of a chain node that announces nothing, and while an announced block
@@ -196,6 +198,7 @@ impl<R: Rpc> Reader<R> {
             confirmations,
             window: LogWindow::with_max(max_range),
             next: from,
+            start: from,
             head: 0,
             poll,
             announcements: Announcements::Unasked,
@@ -225,9 +228,11 @@ impl<R: Rpc> Reader<R> {
             .filter(|confirmed| *confirmed >= self.next)
     }
 
-    /// Whether the last poll left no confirmed block unread.
+    /// Whether the last poll left no confirmed block unread, and the reader has read the block it
+    /// started from: a node that applied part of that block before it stopped needs the rest, also
+    /// from a chain node whose confirmed head is still below it.
     pub fn caught_up(&self) -> bool {
-        self.unread().is_none()
+        self.unread().is_none() && self.next > self.start
     }
 
     /// The facts of the next confirmed blocks, in log order; none when no block was confirmed

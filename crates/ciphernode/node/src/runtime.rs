@@ -5,7 +5,7 @@
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
 use crate::{
-    effects::{EffectParts, Effects},
+    effects::{self, EffectParts, Effects},
     heartbeat::Heartbeat,
     notes::NoteFeed,
     status::{self, Board},
@@ -170,9 +170,8 @@ where
     if let Some(e3) = retired_profile(engine.machine(), &settings.contracts.crypto_configs) {
         return Err(NodeError::RetiredProfile { e3 });
     }
-    // What was under way at the last stop waits for the chain, and so does what the node makes
-    // until the reader first catches up: an E3 may have moved on meanwhile.
-    let mut recovered = Some(recovered);
+    let mut unpublished = Unpublished::starting();
+    let recovered = unpublished.pass(recovered);
     sweep(&parts.blobs, engine.machine());
     let mut admitted = engine.machine().admission();
     parts.network.admit(admitted.clone());
@@ -251,6 +250,10 @@ where
         if drain && !engine.machine().draining() {
             queue.push_back(Event::Input(Input::Drain(true)));
         }
+        for key in unpublished.judge(engine.machine()) {
+            engine.acknowledge(key)?;
+        }
+        queue.extend(effects.dispatch(engine.machine(), recovered));
         let mut drained = false;
         loop {
             let machine = engine.machine();
@@ -306,14 +309,10 @@ where
                     continue;
                 }
                 Event::CaughtUp(listed) => {
-                    let machine = engine.machine();
                     // The node's operators come from logs, so the chain shows whether it read them
-                    // all. A chain node behind the journal cannot say yet.
-                    let current = machine
-                        .applied(chain_id)
-                        .is_none_or(|at| at.block <= listed.block);
-                    let read = machine.listed(chain_id);
-                    if current && read != listed.operators {
+                    // all.
+                    let read = engine.machine().listed(chain_id);
+                    if read != listed.operators {
                         return Err(NodeError::MissedRegistrations {
                             listed: listed.operators,
                             block: listed.block,
@@ -321,7 +320,7 @@ where
                             start_block,
                         });
                     }
-                    let Some(recovered) = recovered.take() else {
+                    let Some(held) = unpublished.release() else {
                         continue;
                     };
                     // Deadlines that passed while the node was down end their work first, so a
@@ -336,7 +335,7 @@ where
                         working,
                         pending,
                     )?);
-                    queue.extend(effects.dispatch(engine.machine(), recovered));
+                    queue.extend(effects.dispatch(engine.machine(), held));
                     if !drain && engine.machine().draining() {
                         queue.push_back(Event::Input(Input::Drain(false)));
                     }
@@ -358,15 +357,7 @@ where
                 None => engine.apply(now(), input)?,
             };
             engine = next;
-            // Until the reader first catches up, what a step makes waits with the recovered work:
-            // the chain may already have ended what it is for, and one dispatch judges both then.
-            let pending = match &mut recovered {
-                Some(held) => {
-                    held.extend(pending);
-                    Vec::new()
-                }
-                None => pending,
-            };
+            let pending = unpublished.pass(pending);
             queue.extend(after_step(
                 &mut engine,
                 &mut effects,
@@ -374,6 +365,9 @@ where
                 working,
                 pending,
             )?);
+            for key in unpublished.judge(engine.machine()) {
+                engine.acknowledge(key)?;
+            }
         }
     }
     .await;
@@ -387,6 +381,61 @@ where
     // has to read.
     outcome?.checkpoint()?;
     Ok(())
+}
+
+/// What the node publishes, to its peers or to the chain, waits from the start until the reader
+/// first catches up: the chain may already have ended what it is for. Work that stays in the node
+/// goes at once, so a slow start does not eat the time the node has for it. The held publications
+/// are judged at every step, so only what is still owed waits, each message once.
+struct Unpublished(Option<Vec<Pending<Effect>>>);
+
+impl Unpublished {
+    fn starting() -> Self {
+        Self(Some(Vec::new()))
+    }
+
+    /// The effects that go now: all of them once the start is complete.
+    fn pass(&mut self, pending: Vec<Pending<Effect>>) -> Vec<Pending<Effect>> {
+        let Some(held) = &mut self.0 else {
+            return pending;
+        };
+        let (publish, now): (Vec<_>, Vec<_>) = pending
+            .into_iter()
+            .partition(|pending| publishes(&pending.effect));
+        held.extend(publish);
+        now
+    }
+
+    /// Ends the held publications the machine no longer owes, and a re-send of a message already
+    /// held. Returns their keys: those effects are done.
+    fn judge(&mut self, machine: &Node) -> Vec<EffectKey> {
+        let Some(held) = &mut self.0 else {
+            return Vec::new();
+        };
+        let (mut done, mut messages) = (Vec::new(), BTreeSet::new());
+        held.retain(|Pending { key, effect }| {
+            let keep = effects::owed_now(machine, &effect.owing())
+                && match effect {
+                    Effect::Gossip(message) => messages.insert(message.id()),
+                    _ => true,
+                };
+            if !keep {
+                done.push(*key);
+            }
+            keep
+        });
+        done
+    }
+
+    /// The held publications, the first time the reader caught up.
+    fn release(&mut self) -> Option<Vec<Pending<Effect>>> {
+        self.0.take()
+    }
+}
+
+/// Whether `effect` tells others something: a message to the peers, or a call to the chain.
+fn publishes(effect: &Effect) -> bool {
+    matches!(effect, Effect::Gossip(_) | Effect::Submit(_))
 }
 
 fn working_e3s(machine: &Node) -> BTreeSet<E3Id> {
@@ -568,7 +617,8 @@ enum Startup {
     /// is fine.
     CatchingUp(Instant),
     /// At the head for the first time, with the registry's count due by this time. Later polls do
-    /// not move it, or a count that fails would hold up the recovered work for good.
+    /// not move it, or a count that fails, or a reader that keeps falling behind the head, would
+    /// hold up what the node publishes for good.
     Counting(Instant),
     Complete,
 }
@@ -617,7 +667,18 @@ async fn read_chain<R: Rpc>(
                 }
                 if let Startup::Counting(_) = startup {
                     // After this poll's facts and before the next poll's, so the node compares
-                    // the count with exactly the logs up to this block.
+                    // the count with exactly the logs up to this block. A reader that fell behind
+                    // the head again reads on first.
+                    if !reader.caught_up() {
+                        if let Some(waited) = startup.overdue(startup_timeout) {
+                            let failure = "the registry's operator count: the reader fell behind \
+                                           the chain's head before it came"
+                                .to_string();
+                            return NodeError::ChainSilent { waited, failure };
+                        }
+                        reader.wait().await;
+                        continue;
+                    }
                     match reader.listed().await {
                         Ok(operators) => {
                             startup = Startup::Complete;

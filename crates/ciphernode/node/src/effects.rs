@@ -173,6 +173,15 @@ pub(crate) struct EffectParts<R, A, N, B> {
     pub(crate) proof_slots: usize,
 }
 
+/// Whether the machine owes `owing` now: the step that made an effect can end what it is for, or
+/// commit just before its window ends.
+pub(crate) fn owed_now(machine: &Node, owing: &Owing) -> bool {
+    machine.owes(owing)
+        && machine
+            .owed_until(owing)
+            .is_none_or(|until| crate::runtime::now() < until)
+}
+
 impl<R, A, N, B> Effects<R, A, N, B>
 where
     R: Rpc + Send + Sync + 'static,
@@ -204,13 +213,12 @@ where
         for Pending { key, effect } in pending {
             debug!(effect = %crate::runtime::brief(&effect), "dispatching");
             let owing = effect.owing();
-            // The step that made the effect can end what it is for, or commit just before its
-            // window ends: work the machine no longer owes never starts.
-            let until = machine.owed_until(&owing);
-            if !machine.owes(&owing) || until.is_some_and(|until| crate::runtime::now() >= until) {
+            // Work the machine no longer owes never starts.
+            if !owed_now(machine, &owing) {
                 now.push(Event::Done(key));
                 continue;
             }
+            let until = machine.owed_until(&owing);
             let (owed_until, until) = watch::channel(until);
             let mut cancel = None;
             let handle = match effect {

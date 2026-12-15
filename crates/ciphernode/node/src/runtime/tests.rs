@@ -49,7 +49,11 @@ struct Chain {
     listed_failures: usize,
     /// How many blocks the head moves at each request for it.
     advancing: u64,
+    /// From this request for the head on, the head is at this block.
+    jump: Option<(usize, u64)>,
     listed_asked: Arc<AtomicUsize>,
+    /// The blocks the count was asked at.
+    listed_at: Arc<std::sync::Mutex<Vec<u64>>>,
 }
 
 impl Rpc for Chain {
@@ -58,6 +62,9 @@ impl Rpc for Chain {
         let asked = self.heads.fetch_add(1, Ordering::SeqCst);
         if self.heads_ok.is_some_and(|ok| asked >= ok) {
             return Err(RpcError("the chain node is down".into()));
+        }
+        if let Some((_, head)) = self.jump.filter(|(from, _)| asked >= *from) {
+            return Ok(head);
         }
         Ok(self.head + asked as u64 * self.advancing)
     }
@@ -90,7 +97,8 @@ impl Rpc for Chain {
         unreachable!("no log asks for it")
     }
 
-    async fn listed(&self, _: u64) -> Result<u64, RpcError> {
+    async fn listed(&self, block: u64) -> Result<u64, RpcError> {
+        self.listed_at.lock().unwrap().push(block);
         if self.listed_asked.fetch_add(1, Ordering::SeqCst) < self.listed_failures {
             return Err(RpcError("the count is not served".into()));
         }
@@ -282,10 +290,10 @@ async fn recovered(dir: &Path) {
         .expect("the start recovers what the last stop left within a minute");
 }
 
-/// What the last stop left waits for the chain: until the reader has caught up, nothing says
-/// whether it is still owed.
+/// What the last stop left that stays in the node goes at once, also before the reader catches
+/// up: a slow start must not eat the time the node has for it.
 #[tokio::test]
-async fn recovered_work_waits_for_the_first_catch_up() {
+async fn recovered_local_work_goes_before_the_first_catch_up() {
     let behind = Chain {
         head: 5,
         logs_fail: true,
@@ -294,21 +302,14 @@ async fn recovered_work_waits_for_the_first_catch_up() {
     let dir = tempfile::tempdir().unwrap();
     leave_a_marker(dir.path());
     let (settings, waiting, _peers) = parts(dir.path(), behind).await;
-    let stop = tokio::time::sleep(Duration::from_millis(300));
-    run(settings, waiting, stop).await.unwrap();
+    run(settings, waiting, recovered(dir.path())).await.unwrap();
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
-    assert_eq!(stored.outbox.len(), 1, "behind the chain");
-
-    let dir = tempfile::tempdir().unwrap();
-    leave_a_marker(dir.path());
-    let (settings, current, _peers) = parts(dir.path(), Chain::default()).await;
-    run(settings, current, recovered(dir.path())).await.unwrap();
-    let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
-    assert!(stored.outbox.is_empty(), "caught up");
+    assert!(stored.outbox.is_empty(), "behind the chain");
 }
 
-/// What the node makes before the reader first catches up waits too: a re-send that falls due at
-/// the first tick may be for work the chain already ended.
+/// What the node publishes waits until the reader first catches up, recovered or made since: a
+/// re-send that falls due at the first tick may be for work the chain already ended. A message
+/// waits once, however often its re-send falls due meanwhile.
 #[tokio::test]
 async fn nothing_goes_out_before_the_first_catch_up() {
     use e3_protocol::{
@@ -346,6 +347,8 @@ async fn nothing_goes_out_before_the_first_catch_up() {
             for Pending { key, effect } in pending {
                 match effect {
                     Effect::Sign(signing) => inputs.push_back((sign(ME, &signing), Some(key))),
+                    // The key's send was not out yet when the node stopped.
+                    Effect::Gossip(_) => {}
                     _ => engine.acknowledge(key).unwrap(),
                 }
             }
@@ -374,10 +377,31 @@ async fn nothing_goes_out_before_the_first_catch_up() {
     waiting.operator = operator(ME);
     let published = waiting.network.0.clone();
     let stop = tokio::time::sleep(Duration::from_millis(300));
-    run(settings, waiting, stop).await.unwrap();
+    run(settings.clone(), waiting, stop).await.unwrap();
     assert_eq!(published.load(Ordering::SeqCst), 0, "behind the chain");
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
-    assert!(!stored.outbox.is_empty(), "the re-send waits in the outbox");
+    assert_eq!(stored.outbox.len(), 1, "the key's send waits once");
+
+    // The chain node serves the logs at the next start: the reader catches up and the send goes.
+    let current = Chain {
+        head: 20,
+        ..Chain::default()
+    };
+    let (_, mut caught_up, _peers) = parts(dir.path(), current).await;
+    caught_up.operator = operator(ME);
+    let published = caught_up.network.0.clone();
+    let sent = published.clone();
+    let stop = async move {
+        while sent.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    // Well before the next re-send falls due, so the send that goes is the one held.
+    tokio::time::timeout(Duration::from_secs(10), run(settings, caught_up, stop))
+        .await
+        .expect("the held send goes out once the reader caught up")
+        .unwrap();
+    assert_eq!(published.load(Ordering::SeqCst), 1);
 }
 
 /// A release that no longer runs an E3's BFV profile refuses to start while that E3 runs: saved
@@ -500,9 +524,10 @@ async fn the_drain_setting_reaches_the_machine() {
     }
 }
 
-/// A clean stop leaves the state in a snapshot and no journal past it; work still owed stays.
+/// A clean stop leaves the state in a snapshot and no journal past it. Work still owed stays in
+/// the outbox, as the held publications of a start show.
 #[tokio::test]
-async fn a_clean_stop_leaves_a_snapshot_and_the_outbox() {
+async fn a_clean_stop_leaves_a_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let behind = Chain {
         head: 5,
@@ -516,7 +541,6 @@ async fn a_clean_stop_leaves_a_snapshot_and_the_outbox() {
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
     assert_eq!(stored.snapshot.map(|(seq, _)| seq), Some(1));
     assert!(stored.journal.is_empty());
-    assert_eq!(stored.outbox.len(), 1);
 }
 
 /// A node that lost its reader must end, so its supervisor can restart it.
@@ -642,6 +666,25 @@ async fn a_slow_last_read_leaves_the_count_its_whole_deadline() {
         .await
         .unwrap();
     assert_eq!(asked.load(Ordering::SeqCst), 2);
+}
+
+/// A count that failed is asked again only once the reader is at the head again: the blocks the
+/// chain made meanwhile may hold registrations, and the count is compared with the logs read.
+#[tokio::test(start_paused = true)]
+async fn a_count_that_failed_is_asked_again_only_at_the_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let chain = Chain {
+        head: 5,
+        jump: Some((1, 40)),
+        listed_failures: 1,
+        ..Default::default()
+    };
+    let asked_at = chain.listed_at.clone();
+    let (settings, parts, _peers) = parts(dir.path(), chain).await;
+    run(settings, parts, tokio::time::sleep(STARTUP))
+        .await
+        .unwrap();
+    assert_eq!(*asked_at.lock().unwrap(), [5, 40]);
 }
 
 #[tokio::test(start_paused = true)]
