@@ -788,6 +788,17 @@ async fn a_plaintext_call_carries_the_decryption_window() {
     assert_eq!(*account.0.lock().unwrap(), [Some(deadline)]);
 }
 
+/// Resolves once the node in `dir` recorded its first note, or after a minute. A start past the
+/// DKG deadline notes the DKG's failure in the same pass that ends or starts its recovered work.
+async fn first_note(dir: &Path) {
+    let noted = async {
+        while crate::notes::read(&dir.join("notes"), 0, 1).map_or(true, |notes| notes.is_empty()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(60), noted).await;
+}
+
 /// DKG work a stopped node left past the DKG deadline does not go out after a start. A DKG message
 /// has no window that dispatch checks, so only the time the start applies first ends it.
 #[tokio::test]
@@ -835,7 +846,7 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
     let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
     second.operator = operator(ME);
     let published = second.network.0.clone();
-    let stop = tokio::time::sleep(Duration::from_millis(300));
+    let stop = first_note(dir.path());
     run(settings, second, stop).await.unwrap();
     assert_eq!(published.load(Ordering::SeqCst), 0);
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
@@ -843,49 +854,63 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
 }
 
 /// A check of a member's proof that no accusation needs ends when its verdict stops counting: a
-/// restart past that time does not run it again.
+/// restart past that time does not start it again, whether the stopped node committed the end or
+/// the start's first tick does. The key's blob is not stored, so a started check would fail and
+/// stay in the outbox.
 #[tokio::test]
 async fn a_recovered_check_past_its_deadline_does_not_run() {
     use e3_protocol::{
         node::{CryptoConfigs, Protocol},
-        testing::{address, e3, finalized, key_from, operator, requested, ME},
+        testing::{address, e3, finalized, key_from, operator, requested, ME, TIMING},
     };
-    let dir = tempfile::tempdir().unwrap();
-    let (mut settings, _, _peers) = parts(dir.path(), Chain::default()).await;
-    let members = vec![address(1), address(2), address(ME)];
-    {
-        let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
-        let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
-        let mut checks = 0;
-        for input in [
-            requested(10, e3(1)),
-            finalized(11, e3(1), members),
-            key_from(e3(1), 1),
-        ] {
-            let (next, pending) = engine.apply(5, input).unwrap();
-            engine = next;
-            for Pending { key, effect } in pending {
-                match effect {
-                    Effect::Run(job) if job.work.check().is_some() => checks += 1,
-                    _ => engine.acknowledge(key).unwrap(),
+    for ended_before_the_stop in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut settings, _, _peers) = parts(dir.path(), Chain::default()).await;
+        let members = vec![address(1), address(2), address(ME)];
+        {
+            let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
+            let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
+            let mut checks = Vec::new();
+            for input in [
+                requested(10, e3(1)),
+                finalized(11, e3(1), members),
+                key_from(e3(1), 1),
+            ] {
+                let (next, pending) = engine.apply(5, input).unwrap();
+                engine = next;
+                for Pending { key, effect } in pending {
+                    match effect {
+                        Effect::Run(job) if job.work.check().is_some() => {
+                            checks.push(Effect::Run(job).owing())
+                        }
+                        _ => engine.acknowledge(key).unwrap(),
+                    }
                 }
             }
+            assert_eq!(checks.len(), 1, "the fixture leaves the key's check to run");
+            if ended_before_the_stop {
+                let (next, _) = engine.apply(TIMING.key_cutoff(), Input::Tick).unwrap();
+                engine = next;
+                assert!(!engine.machine().owes(&checks[0]));
+            }
+            let request = engine.machine().e3(&e3(1)).unwrap().params;
+            settings.contracts.crypto_configs = CryptoConfigs::new([(
+                request.param_set,
+                request.committee_size,
+                request.config,
+                Protocol::SecretShared,
+            )]);
         }
-        assert_eq!(checks, 1, "the fixture leaves the key's check to run");
-        let request = engine.machine().e3(&e3(1)).unwrap().params;
-        settings.contracts.crypto_configs = CryptoConfigs::new([(
-            request.param_set,
-            request.committee_size,
-            request.config,
-            Protocol::SecretShared,
-        )]);
+        let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
+        second.operator = operator(ME);
+        let stop = first_note(dir.path());
+        run(settings, second, stop).await.unwrap();
+        let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
+        assert!(
+            stored.outbox.is_empty(),
+            "the recovered check is ended (ended before the stop: {ended_before_the_stop})"
+        );
     }
-    let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
-    second.operator = operator(ME);
-    let stop = tokio::time::sleep(Duration::from_millis(300));
-    run(settings, second, stop).await.unwrap();
-    let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
-    assert!(stored.outbox.is_empty(), "the recovered check is ended");
 }
 
 /// A step that ends an E3's work deletes its files, whatever its input: the recovery tick takes
@@ -992,4 +1017,12 @@ async fn recovered_decryption_work_past_its_window_does_not_go_out() {
         !left.iter().any(|effect| matches!(effect, Effect::Fetch(_))),
         "{left:?}"
     );
+}
+
+/// A deadline wakes the node at the start of the second it names, not up to a second after.
+#[test]
+fn a_deadline_wakes_the_node_at_the_start_of_its_second() {
+    let now = UNIX_EPOCH + Duration::from_millis(99_700);
+    assert_eq!(until(100, now), Duration::from_millis(300));
+    assert_eq!(until(99, now), Duration::ZERO);
 }

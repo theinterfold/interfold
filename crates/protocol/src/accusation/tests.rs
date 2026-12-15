@@ -692,6 +692,32 @@ mod cases {
         assert!(!node.owes(&check));
     }
 
+    /// A recheck does the same work for every ballot on its proof, so the answer of a run whose
+    /// ballot closed unanswered counts for a later accuser's ballot.
+    #[test]
+    fn a_late_recheck_answer_counts_for_a_later_ballot_on_the_proof() {
+        let mut node = member_of(ME, &[1, 2, 3]);
+        let recheck = |effects: Vec<Effect>| {
+            effects.into_iter().find_map(|effect| match &effect {
+                Effect::Run(job) if matches!(job.work, Work::Accusation(_)) => Some(effect.owing()),
+                _ => None,
+            })
+        };
+        let first = recheck(node.step(NOW, accusation(2, NOW, 1))).expect("a recheck");
+        let closed = NOW + VALIDITY + 1;
+        node.step(closed, Input::Tick);
+        assert!(!node.owes(&first));
+
+        let later = recheck(node.step(closed, accusation(3, closed, 1))).expect("a recheck");
+        assert_eq!(later, first, "one check of the proof");
+        let effects = node.step(closed, verified(true));
+        let effects = node.step(closed, sign(ME, signing(&effects)));
+        assert_eq!(
+            gossiped(&effects),
+            [&AccusationMessage::Vote(vote(ME, closed))]
+        );
+    }
+
     /// A vote for an accusation that never comes must not keep the E3.
     #[test]
     fn votes_waiting_for_an_accusation_keep_nothing() {

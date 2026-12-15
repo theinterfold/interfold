@@ -518,11 +518,20 @@ async fn next_event(
     receiver: &mut mpsc::Receiver<Event>,
     deadline: Option<UnixSecs>,
 ) -> Result<Event, NodeError> {
-    let wait = deadline.map(|at| Duration::from_secs(at.saturating_sub(now())));
+    let wait = deadline.map(|at| until(at, SystemTime::now()));
     tokio::select! {
         event = receiver.recv() => event.ok_or(NodeError::Stopped),
         _ = sleep(wait) => Ok(Event::Input(Input::Tick)),
     }
+}
+
+/// The wait from `now` to the start of second `at`, when the machine's clock reaches it: a wait in
+/// whole seconds from `now`'s second would wake up to a second late, and a job could start a retry
+/// its check no longer waits for.
+fn until(at: UnixSecs, now: SystemTime) -> Duration {
+    (UNIX_EPOCH + Duration::from_secs(at))
+        .duration_since(now)
+        .unwrap_or_default()
 }
 
 async fn sleep(wait: Option<Duration>) {
