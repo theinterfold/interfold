@@ -278,3 +278,42 @@ async fn a_call_s_headroom_stays_within_the_balance() {
     assert!(wallet.send(&call, 100_000).await.unwrap());
     assert_eq!(mined_gas_limit(&provider).await, 110_000);
 }
+
+/// A call a restart finds kept but that never went out, as one whose broadcast the chain node
+/// refused while the file could not follow, still goes out when the balance pays the market but
+/// not the raise a replacement takes.
+#[tokio::test]
+async fn a_kept_send_that_never_went_out_goes_out_within_the_balance() {
+    let anvil = Anvil::new().spawn();
+    let signer: PrivateKeySigner = anvil.keys()[0].clone().into();
+    let account = signer.address();
+    let provider = ProviderBuilder::new()
+        .wallet(EthereumWallet::from(signer))
+        .connect_http(anvil.endpoint_url());
+    let fees = provider.estimate_eip1559_fees().await.unwrap();
+    provider
+        .anvil_set_balance(account, U256::from(fees.max_fee_per_gas * 110_000))
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unmined.json");
+    let kept = Pending {
+        call: Some(call_hash(&call(1))),
+        fees,
+        at: 0,
+    };
+    Unmined::open(path.clone())
+        .unwrap()
+        .insert(0, kept)
+        .unwrap();
+    let wallet = Wallet::new(provider.clone(), anvil.chain_id(), 0, path).unwrap();
+    assert!(wallet.send(&call(1), 100_000).await.unwrap());
+    assert_eq!(
+        provider
+            .get_transaction_count(account)
+            .latest()
+            .await
+            .unwrap(),
+        1
+    );
+}
