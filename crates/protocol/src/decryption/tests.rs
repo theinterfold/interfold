@@ -502,3 +502,34 @@ fn a_designated_owner_s_failed_share_fails_a_synchronized_decryption() {
     );
     assert_eq!(decryption.failure(), Some(DecryptionFailure::TooFewShares));
 }
+
+/// The contract takes any share that verifies, so an expelled owner's delivered share still
+/// counts: expulsion ends only its turn to aggregate.
+#[test]
+fn an_expelled_owner_s_delivered_share_still_counts() {
+    let [a, b, ..] = ordered();
+    let mut decryption = synchronized(b, &[a, b], true);
+    ciphertext(&mut decryption);
+    deliver(&mut decryption, NOW, ciphertext_checked(Some(C0)));
+    let effects = deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_made(e3(1), own_decryption_shares(0xd6)),
+    );
+    deliver(&mut decryption, NOW, sign(b, signing(&effects)));
+    let effects = deliver(&mut decryption, NOW, decryption_shares(e3(1), a, a));
+    assert!(checked(&effects).is_empty(), "the first aggregator is a");
+    let effects = decryption.expel(NOW, address(a));
+    assert_eq!(checked(&effects), members(&[a, b]));
+    deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), a, true),
+    );
+    let effects = deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), b, true),
+    );
+    assert_eq!(combined(&effects), vec![members(&[a, b])]);
+}

@@ -370,7 +370,7 @@ impl Decryption {
         let DecryptionMessage::Shares(shares) = message;
         self.failure.is_none()
             && sender != self.me
-            && self.counts(&sender)
+            && self.contributors().contains(&sender)
             && !self.shares.contains_key(&sender)
             && !shares.shares.is_empty()
             && shares.shares.len() == shares.c6.len()
@@ -595,9 +595,11 @@ impl Decryption {
                 plan: plan.clone(),
             }));
         }
+        // A share counts whether or not the chain expelled its member since: the contract takes
+        // any share that verifies. Expulsion ends only a member's turn to aggregate.
         let here: Vec<Address> = contributors
             .iter()
-            .filter(|member| self.counts(member) && self.shares.contains_key(*member))
+            .filter(|member| self.shares.contains_key(*member))
             .copied()
             .collect();
         if here.len() <= self.threshold() {
@@ -631,9 +633,11 @@ impl Decryption {
             .take(self.threshold() + 1)
             .copied()
             .collect();
+        // An expelled member that has not sent its share will not.
         let possible = contributors
             .iter()
-            .filter(|member| self.counts(member) && verdicts.get(*member) != Some(&false))
+            .filter(|member| self.shares.contains_key(*member) || !self.expelled.contains(*member))
+            .filter(|member| verdicts.get(*member) != Some(&false))
             .count();
         if let Aggregation::Checking { dispatched, .. } = &mut self.aggregation {
             dispatched.extend(new.iter().copied());
@@ -669,11 +673,6 @@ impl Decryption {
 
     fn threshold(&self) -> usize {
         self.params.committee_size.values().threshold
-    }
-
-    /// A contributor the chain has not expelled.
-    fn counts(&self, member: &Address) -> bool {
-        self.contributors().contains(member) && !self.expelled.contains(member)
     }
 
     fn run(&self, work: DecryptionWork) -> Effect {
