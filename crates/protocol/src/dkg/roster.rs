@@ -5,9 +5,10 @@
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
 //! The H-roster: the dealers whose shares every member sums into its decryption key. The roster
-//! aggregator proposes the first H mutually ready dealers its own report names, and each member
-//! accepts the supported roster of the lowest proposer that is not later than the current
-//! aggregator. Acceptance starts C4, which fixes the roster.
+//! aggregator's budget runs from when any H members are mutually ready; it proposes the first H
+//! mutually ready dealers its own report names, and each member accepts the supported roster of
+//! the lowest proposer that is not later than the current aggregator. Acceptance starts C4, which
+//! fixes the roster.
 
 use super::{Dealer, Dkg, DkgMessage, Phase};
 use crate::{
@@ -84,13 +85,16 @@ impl Dkg {
         if !matches!(self.phase, Phase::Dealt(..)) {
             return Vec::new();
         }
-        let derivable = self.select_ready_roster();
+        // The aggregator's budget runs from when any H members are mutually ready, whatever this
+        // node reported: its own checks can finish later, and a silent aggregator must not keep
+        // its turn longer for that.
+        let ready = self.select_ready_roster(None).is_some();
         let held_usable = self
             .rosters
             .proposed
             .iter()
             .any(|(proposer, roster)| self.is_usable(*proposer, roster));
-        if self.rosters.accepted.is_none() && (derivable.is_some() || held_usable) {
+        if self.rosters.accepted.is_none() && (ready || held_usable) {
             self.rosters
                 .failover
                 .inputs_ready(now, &self.members, &self.expelled);
@@ -103,7 +107,12 @@ impl Dkg {
         let proposes = aggregator == Some(self.me)
             && self.rosters.accepted.is_none()
             && !self.rosters.proposed.contains_key(&self.me);
-        if let (true, Some(dealers)) = (proposes, derivable) {
+        // It proposes once, so only a roster it can accept itself: one its own report names.
+        let own = self.ready.get(&self.me);
+        if let Some(dealers) = own
+            .filter(|_| proposes)
+            .and_then(|own| self.select_ready_roster(Some(own)))
+        {
             self.rosters.proposed.insert(self.me, dealers.clone());
             effects.push(self.gossip(DkgMessage::Roster(dealers)));
         }
@@ -184,12 +193,10 @@ impl Dkg {
     }
 
     /// The first H live reporters, in committee order, whose reports all name each other's own
-    /// contributions, among the contributions this node's own report names: it proposes only a
-    /// roster it can accept itself, since it proposes once. This node leaves out the members it
-    /// found convicted. It judges a roster it receives only by chain facts: nodes that count votes
-    /// at different times must not refuse each other's rosters and stop the same DKG.
-    fn select_ready_roster(&self) -> Option<Vec<Dealer>> {
-        let own = self.ready.get(&self.me)?;
+    /// contributions, among the contributions `within` names if given. This node leaves out the
+    /// members it found convicted. It judges a roster it receives only by chain facts: nodes that
+    /// count votes at different times must not refuse each other's rosters and stop the same DKG.
+    fn select_ready_roster(&self, within: Option<&Vec<Dealer>>) -> Option<Vec<Dealer>> {
         let reports: BTreeMap<Address, &[Dealer]> = self
             .ready
             .iter()
@@ -206,7 +213,7 @@ impl Dkg {
                     .find(|dealer| dealer.member == *reporter)
                     .copied()
             })
-            .filter(|dealer| own.contains(dealer))
+            .filter(|dealer| within.is_none_or(|within| within.contains(dealer)))
             .collect();
         let mut selected = Vec::with_capacity(self.h());
         select(&reports, &candidates, self.h(), &mut selected).then_some(selected)

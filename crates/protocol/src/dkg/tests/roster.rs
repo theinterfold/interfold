@@ -82,6 +82,24 @@ fn the_aggregator_proposes_only_a_roster_its_own_report_supports() {
     assert_eq!(accepted(&node), Some(members(&[first, second])));
 }
 
+/// The aggregator's budget runs from the first H mutually ready reports, not from this node's own:
+/// the first member reports and then stays silent, and the second, whose checks finish only near
+/// the end of that budget, still takes over and proposes when it runs out.
+#[test]
+fn a_silent_aggregator_s_budget_runs_from_the_first_mutually_ready_reports() {
+    let [first, second, third] = ordered();
+    let mut node = dealt(second);
+    node.step(NOW, ready(first, &[first, third], second));
+    node.step(NOW, ready(third, &[first, third], second));
+    let late = NOW + ROSTER_BUDGET - 100;
+    for dealer in [first, third] {
+        node.step(late, shares_from(e3(1), dealer, second));
+        node.step(late, shares_checked(e3(1), dealer, true));
+    }
+    let effects = node.step(NOW + ROSTER_BUDGET, Input::Tick);
+    assert_eq!(rosters_sent(&effects), vec![members(&[first, third])]);
+}
+
 #[test]
 fn a_later_member_s_roster_waits_until_the_aggregator_s_budget_runs_out() {
     let [first, second, third] = ordered();
