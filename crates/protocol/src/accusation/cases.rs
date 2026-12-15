@@ -220,10 +220,13 @@ impl Accusations {
                 let useful = match self.cases.get(&ballot) {
                     Some(case) => case.accused != sender && !case.votes.contains_key(&sender),
                     None => {
+                        // A closed window's votes go at the next step; they hold no room now.
                         let waiting = self
                             .early
-                            .values()
-                            .filter(|votes| votes.contains_key(&sender))
+                            .iter()
+                            .filter(|(early, votes)| {
+                                votes.contains_key(&sender) && now < self.closes(early)
+                            })
                             .count();
                         waiting < EARLY_VOTES_PER_MEMBER
                             && !self

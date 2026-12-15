@@ -84,6 +84,14 @@ impl AccusationMessage {
         }
     }
 
+    /// The member an accusation names; a vote names one only through its ballot.
+    pub(crate) fn accused(&self) -> Option<Address> {
+        match self {
+            Self::Accuse { accused, .. } => Some(*accused),
+            Self::Vote(_) => None,
+        }
+    }
+
     pub(crate) fn blobs(&self) -> Vec<crate::BlobRef> {
         match self {
             Self::Accuse { proof, .. } => vec![proof.proof.data],

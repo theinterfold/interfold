@@ -344,6 +344,15 @@ impl Body {
             Body::Accusation(AccusationMessage::Vote(_)) => Kind::Vote,
         }
     }
+
+    /// How long the message counts: a node neither takes it nor sends it after that.
+    pub fn scope(&self) -> Scope {
+        match self {
+            Body::Dkg(_) => Scope::Dkg,
+            Body::Decryption(_) => Scope::Decryption,
+            Body::Accusation(message) => Scope::Ballot(message.ballot()),
+        }
+    }
 }
 
 /// The blobs one message may name. A peer that names more only makes work: each entry costs a
@@ -780,17 +789,23 @@ impl Effect {
         }
     }
 
-    /// What the effect's life depends on: its scope, and for a check of a member's proof, the
-    /// check.
+    /// What the effect's life depends on: its scope, and what of the E3's it serves, if the E3 can
+    /// stop waiting for that first.
     pub fn owing(&self) -> Owing {
-        let check = match self {
-            Effect::Run(job) => job.work.check(),
+        let serves = match self {
+            Effect::Run(job) => job.work.check().map(Serves::Check),
+            Effect::FetchBlobs(fetch) => Some(Serves::Fetch {
+                sender: fetch.message.sender,
+                kind: fetch.message.body.kind(),
+                id: fetch.message.id(),
+                attempt: fetch.attempt,
+            }),
             _ => None,
         };
         Owing {
             e3: self.e3(),
             scope: self.scope(),
-            check,
+            serves,
         }
     }
 
@@ -817,11 +832,7 @@ impl Effect {
             | Effect::FetchBlobs(BlobFetch {
                 message: PeerMessage { body, .. },
                 ..
-            }) => match body {
-                Body::Dkg(_) => Scope::Dkg,
-                Body::Decryption(_) => Scope::Decryption,
-                Body::Accusation(message) => Scope::Ballot(message.ballot()),
-            },
+            }) => body.scope(),
             // A key's publication stays live after the chain logs it: the commitment lands first,
             // and the key's chunks follow it.
             Effect::Submit(submission) => match &submission.transaction {
@@ -841,13 +852,13 @@ impl Effect {
     }
 }
 
-/// What an effect's life depends on. A check of a member's proof is owed while its scope lasts and
-/// its E3 waits for it.
+/// What an effect's life depends on. An effect that serves something of its E3's is owed while its
+/// scope lasts and its E3 still waits for that.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Owing {
     pub e3: E3Id,
     pub scope: Scope,
-    pub check: Option<Check>,
+    pub serves: Option<Serves>,
 }
 
 impl Owing {
@@ -855,13 +866,27 @@ impl Owing {
         Self {
             e3,
             scope,
-            check: None,
+            serves: None,
         }
     }
 }
 
+/// What of its E3's an effect serves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Serves {
+    /// A check of a member's proof.
+    Check(Check),
+    /// A try at a message's blobs, while the sender's slot holds that try.
+    Fetch {
+        sender: Address,
+        kind: Kind,
+        id: B256,
+        attempt: u32,
+    },
+}
+
 /// How long an effect is owed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scope {
     /// While the DKG runs: until the chain publishes the key, or the DKG fails here, at the latest
     /// at the DKG deadline.
@@ -1023,20 +1048,10 @@ impl Node {
 
     /// Whether the node still owes an effect.
     pub fn owes(&self, owing: &Owing) -> bool {
-        let Some(state) = self.e3s.get(&owing.e3) else {
-            return owing.scope == Scope::Record;
-        };
-        let scope = match owing.scope {
-            Scope::Held | Scope::Record | Scope::Ballot(_) => true,
-            Scope::Live => state.running(),
-            Scope::Dkg => state.running() && state.dkg_running(),
-            Scope::Decryption => state.running() && state.decryption_running(),
-        };
-        scope
-            && owing
-                .check
-                .as_ref()
-                .is_none_or(|check| state.waits_for(check))
+        match self.e3s.get(&owing.e3) {
+            Some(state) => state.is_owed(owing),
+            None => owing.scope == Scope::Record,
+        }
     }
 
     /// The time from which an effect is no longer owed, whatever the machine has seen since. The
@@ -3093,6 +3108,40 @@ mod tests {
         );
         assert_eq!(node.owed_until(&Owing::new(e3(1), Scope::Live)), None);
         assert_eq!(node.owed_until(&Owing::new(e3(2), Scope::Decryption)), None);
+    }
+
+    /// A share fetched before the chain names the ciphertext takes the window the ciphertext brings:
+    /// its re-send is fetched again inside it, and from the deadline on it is refused even before
+    /// the step that ends decryption, and its failed fetch keeps no wake-up.
+    #[test]
+    fn a_failed_early_share_lives_by_the_window_its_ciphertext_brings() {
+        let mut node = node();
+        node.step(0, requested(10, e3(1)));
+        node.step(0, finalized(11, e3(1), members([1, 2])));
+        let roster = vec![address(1), address(2), address(ME)];
+        node.step(0, key_published(12, e3(1), members([1, 2]), roster));
+        let Input::Peer(share) = decryption_shares(e3(1), 1, 1) else {
+            unreachable!()
+        };
+        let effects = node.step(0, Input::Announced(share.clone()));
+        assert!(effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::FetchBlobs(_))));
+        let failed = FetchFailed {
+            e3: e3(1),
+            sender: share.sender,
+            kind: share.body.kind(),
+            id: share.id(),
+            attempt: 0,
+        };
+        node.step(0, Input::FetchFailed(failed));
+        node.step(0, ciphertext_ready(13, e3(1)));
+
+        let last = DECRYPTION_DEADLINE - 1;
+        assert_eq!(node.classify(last, &share), Classified::Fetch);
+        assert_eq!(node.classify(DECRYPTION_DEADLINE, &share), Classified::Drop);
+        node.step(DECRYPTION_DEADLINE, Input::Tick);
+        assert!(node.next_deadline() != Some(DECRYPTION_DEADLINE));
     }
 
     /// A DKG effect leaves the node only before the DKG deadline: a step can commit one just before

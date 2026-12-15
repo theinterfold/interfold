@@ -16,7 +16,7 @@ use crate::{
     node::{
         BlobFetch, Body, Check, Classified, CommitteeRequest, CommitteeSeed, CryptoParams, DataRef,
         Effect, FetchFailed, Kind, Note, Noted, Owing, PeerMessage, Protocol, Purpose, Scope,
-        Stage, Submission, Transaction, WorkResult,
+        Serves, Stage, Submission, Transaction, WorkResult,
     },
     resend::Resend,
     BlobRef, E3Id, UnixSecs,
@@ -66,15 +66,16 @@ pub struct E3 {
     fetching: BTreeMap<(Address, Kind), Fetching>,
 }
 
-/// One message whose blobs this node brings in, at most one try at a time.
+/// One message whose blobs this node brings in, at most one try at a time. The slot frees for the
+/// sender's next message once this one can count for nothing: its scope is no longer owed, or the
+/// chain expelled the sender or the member it accuses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Fetching {
     id: B256,
     attempt: u32,
     running: bool,
-    /// The time from which the fetch is no longer owed: the message counts for nothing then,
-    /// and the slot frees for the sender's next message.
-    until: Option<UnixSecs>,
+    scope: Scope,
+    accused: Option<Address>,
 }
 
 /// Where this node is in the selection of the request's committee.
@@ -582,13 +583,23 @@ impl E3 {
             .fetching
             .iter()
             .filter(|((_, kind), _)| *kind == Kind::Accusation)
-            .filter_map(|(_, fetching)| fetching.until);
+            .filter_map(|(_, fetching)| self.scope_until(fetching.scope));
         checks.chain(fetches).max()
     }
 
-    /// The time from which `owing` is no longer owed, whatever this node has seen since.
-    pub(crate) fn owed_until(&self, owing: &Owing) -> Option<UnixSecs> {
-        let scope = match owing.scope {
+    /// Whether the work `scope` covers still runs here, whatever the time.
+    fn scope_runs(&self, scope: Scope) -> bool {
+        match scope {
+            Scope::Held | Scope::Record | Scope::Ballot(_) => true,
+            Scope::Live => self.running(),
+            Scope::Dkg => self.running() && self.dkg_running(),
+            Scope::Decryption => self.running() && self.decryption_running(),
+        }
+    }
+
+    /// The time from which `scope` is no longer owed, as far as this node knows it now.
+    fn scope_until(&self, scope: Scope) -> Option<UnixSecs> {
+        match scope {
             Scope::Dkg => self.dkg.as_ref().map(Dkg::deadline),
             Scope::Decryption => self.decryption_window_end(),
             Scope::Ballot(ballot) => self
@@ -596,12 +607,40 @@ impl E3 {
                 .as_ref()
                 .map(|accusations| accusations.closes(&ballot)),
             Scope::Live | Scope::Held | Scope::Record => None,
+        }
+    }
+
+    /// Whether `scope` is owed at `now`: before any step that ends it has run.
+    fn scope_owed(&self, now: UnixSecs, scope: Scope) -> bool {
+        self.scope_runs(scope) && self.scope_until(scope).is_none_or(|until| now < until)
+    }
+
+    /// Whether the E3 still owes `owing`, whatever the time: the runtime holds it to
+    /// [`Self::owed_until`].
+    pub(crate) fn is_owed(&self, owing: &Owing) -> bool {
+        self.scope_runs(owing.scope)
+            && match &owing.serves {
+                None => true,
+                Some(Serves::Check(check)) => self.waits_for(check),
+                Some(Serves::Fetch {
+                    sender,
+                    kind,
+                    id,
+                    attempt,
+                }) => self
+                    .fetching
+                    .get(&(*sender, *kind))
+                    .is_some_and(|fetching| fetching.id == *id && fetching.attempt == *attempt),
+            }
+    }
+
+    /// The time from which `owing` is no longer owed, whatever this node has seen since.
+    pub(crate) fn owed_until(&self, owing: &Owing) -> Option<UnixSecs> {
+        let check = match &owing.serves {
+            Some(Serves::Check(check)) => self.check_until(check),
+            Some(Serves::Fetch { .. }) | None => None,
         };
-        let check = owing
-            .check
-            .as_ref()
-            .and_then(|check| self.check_until(check));
-        scope.into_iter().chain(check).min()
+        self.scope_until(owing.scope).into_iter().chain(check).min()
     }
 
     pub(crate) fn submit_ticket(
@@ -634,23 +673,25 @@ impl E3 {
     }
 
     /// Whether this node takes `message` now; it can tell before it fetches any blob the message
-    /// names.
+    /// names. A message whose scope is no longer owed counts for nothing, even before the step
+    /// that ends the scope has run.
     pub(crate) fn admits(&self, now: UnixSecs, message: &PeerMessage) -> bool {
         let sender = message.sender;
-        match &message.body {
-            Body::Dkg(body) => self
-                .dkg
-                .as_ref()
-                .is_some_and(|dkg| self.running() && dkg.admits(sender, body)),
-            Body::Decryption(body) => self
-                .decryption
-                .as_ref()
-                .is_some_and(|decryption| self.running() && decryption.admits(sender, body)),
-            Body::Accusation(body) => self
-                .accusations
-                .as_ref()
-                .is_some_and(|accusations| accusations.admits(now, sender, body)),
-        }
+        self.scope_owed(now, message.body.scope())
+            && match &message.body {
+                Body::Dkg(body) => self
+                    .dkg
+                    .as_ref()
+                    .is_some_and(|dkg| dkg.admits(sender, body)),
+                Body::Decryption(body) => self
+                    .decryption
+                    .as_ref()
+                    .is_some_and(|decryption| decryption.admits(sender, body)),
+                Body::Accusation(body) => self
+                    .accusations
+                    .as_ref()
+                    .is_some_and(|accusations| accusations.admits(now, sender, body)),
+            }
     }
 
     /// What to do with `message`, which has its handler here. Each sender fills its own slot per
@@ -666,7 +707,7 @@ impl E3 {
         }
         let slot = (message.sender, message.body.kind());
         let taken = self.fetching.get(&slot);
-        match taken.filter(|fetching| fetching.until.is_none_or(|until| now < until)) {
+        match taken.filter(|fetching| self.scope_owed(now, fetching.scope)) {
             None => Classified::Fetch,
             Some(fetching) if fetching.id == message.id() && !fetching.running => Classified::Fetch,
             Some(_) => Classified::Drop,
@@ -682,15 +723,18 @@ impl E3 {
             .get(&slot)
             .filter(|fetching| fetching.id == id)
             .map_or(0, |fetching| fetching.attempt.saturating_add(1));
-        let fetch = Effect::FetchBlobs(BlobFetch { message, attempt });
         let fetching = Fetching {
             id,
             attempt,
             running: true,
-            until: self.owed_until(&fetch.owing()),
+            scope: message.body.scope(),
+            accused: match &message.body {
+                Body::Accusation(accusation) => accusation.accused(),
+                Body::Dkg(_) | Body::Decryption(_) => None,
+            },
         };
         self.fetching.insert(slot, fetching);
-        fetch
+        Effect::FetchBlobs(BlobFetch { message, attempt })
     }
 
     /// The try `failed` names is over; the sender's re-send of the message starts the next.
@@ -831,6 +875,8 @@ impl E3 {
 
     pub(crate) fn expel(&mut self, now: UnixSecs, member: Address) -> Vec<Effect> {
         self.committee.remove(&member);
+        self.fetching
+            .retain(|(sender, _), fetching| *sender != member && fetching.accused != Some(member));
         let mut effects = Vec::new();
         if let Some(dkg) = self.dkg_mut() {
             effects.extend(dkg.expel(now, member));
@@ -847,9 +893,12 @@ impl E3 {
     pub(crate) fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {
         self.note_turns_long_past(now);
         self.pass_check_deadlines(now);
-        // A reply to a fetch no longer owed finds the message past its window, and drops it.
-        self.fetching
-            .retain(|_, fetching| fetching.until.is_none_or(|until| now < until));
+        // A reply to a fetch no longer owed finds the message past its scope, and drops it.
+        let fetching = std::mem::take(&mut self.fetching);
+        self.fetching = fetching
+            .into_iter()
+            .filter(|(_, fetching)| self.scope_owed(now, fetching.scope))
+            .collect();
         let mut effects = Vec::new();
         for duty in Duty::ALL {
             let Some((stage, deadline, _)) = self.owed(duty) else {
@@ -911,7 +960,10 @@ impl E3 {
             .checks
             .iter()
             .filter_map(|check| self.check_until(check));
-        let fetches = self.fetching.values().filter_map(|fetching| fetching.until);
+        let fetches = self
+            .fetching
+            .values()
+            .filter_map(|fetching| self.scope_until(fetching.scope));
         [
             self.ends_at(),
             work.flatten(),

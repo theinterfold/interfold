@@ -716,23 +716,22 @@ async fn a_message_past_its_window_does_not_go_out() {
 /// machine wakes for that step, and nothing it no longer owes runs meanwhile.
 #[tokio::test]
 async fn a_task_past_its_time_stops_before_the_step_that_ends_its_work() {
-    use e3_protocol::{node::BlobFetch, testing::*};
+    use e3_protocol::{testing::*, Machine};
     let dir = tempfile::tempdir().unwrap();
     let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
     let deadline = now() + 2;
-    let node = decrypting(deadline);
+    let mut node = decrypting(deadline);
     let (mut effects, _done) = effects(settings, parts, Arc::new(Stalled::default()), NoAccount);
     let fetch = EffectKey { seq: 1, index: 0 };
     let Input::Peer(message) = decryption_shares(e3(1), 1, 1) else {
         unreachable!("the fixture makes a peer's message")
     };
-    let pending = vec![Pending {
-        key: fetch,
-        effect: Effect::FetchBlobs(BlobFetch {
-            message,
-            attempt: 0,
-        }),
-    }];
+    let effect = node
+        .step(0, Input::Announced(message))
+        .into_iter()
+        .find(|effect| matches!(effect, Effect::FetchBlobs(_)))
+        .expect("the share's blobs are fetched");
+    let pending = vec![Pending { key: fetch, effect }];
     assert!(effects.dispatch(&node, pending).is_empty());
     assert!(
         effects.stop_ended(&node).is_empty(),

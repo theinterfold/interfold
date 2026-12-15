@@ -871,6 +871,33 @@ mod cases {
         assert_eq!(node.classify(NOW, &past_the_limit), Classified::Drop);
     }
 
+    /// An early vote whose window closed holds no room, even before the step that drops it: the
+    /// voter's next vote is taken in that second, before the tick and after it.
+    #[test]
+    fn an_early_vote_past_its_window_holds_no_room() {
+        let mut node = member_of(ME, &[1, 2, 3]);
+        let limit = super::super::cases::EARLY_VOTES_PER_MEMBER as u64;
+        for earlier in 1..=limit {
+            node.step(
+                NOW,
+                from(3, AccusationMessage::Vote(vote(3, NOW - earlier))),
+            );
+        }
+        let oldest_closes = NOW - limit + VALIDITY + 1;
+        let fresh = |at: u64| peer_message(from(3, AccusationMessage::Vote(vote(3, at))));
+        let open = oldest_closes - 1;
+        assert_eq!(node.classify(open, &fresh(open)), Classified::Drop);
+        assert_eq!(
+            node.classify(oldest_closes, &fresh(oldest_closes)),
+            Classified::Deliver
+        );
+        node.step(oldest_closes, Input::Tick);
+        assert_eq!(
+            node.classify(oldest_closes, &fresh(oldest_closes)),
+            Classified::Deliver
+        );
+    }
+
     /// This node is not asked to check a proof that accuses it, so that case is no check under
     /// way for a window that accuses another member with the same proof.
     #[test]
@@ -1013,6 +1040,84 @@ mod cases {
         node.step(closed, Input::Announced(next(closed)));
         assert!(node.step(closed, Input::Peer(first)).is_empty());
         assert!(!accuses(&node));
+    }
+
+    /// The chain's expulsion of the member an accusation names frees the accuser's slot at once:
+    /// the old try is no longer owed, the accuser's next accusation is fetched, and the dead fetch
+    /// keeps no completed E3. The expulsion of a sender frees its slots the same way.
+    #[test]
+    fn an_expulsion_frees_the_fetch_slots_of_the_member_s_accusations() {
+        let accuse = |accuser: u64, accused: u64| {
+            let vote = Vote {
+                e3: e3(1),
+                accusation_id: accusation_id(e3(1), address(accused), ProofType::C0PkBfv),
+                voter: address(accuser),
+                data_hash: data_hash(accused),
+                issued_at: NOW,
+                deadline: NOW + VALIDITY,
+            };
+            peer_message(from(
+                accuser,
+                AccusationMessage::Accuse {
+                    accused: address(accused),
+                    proof_type: ProofType::C0PkBfv,
+                    proof: signed_key(accused),
+                    vote: signed_vote(accuser, vote),
+                },
+            ))
+        };
+        let fetch = |node: &mut Node, message: &PeerMessage| {
+            let effects = node.step(NOW, Input::Announced(message.clone()));
+            effects
+                .into_iter()
+                .find(|effect| matches!(effect, Effect::FetchBlobs(_)))
+                .expect("the accusation is fetched")
+                .owing()
+        };
+        let expel = |block: u64, member: u64| {
+            chain(
+                block,
+                ChainFact::MemberExpelled {
+                    e3: e3(1),
+                    member: address(member),
+                },
+            )
+        };
+        let mut node = member_of(ME, &[1, 2, 3, 4]);
+        node.step(NOW, key_checked(e3(1), 1, true));
+        let first = fetch(&mut node, &accuse(2, 1));
+        let failed = accuse(3, 1);
+        let failing = fetch(&mut node, &failed);
+        node.step(
+            NOW,
+            Input::FetchFailed(crate::node::FetchFailed {
+                e3: e3(1),
+                sender: failed.sender,
+                kind: failed.body.kind(),
+                id: failed.id(),
+                attempt: 0,
+            }),
+        );
+        let sender = fetch(&mut node, &accuse(4, 2));
+        assert!(node.owes(&first) && node.owes(&failing) && node.owes(&sender));
+        assert_eq!(node.classify(NOW, &accuse(2, 3)), Classified::Drop);
+        assert_eq!(node.classify(NOW, &accuse(3, 2)), Classified::Drop);
+
+        node.step(NOW + 1, expel(20, 1));
+        assert!(!node.owes(&first) && !node.owes(&failing));
+        assert_eq!(node.classify(NOW + 1, &accuse(2, 3)), Classified::Fetch);
+        assert_eq!(node.classify(NOW + 1, &accuse(3, 2)), Classified::Fetch);
+        assert!(node.owes(&sender));
+        node.step(NOW + 1, expel(21, 4));
+        assert!(!node.owes(&sender));
+
+        let complete = ChainFact::StageChanged {
+            e3: e3(1),
+            stage: Stage::Complete,
+        };
+        node.step(NOW + 2, chain(22, complete));
+        node.step(NOW + 3, Input::Tick);
+        assert!(node.e3(&e3(1)).is_none(), "no live fetch keeps it");
     }
 
     /// A check still running can end in an accusation, so a completion waits for it: until the
