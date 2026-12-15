@@ -7,8 +7,9 @@
 use super::*;
 use crate::{
     dkg::{DkgFailure, DkgWork, KeyshareMessage},
-    node::{ChainFact, Job, Work},
+    node::{ChainFact, Job, Note, Noted, Work},
 };
+use e3_committee::CiphernodesCommitteeSize;
 
 fn decryption_key_jobs(effects: &[Effect]) -> Vec<&DkgWork> {
     effects
@@ -139,4 +140,95 @@ fn expelling_a_roster_member_fails_the_dkg() {
     };
     node.step(NOW, chain(12, expelled));
     assert_eq!(dkg(&node).failure(), Some(DkgFailure::RosterMemberExpelled));
+}
+
+/// Operator ME in a Small committee (H = 14, T = 9) with the 18 operators of lowest address among
+/// operators 1 to 100, in the roster of ME and the first 13 others in party order, after it sent
+/// its C4. `sent` other roster members sent theirs, and the first `valid` of those were checked
+/// valid. Returns the node and the other roster members, in party order.
+fn small_roster_member(sent: usize, valid: usize) -> (Node, Vec<u64>) {
+    let mut operators: Vec<u64> = (1..=100).collect();
+    operators.sort_by_key(|n| address(*n));
+    operators.truncate(18);
+    operators.push(ME);
+    operators.sort_by_key(|n| address(*n));
+    let others: Vec<u64> = operators.iter().copied().filter(|n| *n != ME).collect();
+    let mut node = Node::new(address(ME));
+    let request = ChainFact::E3Requested {
+        e3: e3(1),
+        params: params(CiphernodesCommitteeSize::Small),
+        interfold: INTERFOLD,
+        attestation: ATTESTATION,
+        request: REQUEST,
+        committee_deadline: COMMITTEE_DEADLINE,
+        seed: None,
+    };
+    node.step(0, chain(10, request));
+    node.step(NOW, finalized(11, e3(1), members(&operators)));
+    let effects = node.step(NOW, key_made(e3(1), own_key(0xee)));
+    node.step(NOW, sign(ME, signing(&effects)));
+    for n in &others {
+        add_valid_key(&mut node, *n);
+    }
+    let effects = node.step(NOW, shares_made(e3(1), own_shares(&others)));
+    node.step(NOW, sign(ME, signing(&effects)));
+    for n in &others {
+        node.step(NOW, shares_from(e3(1), *n, ME));
+        node.step(NOW, shares_checked(e3(1), *n, true));
+    }
+    let roster_others = others[..13].to_vec();
+    let dealers: Vec<u64> = roster_others.iter().copied().chain([ME]).collect();
+    let proposer = operators[0];
+    assert_ne!(proposer, ME, "another member proposes the roster");
+    node.step(NOW, ready(proposer, &operators, ME));
+    node.step(NOW, roster(proposer, &dealers, ME));
+    assert_eq!(accepted(&node), Some(members(&dealers)));
+    let effects = node.step(NOW, decryption_key_made(e3(1), own_decryption_key(0xd4)));
+    node.step(NOW, sign(ME, signing(&effects)));
+    for n in &roster_others[..sent] {
+        node.step(NOW, decryption_key(e3(1), *n, *n));
+    }
+    for n in &roster_others[..valid] {
+        node.step(NOW, decryption_key_checked(e3(1), *n, true));
+    }
+    (node, roster_others)
+}
+
+/// A C4 that never came, or whose check does not finish, holds a roster member's keyshare only
+/// until the C4 cutoff: with more than T valid keys it goes then, and the operator reads which
+/// verdicts were out.
+#[test]
+fn from_the_c4_cutoff_more_than_t_valid_keys_send_the_keyshare() {
+    let (mut node, roster) = small_roster_member(12, 10);
+    let cutoff = dkg(&node).c4_cutoff();
+    assert!(keyshares_sent(&node.step(cutoff - 1, Input::Tick)).is_empty());
+    let effects = node.step(cutoff, Input::Tick);
+    assert_eq!(keyshares_sent(&effects).len(), 1);
+    let noted = effects.iter().find_map(|effect| match effect {
+        Effect::Note(Note {
+            event:
+                Noted::KeyshareAtC4Cutoff {
+                    missing,
+                    unfinished,
+                },
+            ..
+        }) => Some((missing.clone(), unfinished.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        noted,
+        Some((members(&roster[12..]), members(&roster[10..12])))
+    );
+}
+
+/// At the cutoff T valid keys are too few to send the keyshare; the verdicts still out can bring
+/// more.
+#[test]
+fn at_the_c4_cutoff_t_valid_keys_still_wait() {
+    let (mut node, roster) = small_roster_member(13, 8);
+    let cutoff = dkg(&node).c4_cutoff();
+    assert!(keyshares_sent(&node.step(cutoff, Input::Tick)).is_empty());
+    assert_eq!(dkg(&node).failure(), None);
+    let effects = node.step(cutoff, decryption_key_checked(e3(1), roster[8], true));
+    assert_eq!(keyshares_sent(&effects).len(), 1);
 }

@@ -874,6 +874,7 @@ impl Dkg {
             effects.extend(self.send_ready_if_due());
         }
         effects.extend(self.pass_roster_deadlines(now));
+        effects.extend(self.pass_c4_cutoff(now));
         effects.extend(self.pass_aggregation_deadlines(now));
         if self.running() && now >= self.timing.deadline {
             let unready: Vec<Address> = self
@@ -903,9 +904,11 @@ impl Dkg {
         }
         let key_cutoff = self.collecting_keys().then(|| self.timing.key_cutoff());
         let checkpoint = (!self.shares.checkpoint_passed).then(|| self.timing.share_checkpoint());
+        let c4_cutoff = (!self.decryption_keys.cutoff_passed).then(|| self.c4_cutoff());
         [
             key_cutoff,
             checkpoint,
+            c4_cutoff,
             self.roster_deadline(),
             self.aggregation_deadline(),
             Some(self.timing.deadline),

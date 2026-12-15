@@ -703,12 +703,21 @@ pub enum Noted {
         member: Address,
         proof_type: ProofType,
     },
+    /// This node sent its keyshare at the C4 cutoff without the verdicts on these roster members'
+    /// decryption keys: their C4 never came, or its check had not finished.
+    KeyshareAtC4Cutoff {
+        missing: Vec<Address>,
+        unfinished: Vec<Address>,
+    },
 }
 
 impl Noted {
     /// Whether the operator should look at it.
     pub fn is_warning(&self) -> bool {
-        matches!(self, Noted::DkgFailed { .. } | Noted::ProofFailed { .. })
+        matches!(
+            self,
+            Noted::DkgFailed { .. } | Noted::ProofFailed { .. } | Noted::KeyshareAtC4Cutoff { .. }
+        )
     }
 }
 
@@ -741,6 +750,21 @@ impl std::fmt::Display for Noted {
             }
             Noted::ProofFailed { member, proof_type } => {
                 write!(f, "{member} signed a failing {proof_type:?} proof")
+            }
+            Noted::KeyshareAtC4Cutoff {
+                missing,
+                unfinished,
+            } => {
+                let list = |members: &[Address]| {
+                    let members: Vec<String> = members.iter().map(ToString::to_string).collect();
+                    members.join(", ")
+                };
+                write!(
+                    f,
+                    "keyshare sent at the C4 cutoff; no C4 from [{}], C4 check unfinished for [{}]",
+                    list(missing),
+                    list(unfinished)
+                )
             }
         }
     }
@@ -2686,7 +2710,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "4e767275739a5ac7357bd22d45e0dfc05d79295b7a291b7d9a187482b9510c23"
+                    "8788bf9e9a0a1ed5707357dd99ca3c67792cc960dc5e50141e775718af1b2324"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \

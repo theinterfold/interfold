@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 /// The key aggregator's budget, from when every roster keyshare is here. It also waits for every
 /// roster member's fold, which can take long to prove.
-const PUBLIC_KEY_BUDGET: UnixSecs = 40 * 60;
+pub(super) const PUBLIC_KEY_BUDGET: UnixSecs = 40 * 60;
 
 /// Node folds that one step of the roster's fold verifies: the nodes-fold circuits'
 /// `NODES_FOLD_LEAVES`.

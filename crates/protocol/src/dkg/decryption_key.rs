@@ -6,19 +6,21 @@
 
 //! C4: each roster member's decryption key, the sum of the roster dealers' shares for it. Every
 //! member checks the roster members' C4 proofs; a roster member sends its keyshare once every
-//! other roster member's C4 is checked and more than T roster members hold a valid key.
+//! other roster member's C4 is checked and more than T roster members hold a valid key. From the
+//! C4 cutoff on, more than T valid keys are enough: a C4 that never came, or a check that did not
+//! finish, no longer holds the keyshare, which every key aggregator needs.
 //! Members outside the roster only check: decryption admits roster members alone, and the key
 //! aggregates roster keyshares alone. In a synchronized E3 every member makes its C4, which its
 //! recipient join needs, but only roster members send theirs and check the others'.
 
 use super::{
-    DealerC2, DecryptionKeyMessage, Dkg, DkgFailure, DkgMessage, DkgSignature, DkgWork,
-    KeyshareMessage, OwnDecryptionKey, Phase,
+    aggregation::PUBLIC_KEY_BUDGET, DealerC2, DecryptionKeyMessage, Dkg, DkgFailure, DkgMessage,
+    DkgSignature, DkgWork, KeyshareMessage, OwnDecryptionKey, Phase,
 };
 use crate::{
-    node::Effect,
+    node::{Effect, Noted},
     proof::{ProofType, SignedProof, ZkProof},
-    E3Id,
+    E3Id, UnixSecs,
 };
 use alloy_primitives::{Address, Bytes};
 use serde::{Deserialize, Serialize};
@@ -33,7 +35,13 @@ pub(super) struct DecryptionKeys {
     checked: BTreeMap<Address, bool>,
     /// The roster dealers' C2 proofs, which every C4 binds; fixed with the roster.
     c2: BTreeMap<Address, DealerC2>,
+    /// The C4 cutoff passed: a keyshare waits for more than T valid keys, not for every verdict.
+    pub(super) cutoff_passed: bool,
 }
+
+/// What the DKG keeps after the C4 cutoff: one key aggregator's budget, and ten minutes for the
+/// keyshares' gossip and the key's publication.
+const AFTER_C4_CUTOFF: UnixSecs = PUBLIC_KEY_BUDGET + 10 * 60;
 
 impl DecryptionKeyMessage {
     fn is_signed_by(&self, member: Address, e3: E3Id) -> bool {
@@ -60,6 +68,19 @@ impl OwnDecryptionKey {
 }
 
 impl Dkg {
+    /// From this time a roster member's keyshare no longer waits for every C4 verdict.
+    pub(super) fn c4_cutoff(&self) -> UnixSecs {
+        self.timing.deadline.saturating_sub(AFTER_C4_CUTOFF)
+    }
+
+    pub(super) fn pass_c4_cutoff(&mut self, now: UnixSecs) -> Vec<Effect> {
+        if self.decryption_keys.cutoff_passed || now < self.c4_cutoff() {
+            return Vec::new();
+        }
+        self.decryption_keys.cutoff_passed = true;
+        self.send_keyshare_if_due()
+    }
+
     /// With the roster accepted, a roster member makes its decryption key, and every member checks
     /// the C4 proofs that roster members already sent.
     pub(super) fn start_decryption_key(&mut self) -> Vec<Effect> {
@@ -222,18 +243,20 @@ impl Dkg {
         else {
             return Vec::new();
         };
-        let verdicts: Vec<Option<bool>> = roster
-            .iter()
-            .filter(|member| **member != self.me)
-            .map(|member| self.decryption_keys.checked.get(member).copied())
+        let verdict = |member: &Address| self.decryption_keys.checked.get(member).copied();
+        let others = roster.iter().filter(|member| **member != self.me);
+        let valid = 1 + others
+            .clone()
+            .filter(|member| verdict(member) == Some(true))
+            .count();
+        let out: Vec<Address> = others
+            .filter(|member| verdict(member).is_none())
+            .copied()
             .collect();
-        if verdicts.contains(&None) {
+        let decided = out.is_empty() || (self.decryption_keys.cutoff_passed && valid > self.t());
+        if !decided {
             return Vec::new();
         }
-        let valid = 1 + verdicts
-            .iter()
-            .filter(|verdict| **verdict == Some(true))
-            .count();
         if valid <= self.t() {
             let invalid: Vec<Address> = roster
                 .iter()
@@ -250,7 +273,18 @@ impl Dkg {
         };
         self.phase = Phase::KeyshareSent;
         self.record_keyshare(self.me, message.clone());
-        vec![self.gossip(DkgMessage::Keyshare(message))]
+        let mut effects = Vec::new();
+        if !out.is_empty() {
+            let (unfinished, missing) = out
+                .into_iter()
+                .partition(|member| self.decryption_keys.received.contains_key(member));
+            effects.push(self.note(Noted::KeyshareAtC4Cutoff {
+                missing,
+                unfinished,
+            }));
+        }
+        effects.push(self.gossip(DkgMessage::Keyshare(message)));
+        effects
     }
 
     fn check_decryption_key(&self, member: Address, message: &DecryptionKeyMessage) -> Effect {
