@@ -152,22 +152,70 @@ async fn a_cancelled_job_does_not_run() {
     assert!(matches!(result, Err(JobError::Cancelled)));
 }
 
-/// The worker asks when the work would begin: a job whose time passed meanwhile does nothing.
+/// A job waits for a worker of the runner's pool and asks whether it is still owed only once one
+/// is free, on it: a job whose time passes while it waits does not begin.
 #[tokio::test]
-async fn a_job_no_longer_owed_when_its_worker_is_free_does_not_begin() {
+async fn a_job_whose_time_passes_while_it_waits_for_a_worker_does_not_begin() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    };
     let cipher = Cipher::from_password("node").await.unwrap();
-    let runner = runner(MemoryBlobs::default(), cipher, 1);
+    let limits = JobLimits {
+        threads: 1,
+        scope: B256::repeat_byte(1),
+    };
+    let configs = crate::crypto_configs();
+    let runner = JobRunner::new(
+        MemoryBlobs::default(),
+        cipher,
+        Proofs::Placeholder,
+        limits,
+        configs,
+    )
+    .unwrap();
     let job = job(Work::Dkg(DkgWork::MakeEncryptionKey));
-    let late = Attempt {
-        owed: crate::Owed::new(|| false),
+    // The first job holds the one worker while it asks.
+    let (busy, worker_busy) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = Mutex::new(released);
+    let holding = Attempt {
+        owed: crate::Owed::new(move || {
+            busy.send(()).unwrap();
+            released.lock().unwrap().recv().unwrap();
+            true
+        }),
         ..Attempt::default()
     };
-    assert!(matches!(runner.run(&job, &late), Err(JobError::NotOwed)));
-    let owed = Attempt {
-        owed: crate::Owed::new(|| true),
+    let (owed, on_worker) = (
+        Arc::new(AtomicBool::new(true)),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    let waiting = Attempt {
+        owed: crate::Owed::new({
+            let (owed, on_worker) = (owed.clone(), on_worker.clone());
+            move || {
+                let asked_on = rayon::current_thread_index().is_some();
+                on_worker.lock().unwrap().push(asked_on);
+                owed.load(Ordering::SeqCst)
+            }
+        }),
         ..Attempt::default()
     };
-    assert!(runner.run(&job, &owed).is_ok());
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| runner.run(&job, &holding));
+        worker_busy.recv().unwrap();
+        let second = scope.spawn(|| runner.run(&job, &waiting));
+        owed.store(false, Ordering::SeqCst);
+        release.send(()).unwrap();
+        assert!(first.join().unwrap().is_ok());
+        assert!(matches!(second.join().unwrap(), Err(JobError::NotOwed)));
+    });
+    assert_eq!(
+        *on_worker.lock().unwrap(),
+        [true],
+        "asked once, on the worker"
+    );
 }
 
 #[tokio::test]
