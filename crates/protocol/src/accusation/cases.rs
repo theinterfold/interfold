@@ -39,7 +39,7 @@ pub struct Accusations {
     me: Address,
     params: CryptoParams,
     members: Vec<Address>,
-    /// H: the votes a slash needs, as the current node counts them; the contract needs T.
+    /// H: the votes a slash needs, the slashing manager's `thresholdM`.
     quorum: usize,
     /// The slashing manager the E3's request snapshotted, whose domain votes sign under.
     manager: Address,

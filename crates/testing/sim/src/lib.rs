@@ -17,6 +17,7 @@ pub use real_jobs::RealJobs;
 use alloy_primitives::{Address, B256, U256};
 use e3_engine::{EffectKey, Engine, MemoryStore, Pending};
 use e3_protocol::{
+    accusation::SignedVote,
     decryption::{committee_hash, setup_binding},
     dkg::{
         AttestationContext, Authorization, Consent, KeyAnchor, KeyAnchors, KeyPublication,
@@ -429,15 +430,13 @@ impl<J: Jobs> Sim<J> {
             Transaction::SettleFailure => (request.failed
                 && !std::mem::replace(&mut request.settled, true))
             .then_some(ChainFact::FailureSettled { e3 }),
-            // The slashing manager takes T votes; this policy expels the member.
+            // This policy expels the member.
             Transaction::ProposeSlash { accused, votes, .. } => {
-                let quorum = request.params.committee_size.values().threshold;
-                (votes.len() >= quorum && request.expelled.insert(*accused)).then_some(
-                    ChainFact::MemberExpelled {
+                (request.takes_votes(*accused, votes) && request.expelled.insert(*accused))
+                    .then_some(ChainFact::MemberExpelled {
                         e3,
                         member: *accused,
-                    },
-                )
+                    })
             }
         };
         let ciphertext = match (&fact, &submission.transaction) {
@@ -518,6 +517,27 @@ struct Request {
 }
 
 impl Request {
+    /// Whether the slashing manager takes `votes` against `accused`: at least H of them
+    /// (`thresholdM`), by voters in strictly ascending order, each an active member and none the
+    /// accused, all on one data hash. Signatures and windows are the node's own checks here.
+    fn takes_votes(&self, accused: Address, votes: &[SignedVote]) -> bool {
+        let Some(committee) = &self.committee else {
+            return false;
+        };
+        let active = |voter: &Address| committee.contains(voter) && !self.expelled.contains(voter);
+        let quorum = self.params.committee_size.values().h;
+        votes.len() >= quorum
+            && votes
+                .windows(2)
+                .all(|pair| pair[0].vote.voter < pair[1].vote.voter)
+            && votes.iter().all(|signed| {
+                let vote = &signed.vote;
+                vote.voter != accused
+                    && active(&vote.voter)
+                    && vote.data_hash == votes[0].vote.data_hash
+            })
+    }
+
     fn new(
         params: CryptoParams,
         interfold: Address,
