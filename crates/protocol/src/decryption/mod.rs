@@ -462,6 +462,13 @@ impl Decryption {
         self.advance(now)
     }
 
+    /// When the decryption window ends: no decryption effect may leave the node from then on.
+    pub(crate) fn window_end(&self) -> Option<UnixSecs> {
+        self.ciphertext
+            .as_ref()
+            .map(|ciphertext| ciphertext.deadline)
+    }
+
     pub(crate) fn next_deadline(&self) -> Option<UnixSecs> {
         let ciphertext = self
             .ciphertext

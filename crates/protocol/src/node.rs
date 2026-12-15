@@ -943,6 +943,16 @@ impl Node {
         })
     }
 
+    /// The time from which an effect of `scope` is no longer owed, whatever the machine has seen:
+    /// the decryption deadline for a decryption effect. The runtime checks it as the effect leaves
+    /// the node, since the step that made the effect can commit just before the window ends.
+    pub fn owed_until(&self, e3: &E3Id, scope: Scope) -> Option<UnixSecs> {
+        match scope {
+            Scope::Decryption => self.e3s.get(e3)?.decryption_window_end(),
+            Scope::Dkg | Scope::Live | Scope::Held => None,
+        }
+    }
+
     /// The position of the last fact this node applied from chain `chain_id`.
     pub fn applied(&self, chain_id: u64) -> Option<LogPosition> {
         self.applied.get(&chain_id).copied()
@@ -2861,6 +2871,25 @@ mod tests {
         let roster = vec![address(1), address(ME)];
         let effects = node.step(0, key_published(12, e3(1), members([1, 2]), roster));
         assert_eq!(fetched_from(&effects), vec![address(1)]);
+    }
+
+    /// The runtime checks the decryption window where an effect leaves the node, since a step can
+    /// commit a share just before the window ends.
+    #[test]
+    fn decryption_effects_are_owed_until_the_decryption_deadline() {
+        let mut node = node();
+        node.step(0, requested(10, e3(1)));
+        node.step(0, finalized(11, e3(1), members([1, 2])));
+        let roster = vec![address(1), address(2), address(ME)];
+        node.step(0, key_published(12, e3(1), members([1, 2]), roster));
+        assert_eq!(node.owed_until(&e3(1), Scope::Decryption), None);
+        node.step(0, ciphertext_ready(13, e3(1)));
+        assert_eq!(
+            node.owed_until(&e3(1), Scope::Decryption),
+            Some(DECRYPTION_DEADLINE)
+        );
+        assert_eq!(node.owed_until(&e3(1), Scope::Live), None);
+        assert_eq!(node.owed_until(&e3(2), Scope::Decryption), None);
     }
 
     /// The contracts route each request to one protocol; a key of the other starts no decryption.

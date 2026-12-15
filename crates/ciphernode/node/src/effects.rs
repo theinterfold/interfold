@@ -27,7 +27,7 @@ use e3_protocol::{
         JobDone, Node, PeerMessage, Scope, Signed, Signing, Submission,
     },
     wire::Envelope,
-    E3Id,
+    E3Id, UnixSecs,
 };
 use e3_utils::limited::Limited;
 use std::{
@@ -188,11 +188,17 @@ where
     }
 
     /// Starts each effect; returns the events of the effects that finish at once.
-    pub(crate) fn dispatch(&mut self, pending: Vec<Pending<Effect>>) -> Vec<Event> {
+    pub(crate) fn dispatch(&mut self, machine: &Node, pending: Vec<Pending<Effect>>) -> Vec<Event> {
         let mut now = Vec::new();
         for Pending { key, effect } in pending {
             debug!(effect = %crate::runtime::brief(&effect), "dispatching");
             let (e3, scope) = (effect.e3(), effect.scope());
+            // The step that made the effect can commit just before its window ends.
+            let until = machine.owed_until(&e3, scope);
+            if until.is_some_and(|until| crate::runtime::now() >= until) {
+                now.push(Event::Done(key));
+                continue;
+            }
             let mut cancel = None;
             let handle = match effect {
                 Effect::Sign(signing) => {
@@ -204,7 +210,7 @@ where
                     now.push(Event::Done(key));
                     continue;
                 }
-                Effect::Gossip(message) => self.gossip(key, message),
+                Effect::Gossip(message) => self.gossip(key, message, until),
                 Effect::Run(job) => {
                     let token = Cancel::default();
                     cancel = Some(token.clone());
@@ -354,7 +360,14 @@ where
         })
     }
 
-    fn gossip(&self, key: EffectKey, message: PeerMessage) -> JoinHandle<()> {
+    /// Publishes `message` until the network takes it, but not from `until` on: the network stops
+    /// trying again once no one waits for the result.
+    fn gossip(
+        &self,
+        key: EffectKey,
+        message: PeerMessage,
+        until: Option<UnixSecs>,
+    ) -> JoinHandle<()> {
         let sent_at = now();
         let signature = self
             .operator
@@ -368,9 +381,19 @@ where
         let (network, events) = (self.network.clone(), self.events.clone());
         tokio::spawn(async move {
             let e3 = envelope.message.e3;
+            let publish = network.publish(envelope);
+            let published = match until {
+                Some(until) => {
+                    let left = Duration::from_secs(until.saturating_sub(sent_at));
+                    tokio::time::timeout(left, publish).await.ok()
+                }
+                None => Some(publish.await),
+            };
             // A message the network lost goes again under the re-send rule.
-            if let Err(failure) = network.publish(envelope).await {
-                warn!(%e3, %failure, "gossip failed");
+            match published {
+                Some(Ok(())) => {}
+                Some(Err(failure)) => warn!(%e3, %failure, "gossip failed"),
+                None => debug!(%e3, "gossip stopped at the end of its window"),
             }
             let _ = events.send(Event::Done(key)).await;
         })

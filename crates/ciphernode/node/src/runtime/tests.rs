@@ -581,3 +581,141 @@ async fn an_outage_after_the_first_catch_up_does_not_end_the_node() {
         .await
         .unwrap();
 }
+
+/// A network that counts what it publishes.
+#[derive(Default)]
+struct Counting(AtomicUsize);
+
+impl Network for Counting {
+    async fn publish(&self, _: Envelope) -> Result<(), NetworkError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn fetch(&self, _: PeerMessage) -> Result<(), NetworkError> {
+        Ok(())
+    }
+
+    fn admit(&self, _: Admission) {}
+
+    fn connected(&self) -> usize {
+        0
+    }
+
+    async fn close(&self) {}
+}
+
+/// A step can commit a decryption share just before the window ends, and the machine sees the end
+/// only at its next tick: the share still must not leave the node after the deadline.
+#[tokio::test]
+async fn a_decryption_message_past_its_window_does_not_go_out() {
+    use e3_protocol::{testing::*, Machine};
+    let dir = tempfile::tempdir().unwrap();
+    let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
+    let mut node = Node::new(address(ME));
+    let members = vec![address(1), address(2), address(ME)];
+    node.step(0, requested(10, e3(1)));
+    node.step(0, finalized(11, e3(1), members.clone()));
+    node.step(0, key_published(12, e3(1), members.clone(), members));
+    node.step(0, ciphertext_ready(13, e3(1)));
+    // The wall clock is long past the fixture's deadline, which the machine has not seen.
+    assert!(node.owes(&e3(1), Scope::Decryption));
+    let network = Arc::new(Counting::default());
+    let (events, mut done) = mpsc::channel(8);
+    let mut effects = Effects::new(EffectParts {
+        rpc: Arc::new(parts.rpc),
+        operator: parts.operator,
+        blobs: parts.blobs.clone(),
+        jobs: Arc::new(parts.jobs),
+        writer: Arc::new(Writer::new(parts.account, parts.blobs, settings.contracts)),
+        network: network.clone(),
+        availability: parts.availability,
+        events,
+        notes: parts.notes,
+        job_slots: 1,
+        proof_slots: 1,
+    });
+    let peer = |input| match input {
+        Input::Peer(message) => Effect::Gossip(message),
+        _ => unreachable!("the fixture makes a peer's message"),
+    };
+    let share = EffectKey { seq: 1, index: 0 };
+    let key = EffectKey { seq: 1, index: 1 };
+    let pending = vec![
+        Pending {
+            key: share,
+            effect: peer(decryption_shares(e3(1), ME, ME)),
+        },
+        Pending {
+            key,
+            effect: peer(key_from(e3(1), ME)),
+        },
+    ];
+    let now = effects.dispatch(&node, pending);
+    assert!(matches!(now.as_slice(), [Event::Done(done)] if *done == share));
+    assert!(matches!(done.recv().await, Some(Event::Done(done)) if done == key));
+    assert_eq!(network.0.load(Ordering::SeqCst), 1);
+}
+
+/// Decryption work a stopped node left past its window does not go out after a start: the first
+/// catch-up applies the time before the outbox runs again.
+#[tokio::test]
+async fn recovered_decryption_work_past_its_window_does_not_go_out() {
+    use e3_protocol::{
+        node::{CryptoConfigs, Protocol},
+        testing::{ciphertext_ready, e3, finalized, key_published, requested},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut settings, first, _peers) = parts(dir.path(), Chain::default()).await;
+    let signer = first.operator.clone();
+    drop(first);
+    let mut members = vec![
+        Address::repeat_byte(1),
+        Address::repeat_byte(2),
+        signer.address(),
+    ];
+    members.sort();
+    {
+        let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
+        let (mut engine, _) = Engine::open(journal, Node::new(signer.address()), 100).unwrap();
+        let inputs = [
+            requested(10, e3(1)),
+            finalized(11, e3(1), members.clone()),
+            key_published(12, e3(1), members.clone(), members),
+            ciphertext_ready(13, e3(1)),
+        ];
+        for input in inputs {
+            let (next, pending) = engine.apply(5, input).unwrap();
+            engine = next;
+            for Pending { key, effect } in pending {
+                if !matches!(effect, Effect::Fetch(_)) {
+                    engine.acknowledge(key).unwrap();
+                }
+            }
+        }
+        let state = engine.machine().e3(&e3(1)).unwrap();
+        assert!(engine.machine().owes(&e3(1), Scope::Decryption));
+        // The test request's configuration, which no release runs.
+        let request = state.params;
+        settings.contracts.crypto_configs = CryptoConfigs::new([(
+            request.param_set,
+            request.committee_size,
+            request.config,
+            Protocol::SecretShared,
+        )]);
+    }
+    let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
+    second.operator = signer;
+    let stop = tokio::time::sleep(Duration::from_millis(300));
+    run(settings, second, stop).await.unwrap();
+    let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
+    let left: Vec<Effect> = stored
+        .outbox
+        .iter()
+        .map(|(_, effect)| bincode::deserialize(effect).unwrap())
+        .collect();
+    assert!(
+        !left.iter().any(|effect| matches!(effect, Effect::Fetch(_))),
+        "{left:?}"
+    );
+}

@@ -942,6 +942,11 @@ impl E3 {
         self.decryption.as_ref().is_some_and(Decryption::running)
     }
 
+    /// When the decryption window ends, once the chain named the ciphertext.
+    pub(crate) fn decryption_window_end(&self) -> Option<UnixSecs> {
+        self.decryption.as_ref().and_then(Decryption::window_end)
+    }
+
     fn dkg_mut(&mut self) -> Option<&mut Dkg> {
         let running = self.running();
         self.dkg.as_mut().filter(|_| running)

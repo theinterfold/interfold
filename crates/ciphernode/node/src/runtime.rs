@@ -15,12 +15,12 @@ use alloy_signer_local::PrivateKeySigner;
 use e3_blobs::BlobStore;
 use e3_chain::{Account, Contracts, ReadError, Reader, Rpc, RpcError, Writer};
 use e3_data_availability::DataAvailabilityReader;
-use e3_engine::{EffectKey, Engine};
+use e3_engine::{EffectKey, Engine, Pending};
 use e3_jobs::JobRunner;
 use e3_journal::Journal;
 use e3_p2p::{Inbox, Network};
 use e3_protocol::{
-    node::{Classified, CryptoConfigs, Input, Node, Scope},
+    node::{Admission, Classified, CryptoConfigs, Effect, Input, Node, Scope},
     E3Id, UnixSecs,
 };
 use e3_utils::limited::Limited;
@@ -325,9 +325,16 @@ where
                     };
                     // Deadlines that passed while the node was down end their work first, so a
                     // decryption share committed before a crash does not go out after its window.
+                    let working = working_e3s(engine.machine());
                     let (next, pending) = engine.apply(now(), Input::Tick)?;
                     engine = next;
-                    queue.extend(effects.dispatch(pending));
+                    queue.extend(after_step(
+                        &mut engine,
+                        &mut effects,
+                        &mut admitted,
+                        working,
+                        pending,
+                    )?);
                     let machine = engine.machine();
                     let (owed, over): (Vec<_>, Vec<_>) = recovered
                         .into_iter()
@@ -335,7 +342,7 @@ where
                     for work in over {
                         engine.acknowledge(work.key)?;
                     }
-                    queue.extend(effects.dispatch(owed));
+                    queue.extend(effects.dispatch(engine.machine(), owed));
                     if !drain && engine.machine().draining() {
                         queue.push_back(Event::Input(Input::Drain(false)));
                     }
@@ -349,7 +356,7 @@ where
                 }
             };
             debug!(input = %brief(&input), "applying");
-            let working: BTreeSet<E3Id> = engine.machine().working().copied().collect();
+            let working = working_e3s(engine.machine());
             // The answer to an effect and the end of that effect are one commit, so a crash
             // cannot leave an answered effect to run again.
             let (next, pending) = match answers {
@@ -357,25 +364,13 @@ where
                 None => engine.apply(now(), input)?,
             };
             engine = next;
-            // Before the step's effects go out: a peer can ask for what they announce at once.
-            let admission = engine.machine().admission();
-            if admission != admitted {
-                effects.network.admit(admission.clone());
-                admitted = admission;
-            }
-            queue.extend(effects.dispatch(pending));
-            for key in effects.stop_ended(engine.machine()) {
-                engine.acknowledge(key)?;
-            }
-            let still: BTreeSet<&E3Id> = engine.machine().working().collect();
-            for e3 in working.iter().filter(|e3| !still.contains(e3)) {
-                if let Err(error) = effects.blobs.close(*e3) {
-                    warn!(%e3, %error, "deleting the blobs of ended work failed");
-                }
-                if let Err(error) = effects.jobs.close(*e3) {
-                    warn!(%e3, %error, "deleting the proving files of ended work failed");
-                }
-            }
+            queue.extend(after_step(
+                &mut engine,
+                &mut effects,
+                &mut admitted,
+                working,
+                pending,
+            )?);
         }
     }
     .await;
@@ -389,6 +384,48 @@ where
     // has to read.
     outcome?.checkpoint()?;
     Ok(())
+}
+
+fn working_e3s(machine: &Node) -> BTreeSet<E3Id> {
+    machine.working().copied().collect()
+}
+
+/// What a committed step changes outside the machine, whatever its input: the peers the node
+/// admits, the effects the step made, the work it ended, and the files of E3s that stopped working
+/// (`working` is the set from before the step). Returns the events of effects that finished at once.
+fn after_step<R, A, N, B>(
+    engine: &mut Engine<Node, Journal>,
+    effects: &mut Effects<R, A, N, B>,
+    admitted: &mut Admission,
+    working: BTreeSet<E3Id>,
+    pending: Vec<Pending<Effect>>,
+) -> Result<Vec<Event>, NodeError>
+where
+    R: Rpc + Send + Sync + 'static,
+    A: Account + Send + Sync + 'static,
+    N: Network,
+    B: BlobStore,
+{
+    // Before the step's effects go out: a peer can ask for what they announce at once.
+    let admission = engine.machine().admission();
+    if admission != *admitted {
+        effects.network.admit(admission.clone());
+        *admitted = admission;
+    }
+    let events = effects.dispatch(engine.machine(), pending);
+    for key in effects.stop_ended(engine.machine()) {
+        engine.acknowledge(key)?;
+    }
+    let still = working_e3s(engine.machine());
+    for e3 in working.difference(&still) {
+        if let Err(error) = effects.blobs.close(*e3) {
+            warn!(%e3, %error, "deleting the blobs of ended work failed");
+        }
+        if let Err(error) = effects.jobs.close(*e3) {
+            warn!(%e3, %error, "deleting the proving files of ended work failed");
+        }
+    }
+    Ok(events)
 }
 
 /// The first E3 under a crypto configuration this release does not run that has not ended, or that
