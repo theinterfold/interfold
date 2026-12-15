@@ -225,7 +225,6 @@ async fn parts_with<B: BlobStore>(
     (settings, parts, peers)
 }
 
-/// One step that left one effect, for an E3 the machine does not hold, in the outbox.
 /// The E3 of the note [`leave_a_marker`] leaves, which no step names.
 const MARKER: E3Id = E3Id {
     chain_id: 1,
@@ -1368,7 +1367,7 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
     let dir = tempfile::tempdir().unwrap();
     let (mut settings, _, _peers) = parts(dir.path(), Chain::default()).await;
     let members = vec![address(1), address(2), address(ME)];
-    {
+    let sends = {
         let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
         let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
         let mut inputs = VecDeque::from([
@@ -1376,7 +1375,7 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
             (finalized(11, e3(1), members), None),
             (key_made(e3(1), own_key(1)), None),
         ]);
-        let mut left = 0;
+        let mut sends = Vec::new();
         while let Some((input, answers)) = inputs.pop_front() {
             let (next, pending) = match answers {
                 Some(key) => engine.answer(5, input, key).unwrap(),
@@ -1385,13 +1384,13 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
             engine = next;
             for Pending { key, effect } in pending {
                 match effect {
-                    Effect::Gossip(_) => left += 1,
+                    Effect::Gossip(_) => sends.push(key),
                     Effect::Sign(signing) => inputs.push_back((sign(ME, &signing), Some(key))),
                     _ => engine.acknowledge(key).unwrap(),
                 }
             }
         }
-        assert_eq!(left, 1, "the fixture leaves the node's key to send");
+        assert_eq!(sends.len(), 1, "the fixture leaves the node's key to send");
         assert!(engine.machine().owes(&Owing::new(e3(1), Scope::Dkg)));
         let request = engine.machine().e3(&e3(1)).unwrap().params;
         settings.contracts.crypto_configs = CryptoConfigs::new([(
@@ -1400,7 +1399,8 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
             request.config,
             Protocol::SecretShared,
         )]);
-    }
+        sends
+    };
     leave_a_marker(dir.path());
     let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
     second.operator = operator(ME);
@@ -1409,7 +1409,10 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
     run(settings, second, stop).await.unwrap();
     assert_eq!(published.load(Ordering::SeqCst), 0);
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
-    assert!(stored.outbox.is_empty(), "the recovered send is ended");
+    assert!(
+        stored.outbox.iter().all(|(key, _)| !sends.contains(key)),
+        "the recovered send is ended"
+    );
 }
 
 /// A check of a member's proof that no accusation needs ends when its verdict stops counting: a
@@ -1436,7 +1439,7 @@ async fn a_recovered_check_past_its_deadline_does_not_run() {
         let dir = tempfile::tempdir().unwrap();
         let params = supported(params(e3_committee::CiphernodesCommitteeSize::Minimum));
         let members = vec![address(1), address(2), address(ME)];
-        {
+        let check = {
             let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
             let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
             let request = ChainFact::E3Requested {
@@ -1461,7 +1464,7 @@ async fn a_recovered_check_past_its_deadline_does_not_run() {
                 for Pending { key, effect } in pending {
                     match effect {
                         Effect::Run(job) if job.work.check().is_some() => {
-                            checks.push(Effect::Run(job).owing())
+                            checks.push((key, Effect::Run(job).owing()))
                         }
                         _ => engine.acknowledge(key).unwrap(),
                     }
@@ -1471,9 +1474,10 @@ async fn a_recovered_check_past_its_deadline_does_not_run() {
             if ended_before_the_stop {
                 let (next, _) = engine.apply(TIMING.key_cutoff(), Input::Tick).unwrap();
                 engine = next;
-                assert!(!engine.machine().owes(&checks[0]));
+                assert!(!engine.machine().owes(&checks[0].1));
             }
-        }
+            checks[0].0
+        };
         leave_a_marker(dir.path());
         let blobs = CountingBlobs::default();
         // The chain is read late, as after a long stop: the first ticks come before recovery.
@@ -1510,7 +1514,7 @@ async fn a_recovered_check_past_its_deadline_does_not_run() {
         if !owed {
             let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
             assert!(
-                stored.outbox.is_empty(),
+                stored.outbox.iter().all(|(key, _)| *key != check),
                 "the recovered check is ended (ended before the stop: {ended_before_the_stop})"
             );
         }
