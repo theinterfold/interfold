@@ -402,7 +402,7 @@ impl<B: Blobs> Jobs<'_, B> {
                 let c3a = sk_witnesses[*slot].len();
                 let c3b = esi_witnesses.iter().map(|esi| esi[*slot].len()).sum();
                 let shares = RecipientShares {
-                    shares: shares.clone(),
+                    shares: *shares,
                     c3a: proofs.by_ref().take(c3a).collect(),
                     c3b: proofs.by_ref().take(c3b).collect(),
                 };

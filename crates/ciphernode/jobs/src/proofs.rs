@@ -401,6 +401,7 @@ impl<B: Blobs> Jobs<'_, B> {
     /// the proof pool. `work` names an item's proof among the job's, as for [`Self::prove`], and
     /// `input` builds its statement only when it is proved. Each proof is kept as it is made, so
     /// an attempt after a failure makes only the rest.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn prove_small<C: Provable, T: Sync>(
         &self,
         prover: &Prover<'_>,
