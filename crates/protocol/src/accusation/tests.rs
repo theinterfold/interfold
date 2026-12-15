@@ -301,6 +301,17 @@ mod cases {
         );
     }
 
+    /// A check answers once: a second verdict on it, as from a job that ran twice, neither counts
+    /// nor accuses.
+    #[test]
+    fn a_check_answers_once() {
+        let mut node = member(ME);
+        node.step(NOW, key_checked(e3(1), 1, true));
+        assert!(node
+            .step(NOW, key_failed(e3(1), 1, data_hash(1)))
+            .is_empty());
+    }
+
     #[test]
     fn a_proof_that_verifies_gets_no_vote() {
         let mut node = member(ME);

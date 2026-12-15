@@ -572,6 +572,11 @@ impl Accusations {
         self.validity
     }
 
+    /// Whether a failing proof can end in an accusation: the request snapshotted a vote validity.
+    pub(crate) fn enabled(&self) -> bool {
+        self.validity != 0
+    }
+
     fn is_member(&self, member: Address) -> bool {
         self.members.contains(&member) && !self.expelled.contains(&member)
     }

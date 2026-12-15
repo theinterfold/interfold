@@ -443,18 +443,21 @@ impl Work {
         )
     }
 
-    /// Whether the job checks a proof a member signed, which can end in an accusation.
-    fn checks_a_member(&self) -> bool {
-        matches!(
-            self,
-            Work::Dkg(
-                DkgWork::CheckEncryptionKey { .. }
-                    | DkgWork::CheckShares { .. }
-                    | DkgWork::CheckDecryptionKey { .. }
-                    | DkgWork::CheckKeyshare { .. }
-            ) | Work::Decryption(DecryptionWork::CheckShares { .. })
-                | Work::Accusation(_)
-        )
+    /// The check of a member's signed proof this job is, which can end in an accusation.
+    pub fn check(&self) -> Option<Check> {
+        Some(match self {
+            Work::Dkg(DkgWork::CheckEncryptionKey { sender, .. }) => Check::Key(*sender),
+            Work::Dkg(DkgWork::CheckShares { dealer, .. }) => Check::Shares(*dealer),
+            Work::Dkg(DkgWork::CheckDecryptionKey { member, .. }) => Check::DecryptionKey(*member),
+            Work::Dkg(DkgWork::CheckKeyshare { member, .. }) => Check::Keyshare(*member),
+            Work::Decryption(DecryptionWork::CheckShares { member, .. }) => {
+                Check::DecryptionShares(*member)
+            }
+            Work::Accusation(AccusationWork::Verify { proof_type, proof }) => {
+                Check::Accused(*proof_type, proof.clone())
+            }
+            Work::Dkg(_) | Work::Decryption(_) => return None,
+        })
     }
 
     /// The kind of work, for logs.
@@ -495,19 +498,43 @@ pub enum WorkResult {
 }
 
 impl WorkResult {
-    /// Whether this answers a job for which [`Work::checks_a_member`] holds.
-    pub(crate) fn answers_a_check(&self) -> bool {
-        matches!(
-            self,
-            Self::Dkg(
-                DkgWorkResult::EncryptionKeyChecked { .. }
-                    | DkgWorkResult::SharesChecked { .. }
-                    | DkgWorkResult::DecryptionKeyChecked { .. }
-                    | DkgWorkResult::KeyshareChecked { .. }
-            ) | Self::Decryption(DecryptionWorkResult::SharesChecked { .. })
-                | Self::Accusation(_)
-        )
+    /// The check this answers, as [`Work::check`] names it.
+    pub(crate) fn check(&self) -> Option<Check> {
+        Some(match self {
+            Self::Dkg(DkgWorkResult::EncryptionKeyChecked { sender, .. }) => Check::Key(*sender),
+            Self::Dkg(DkgWorkResult::SharesChecked { dealer, .. }) => Check::Shares(*dealer),
+            Self::Dkg(DkgWorkResult::DecryptionKeyChecked { member, .. }) => {
+                Check::DecryptionKey(*member)
+            }
+            Self::Dkg(DkgWorkResult::KeyshareChecked { member, .. }) => Check::Keyshare(*member),
+            Self::Decryption(DecryptionWorkResult::SharesChecked { member, .. }) => {
+                Check::DecryptionShares(*member)
+            }
+            Self::Accusation(AccusationWorkResult::Verified {
+                proof_type, proof, ..
+            }) => Check::Accused(*proof_type, proof.clone()),
+            Self::Dkg(_) | Self::Decryption(_) => return None,
+        })
     }
+}
+
+/// A check of a member's signed proof, by what it checks: an E3 waits for one verdict on each. A
+/// member's DKG and decryption messages are checked once each, the first that came; an accused
+/// proof once, whatever the ballots that bring it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Check {
+    /// C0.
+    Key(Address),
+    /// C2 and C3, from the dealer.
+    Shares(Address),
+    /// C4.
+    DecryptionKey(Address),
+    /// C1, at the key aggregator.
+    Keyshare(Address),
+    /// C6.
+    DecryptionShares(Address),
+    /// A proof an accusation brings.
+    Accused(ProofType, ZkProof),
 }
 
 /// Hashes for the operator key to sign. The signatures return in the same order as
@@ -747,13 +774,26 @@ impl Effect {
         }
     }
 
-    /// What the effect's life depends on.
-    pub fn scope(&self) -> Scope {
+    /// What the effect's life depends on: its scope, and for a check of a member's proof, the
+    /// check.
+    pub fn owing(&self) -> Owing {
+        let check = match self {
+            Effect::Run(job) => job.work.check(),
+            _ => None,
+        };
+        Owing {
+            e3: self.e3(),
+            scope: self.scope(),
+            check,
+        }
+    }
+
+    fn scope(&self) -> Scope {
         match self {
-            // A check of what a member signed is owed even after the DKG is over: a bad proof is
-            // still an accusation. A synchronized check accuses no one.
+            // A check of what a member signed can outlast the DKG: a bad proof is still an
+            // accusation. A synchronized check accuses no one.
             Effect::Run(job)
-                if job.work.checks_a_member() && job.params.protocol == Protocol::SecretShared =>
+                if job.work.check().is_some() && job.params.protocol == Protocol::SecretShared =>
             {
                 Scope::Held
             }
@@ -789,6 +829,25 @@ impl Effect {
             Effect::Fetch(_) => Scope::Decryption,
             Effect::ReadEligibility(_) => Scope::Live,
             Effect::Note(_) => Scope::Held,
+        }
+    }
+}
+
+/// What an effect's life depends on. A check of a member's proof is owed while its scope lasts and
+/// its E3 waits for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owing {
+    pub e3: E3Id,
+    pub scope: Scope,
+    pub check: Option<Check>,
+}
+
+impl Owing {
+    pub fn new(e3: E3Id, scope: Scope) -> Self {
+        Self {
+            e3,
+            scope,
+            check: None,
         }
     }
 }
@@ -948,24 +1007,38 @@ impl Node {
             .map_or(0, |registry| registry.listed())
     }
 
-    /// Whether the node still owes an effect of `e3` with this `scope`.
-    pub fn owes(&self, e3: &E3Id, scope: Scope) -> bool {
-        self.e3s.get(e3).is_some_and(|state| match scope {
-            Scope::Held => true,
-            Scope::Live => state.running(),
-            Scope::Dkg => state.running() && state.dkg_running(),
-            Scope::Decryption => state.running() && state.decryption_running(),
+    /// Whether the node still owes an effect.
+    pub fn owes(&self, owing: &Owing) -> bool {
+        self.e3s.get(&owing.e3).is_some_and(|state| {
+            let scope = match owing.scope {
+                Scope::Held => true,
+                Scope::Live => state.running(),
+                Scope::Dkg => state.running() && state.dkg_running(),
+                Scope::Decryption => state.running() && state.decryption_running(),
+            };
+            scope
+                && owing
+                    .check
+                    .as_ref()
+                    .is_none_or(|check| state.waits_for(check))
         })
     }
 
-    /// The time from which an effect of `scope` is no longer owed, whatever the machine has seen:
-    /// the decryption deadline for a decryption effect. The runtime checks it as the effect leaves
-    /// the node, since the step that made the effect can commit just before the window ends.
-    pub fn owed_until(&self, e3: &E3Id, scope: Scope) -> Option<UnixSecs> {
-        match scope {
-            Scope::Decryption => self.e3s.get(e3)?.decryption_window_end(),
+    /// The time from which an effect is no longer owed, whatever the machine has seen: the
+    /// decryption deadline for a decryption effect, and a check's own deadline. The runtime checks
+    /// it as the effect leaves the node, since the step that made the effect can commit just
+    /// before its window ends.
+    pub fn owed_until(&self, owing: &Owing) -> Option<UnixSecs> {
+        let state = self.e3s.get(&owing.e3)?;
+        let scope = match owing.scope {
+            Scope::Decryption => state.decryption_window_end(),
             Scope::Dkg | Scope::Live | Scope::Held => None,
-        }
+        };
+        let check = owing
+            .check
+            .as_ref()
+            .and_then(|check| state.check_until(check));
+        scope.into_iter().chain(check).min()
     }
 
     /// The position of the last fact this node applied from chain `chain_id`.
@@ -1352,10 +1425,8 @@ impl Node {
     fn count_checks(&mut self, effects: &[Effect]) {
         for effect in effects {
             if let Effect::Run(job) = effect {
-                if job.work.checks_a_member() {
-                    if let Some(state) = self.e3s.get_mut(&job.e3) {
-                        state.check_started();
-                    }
+                if let (Some(check), Some(state)) = (job.work.check(), self.e3s.get_mut(&job.e3)) {
+                    state.check_started(check);
                 }
             }
         }
@@ -2070,24 +2141,54 @@ mod tests {
         ));
     }
 
-    /// A check of what a member signed outlives the DKG: a bad proof is still an accusation.
+    /// A check of what a member signed outlives the DKG where a bad proof is still an accusation.
     #[test]
     fn a_check_of_a_member_s_proof_is_owed_after_the_key_is_published() {
-        let check = Effect::Run(Job {
-            e3: e3(1),
-            params: params(e3_committee::CiphernodesCommitteeSize::Minimum),
-            binding: None,
-            work: Work::Dkg(DkgWork::CheckEncryptionKey {
-                sender: address(1),
-                key: BlobRef::of(b"key"),
-                proof: proof(1),
-            }),
-        });
+        let mut node = node();
+        node.step(
+            0,
+            chain(
+                1,
+                ChainFact::SlashingManager {
+                    manager: address(9),
+                },
+            ),
+        );
+        node.step(0, chain(2, ChainFact::VoteValidity { secs: 600 }));
+        node.step(0, requested(10, e3(1)));
+        node.step(0, finalized(11, e3(1), members([1])));
+        let check = member_check(node.step(0, key_from(e3(1), 1)));
+        node.step(100, key_published(12, e3(1), members([1]), members([1])));
+        assert!(owes(&node, &check));
+        assert_eq!(node.owed_until(&check.owing()), None);
+    }
+
+    /// Where no proof can be accused, a check ends when its verdict stops counting, answered or
+    /// not, and its late verdict changes nothing.
+    #[test]
+    fn a_check_that_cannot_accuse_ends_when_its_verdict_stops_counting() {
         let mut node = node();
         node.step(0, requested(10, e3(1)));
         node.step(0, finalized(11, e3(1), members([1])));
-        node.step(100, key_published(12, e3(1), members([1]), members([1])));
+        let check = member_check(node.step(0, key_from(e3(1), 1)));
+        let cutoff = TIMING.key_cutoff();
         assert!(owes(&node, &check));
+        assert_eq!(node.owed_until(&check.owing()), Some(cutoff));
+        assert_eq!(node.next_deadline(), Some(cutoff));
+
+        node.step(cutoff, Input::Tick);
+        assert!(!owes(&node, &check));
+        let before = node.clone();
+        assert!(node.step(cutoff, key_checked(e3(1), 1, true)).is_empty());
+        assert_eq!(node, before);
+    }
+
+    /// The check of a member's proof among `effects`.
+    fn member_check(effects: Vec<Effect>) -> Effect {
+        effects
+            .into_iter()
+            .find(|effect| matches!(effect, Effect::Run(job) if job.work.check().is_some()))
+            .expect("a check of the member's proof")
     }
 
     /// The contract rejects the ticket of an operator governance removed, and of one no longer
@@ -2478,7 +2579,19 @@ mod tests {
             .shares = None;
         let effects = step(shares_made(e3(1), made));
         step(sign(ME, signing(&effects)));
-        let effects = step(key_failed(e3(1), 1, B256::repeat_byte(0xd1)));
+        // The dealer's C2a proof fails: an accusation.
+        let fault = crate::accusation::Fault {
+            proof_type: ProofType::C2aSkShareComputation,
+            proof: proof(1),
+            data_hash: B256::repeat_byte(0xd1),
+        };
+        let effects = step(Input::Job(JobDone {
+            e3: e3(1),
+            result: WorkResult::Dkg(DkgWorkResult::SharesChecked {
+                dealer: address(1),
+                verdict: crate::accusation::Verdict::Fails(fault),
+            }),
+        }));
         step(sign(ME, signing(&effects)));
         step(Input::Job(JobDone {
             e3: e3(1),
@@ -2573,7 +2686,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "4762852fcbd79c6b9800a2fabe2235059c9d9ef7a512fdb69e76d4a1f993fdd1"
+                    "4e767275739a5ac7357bd22d45e0dfc05d79295b7a291b7d9a187482b9510c23"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \
@@ -2809,7 +2922,7 @@ mod tests {
     }
 
     fn owes(node: &Node, effect: &Effect) -> bool {
-        node.owes(&effect.e3(), effect.scope())
+        node.owes(&effect.owing())
     }
 
     /// The commitment lands first and the key's chunks follow, so the publication outlives the
@@ -2844,19 +2957,23 @@ mod tests {
     #[test]
     fn a_failed_e3_needs_its_accusation_and_settlement_effects_only() {
         let mut node = node();
+        node.step(
+            0,
+            chain(
+                1,
+                ChainFact::SlashingManager {
+                    manager: address(9),
+                },
+            ),
+        );
+        node.step(0, chain(2, ChainFact::VoteValidity { secs: 600 }));
         node.step(0, requested(10, e3(1)));
         let effects = node.step(0, finalized(11, e3(1), members([1])));
         let Some(Effect::Run(make_key)) = effects.into_iter().find(|e| matches!(e, Effect::Run(_)))
         else {
             panic!("a member makes its key");
         };
-        let verify = Effect::Run(Job {
-            work: Work::Accusation(crate::accusation::AccusationWork::Verify {
-                proof_type: ProofType::C0PkBfv,
-                proof: proof(0xc0),
-            }),
-            ..make_key.clone()
-        });
+        let check = member_check(node.step(0, key_from(e3(1), 1)));
         let submit = |transaction| {
             Effect::Submit(Submission {
                 e3: e3(1),
@@ -2869,7 +2986,7 @@ mod tests {
         node.step(100, failure(20, e3(1), FailureReason::DkgInvalidShares));
         assert!(!owes(&node, &make_key));
         assert!(!owes(&node, &submit(Transaction::FinalizeCommittee)));
-        assert!(owes(&node, &settle) && owes(&node, &verify));
+        assert!(owes(&node, &settle) && owes(&node, &check));
         let elsewhere = Effect::Submit(Submission {
             e3: e3(2),
             transaction: Transaction::SettleFailure,
@@ -2897,14 +3014,14 @@ mod tests {
         node.step(0, finalized(11, e3(1), members([1, 2])));
         let roster = vec![address(1), address(2), address(ME)];
         node.step(0, key_published(12, e3(1), members([1, 2]), roster));
-        assert_eq!(node.owed_until(&e3(1), Scope::Decryption), None);
+        assert_eq!(node.owed_until(&Owing::new(e3(1), Scope::Decryption)), None);
         node.step(0, ciphertext_ready(13, e3(1)));
         assert_eq!(
-            node.owed_until(&e3(1), Scope::Decryption),
+            node.owed_until(&Owing::new(e3(1), Scope::Decryption)),
             Some(DECRYPTION_DEADLINE)
         );
-        assert_eq!(node.owed_until(&e3(1), Scope::Live), None);
-        assert_eq!(node.owed_until(&e3(2), Scope::Decryption), None);
+        assert_eq!(node.owed_until(&Owing::new(e3(1), Scope::Live)), None);
+        assert_eq!(node.owed_until(&Owing::new(e3(2), Scope::Decryption)), None);
     }
 
     /// The contracts route each request to one protocol; a key of the other starts no decryption.

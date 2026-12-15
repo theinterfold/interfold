@@ -24,7 +24,7 @@ use e3_p2p::{Network, NetworkError};
 use e3_protocol::{
     node::{
         BlobFetch, Effect, Eligibility, EligibilityRead, Fetch, FetchFailed, Fetched, Input, Job,
-        JobDone, Node, PeerMessage, Scope, Signed, Signing, Submission,
+        JobDone, Node, Owing, PeerMessage, Signed, Signing, Submission,
     },
     wire::Envelope,
     E3Id, UnixSecs,
@@ -113,7 +113,7 @@ impl Slots {
 /// An effect under way.
 struct Task {
     key: EffectKey,
-    scope: Scope,
+    owing: Owing,
     handle: AbortHandle,
     /// Reaches a job's blocking work, which aborting the task cannot stop.
     cancel: Option<Cancel>,
@@ -192,9 +192,9 @@ where
         let mut now = Vec::new();
         for Pending { key, effect } in pending {
             debug!(effect = %crate::runtime::brief(&effect), "dispatching");
-            let (e3, scope) = (effect.e3(), effect.scope());
+            let owing = effect.owing();
             // The step that made the effect can commit just before its window ends.
-            let until = machine.owed_until(&e3, scope);
+            let until = machine.owed_until(&owing);
             if until.is_some_and(|until| crate::runtime::now() >= until) {
                 now.push(Event::Done(key));
                 continue;
@@ -221,9 +221,9 @@ where
                 Effect::FetchBlobs(fetch) => self.fetch_blobs(key, fetch),
                 Effect::ReadEligibility(read) => self.read_eligibility(key, read),
             };
-            self.tasks.entry(e3).or_default().push(Task {
+            self.tasks.entry(owing.e3).or_default().push(Task {
                 key,
-                scope,
+                owing,
                 handle: handle.abort_handle(),
                 cancel,
             });
@@ -234,12 +234,12 @@ where
     /// Stops the tasks the machine no longer owes. Their effects are done.
     pub(crate) fn stop_ended(&mut self, machine: &Node) -> Vec<EffectKey> {
         let mut ended = Vec::new();
-        self.tasks.retain(|e3, tasks| {
+        self.tasks.retain(|_, tasks| {
             tasks.retain(|task| {
                 if task.handle.is_finished() {
                     return false;
                 }
-                let owed = machine.owes(e3, task.scope);
+                let owed = machine.owes(&task.owing);
                 if !owed {
                     task.stop();
                     ended.push(task.key);

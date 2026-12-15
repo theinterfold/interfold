@@ -14,7 +14,7 @@ use crate::{
     },
     dkg::{AttestationContext, Dkg, DkgTiming, DkgWorkResult, KeyAnchors},
     node::{
-        BlobFetch, Body, Classified, CommitteeRequest, CommitteeSeed, CryptoParams, DataRef,
+        BlobFetch, Body, Check, Classified, CommitteeRequest, CommitteeSeed, CryptoParams, DataRef,
         Effect, FetchFailed, Kind, Note, Noted, PeerMessage, Protocol, Purpose, Stage, Submission,
         Transaction, WorkResult,
     },
@@ -44,8 +44,10 @@ pub struct E3 {
     slashing: Option<Slashing>,
     pub request: CommitteeRequest,
     selection: Selection,
-    /// Checks of members' proofs that have not answered; one that fails can end in an accusation.
-    checks: u32,
+    /// Checks of members' proofs this E3 waits for; one that fails can end in an accusation. A
+    /// check leaves with its result or at its deadline, whichever comes first, so a result after
+    /// that is stale.
+    checks: BTreeSet<Check>,
     /// Who is on the committee now: the chain's list, less the members it expelled since.
     committee: BTreeSet<Address>,
     resend: Resend,
@@ -226,7 +228,7 @@ impl E3 {
             slashing,
             request,
             selection: Selection::Unseeded,
-            checks: 0,
+            checks: BTreeSet::new(),
             committee: BTreeSet::new(),
             resend: Resend::default(),
             deadlines: BTreeMap::from([(Stage::Requested, committee_deadline)]),
@@ -525,14 +527,48 @@ impl E3 {
         }
     }
 
-    pub(crate) fn check_started(&mut self) {
-        self.checks += 1;
+    pub(crate) fn check_started(&mut self, check: Check) {
+        self.checks.insert(check);
+    }
+
+    /// Whether this E3 still waits for `check`.
+    pub(crate) fn waits_for(&self, check: &Check) -> bool {
+        self.checks.contains(check)
+    }
+
+    /// The time from which this E3 no longer waits for `check`; none while it holds the E3. A
+    /// check that can end in an accusation lives while the E3 is held; any other until its
+    /// verdict can no longer count.
+    pub(crate) fn check_until(&self, check: &Check) -> Option<UnixSecs> {
+        if self.accusations.as_ref().is_some_and(Accusations::enabled) {
+            return None;
+        }
+        match check {
+            Check::Key(_) | Check::Shares(_) | Check::DecryptionKey(_) | Check::Keyshare(_) => {
+                self.dkg.as_ref().map(|dkg| dkg.counts_until(check))
+            }
+            Check::DecryptionShares(_) => self.decryption_window_end(),
+            Check::Accused(..) => None,
+        }
+    }
+
+    /// The checks whose deadline passed end unanswered.
+    fn pass_check_deadlines(&mut self, now: UnixSecs) {
+        let ended: Vec<Check> = self
+            .checks
+            .iter()
+            .filter(|check| self.check_until(check).is_some_and(|until| now >= until))
+            .cloned()
+            .collect();
+        for check in ended {
+            self.checks.remove(&check);
+        }
     }
 
     /// Whether something that can end in an accusation is still on its way: a check of a member's
     /// proof, or the proof of an accusation, also one whose fetch failed and waits for its re-send.
     fn evidence_pending(&self) -> bool {
-        self.checks > 0
+        !self.checks.is_empty()
             || self
                 .fetching
                 .keys()
@@ -664,8 +700,12 @@ impl E3 {
     }
 
     pub(crate) fn job_done(&mut self, now: UnixSecs, result: WorkResult) -> Vec<Effect> {
-        if result.answers_a_check() {
-            self.checks = self.checks.saturating_sub(1);
+        // A check answers once: a verdict on one that already answered, or that ended unanswered
+        // at its deadline, neither counts nor accuses.
+        if let Some(check) = result.check() {
+            if !self.checks.remove(&check) {
+                return Vec::new();
+            }
         }
         let fault = fault_of(&result);
         let mut effects = match result {
@@ -774,6 +814,7 @@ impl E3 {
 
     pub(crate) fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {
         self.note_turns_long_past(now);
+        self.pass_check_deadlines(now);
         let mut effects = Vec::new();
         for duty in Duty::ALL {
             let Some((stage, deadline, _)) = self.owed(duty) else {
@@ -831,12 +872,17 @@ impl E3 {
             .accusations
             .as_ref()
             .and_then(Accusations::next_deadline);
+        let checks = self
+            .checks
+            .iter()
+            .filter_map(|check| self.check_until(check));
         [
             self.ends_at(),
             work.flatten(),
             resend,
             accusation_due,
             self.due(Duty::Settle),
+            checks.min(),
         ]
         .into_iter()
         .flatten()

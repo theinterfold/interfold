@@ -333,7 +333,7 @@ async fn a_held_e3_under_a_profile_this_release_does_not_run_stops_the_start() {
             }
             let machine = engine.machine();
             let state = machine.e3(&e3(1)).unwrap();
-            assert_eq!(machine.owes(&e3(1), Scope::Live), !settles);
+            assert_eq!(machine.owes(&Owing::new(e3(1), Scope::Live)), !settles);
             assert_eq!(state.owes() == ["settling the failed E3 on chain"], settles);
         }
         let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
@@ -634,7 +634,7 @@ fn decrypting(deadline: UnixSecs) -> Node {
         deadline,
     };
     node.step(0, chain(13, ready));
-    assert!(node.owes(&e3(1), Scope::Decryption));
+    assert!(node.owes(&Owing::new(e3(1), Scope::Decryption)));
     node
 }
 
@@ -823,7 +823,7 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
             }
         }
         assert_eq!(left, 1, "the fixture leaves the node's key to send");
-        assert!(engine.machine().owes(&e3(1), Scope::Dkg));
+        assert!(engine.machine().owes(&Owing::new(e3(1), Scope::Dkg)));
         let request = engine.machine().e3(&e3(1)).unwrap().params;
         settings.contracts.crypto_configs = CryptoConfigs::new([(
             request.param_set,
@@ -840,6 +840,52 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
     assert_eq!(published.load(Ordering::SeqCst), 0);
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
     assert!(stored.outbox.is_empty(), "the recovered send is ended");
+}
+
+/// A check of a member's proof that no accusation needs ends when its verdict stops counting: a
+/// restart past that time does not run it again.
+#[tokio::test]
+async fn a_recovered_check_past_its_deadline_does_not_run() {
+    use e3_protocol::{
+        node::{CryptoConfigs, Protocol},
+        testing::{address, e3, finalized, key_from, operator, requested, ME},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut settings, _, _peers) = parts(dir.path(), Chain::default()).await;
+    let members = vec![address(1), address(2), address(ME)];
+    {
+        let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
+        let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
+        let mut checks = 0;
+        for input in [
+            requested(10, e3(1)),
+            finalized(11, e3(1), members),
+            key_from(e3(1), 1),
+        ] {
+            let (next, pending) = engine.apply(5, input).unwrap();
+            engine = next;
+            for Pending { key, effect } in pending {
+                match effect {
+                    Effect::Run(job) if job.work.check().is_some() => checks += 1,
+                    _ => engine.acknowledge(key).unwrap(),
+                }
+            }
+        }
+        assert_eq!(checks, 1, "the fixture leaves the key's check to run");
+        let request = engine.machine().e3(&e3(1)).unwrap().params;
+        settings.contracts.crypto_configs = CryptoConfigs::new([(
+            request.param_set,
+            request.committee_size,
+            request.config,
+            Protocol::SecretShared,
+        )]);
+    }
+    let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
+    second.operator = operator(ME);
+    let stop = tokio::time::sleep(Duration::from_millis(300));
+    run(settings, second, stop).await.unwrap();
+    let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
+    assert!(stored.outbox.is_empty(), "the recovered check is ended");
 }
 
 /// A step that ends an E3's work deletes its files, whatever its input: the recovery tick takes
@@ -922,7 +968,7 @@ async fn recovered_decryption_work_past_its_window_does_not_go_out() {
             }
         }
         let state = engine.machine().e3(&e3(1)).unwrap();
-        assert!(engine.machine().owes(&e3(1), Scope::Decryption));
+        assert!(engine.machine().owes(&Owing::new(e3(1), Scope::Decryption)));
         // The test request's configuration, which no release runs.
         let request = state.params;
         settings.contracts.crypto_configs = CryptoConfigs::new([(

@@ -28,7 +28,8 @@ pub use timing::DkgTiming;
 use crate::{
     accusation::Verdict,
     node::{
-        Body, CryptoParams, Effect, Job, Note, Noted, PeerMessage, Protocol, Purpose, Signing, Work,
+        Body, Check, CryptoParams, Effect, Job, Note, Noted, PeerMessage, Protocol, Purpose,
+        Signing, Work,
     },
     proof::{SignedProof, ZkProof},
     BlobRef, E3Id, SealedRef, UnixSecs,
@@ -912,6 +913,15 @@ impl Dkg {
         .into_iter()
         .flatten()
         .min()
+    }
+
+    /// The time from which `check`'s verdict no longer counts here: a key's at the key cutoff,
+    /// any other's at the DKG deadline.
+    pub(crate) fn counts_until(&self, check: &Check) -> UnixSecs {
+        match check {
+            Check::Key(_) => self.timing.key_cutoff(),
+            _ => self.timing.deadline,
+        }
     }
 
     /// Until the DKG fails or the chain publishes the key.

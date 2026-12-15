@@ -20,7 +20,7 @@ use e3_jobs::JobRunner;
 use e3_journal::Journal;
 use e3_p2p::{Inbox, Network};
 use e3_protocol::{
-    node::{Admission, Classified, CryptoConfigs, Effect, Input, Node, Scope},
+    node::{Admission, Classified, CryptoConfigs, Effect, Input, Node, Owing, Scope},
     E3Id, UnixSecs,
 };
 use e3_utils::limited::Limited;
@@ -338,7 +338,7 @@ where
                     let machine = engine.machine();
                     let (owed, over): (Vec<_>, Vec<_>) = recovered
                         .into_iter()
-                        .partition(|work| machine.owes(&work.effect.e3(), work.effect.scope()));
+                        .partition(|work| machine.owes(&work.effect.owing()));
                     for work in over {
                         engine.acknowledge(work.key)?;
                     }
@@ -435,7 +435,7 @@ where
 fn retired_profile(machine: &Node, configs: &CryptoConfigs) -> Option<E3Id> {
     machine.held().copied().find(|e3| {
         machine.e3(e3).is_some_and(|state| {
-            let owed = machine.owes(e3, Scope::Live) || state.has_work();
+            let owed = machine.owes(&Owing::new(*e3, Scope::Live)) || state.has_work();
             owed && !configs.admits(&state.params)
         })
     })
