@@ -38,13 +38,13 @@ impl Waiter {
             .is_some_and(|until| now >= UNIX_EPOCH + Duration::from_secs(until))
     }
 
-    /// Answers that the blobs are in, or that they came too late for the caller.
-    pub(crate) fn done(self, now: SystemTime) {
+    /// Answers how the fetch ended, or that its end came too late for the caller.
+    pub(crate) fn answer(self, now: SystemTime, outcome: Result<(), NetworkError>) {
         let late = self.late(now);
         let _ = self.done.send(if late {
             Err(NetworkError::Late)
         } else {
-            Ok(())
+            outcome
         });
     }
 }
@@ -258,14 +258,12 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
         };
         fetch.outstanding -= 1;
         if fetch.outstanding == 0 {
-            for waiter in self.end(running.fetch) {
-                waiter.done(now);
-            }
+            self.settle(running.fetch, Ok(()), now);
         }
     }
 
     /// The read's peer could not give the blob: the next one gets its turn, or the fetch ends.
-    pub(crate) fn failed(&mut self, ticket: u64) {
+    pub(crate) fn failed(&mut self, ticket: u64, now: SystemTime) {
         let Some(running) = self.release(ticket) else {
             return;
         };
@@ -276,14 +274,14 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
         if next < fetch.peers.len() {
             fetch.waiting.push_front((running.blob, next));
         } else {
-            self.finish(running.fetch, NetworkError::Unavailable);
+            self.settle(running.fetch, Err(NetworkError::Unavailable), now);
         }
     }
 
     /// Storing a blob failed, which no other peer can change.
-    pub(crate) fn abort(&mut self, ticket: u64, failure: NetworkError) {
+    pub(crate) fn abort(&mut self, ticket: u64, failure: NetworkError, now: SystemTime) {
         if let Some(running) = self.release(ticket) {
-            self.finish(running.fetch, failure);
+            self.settle(running.fetch, Err(failure), now);
         }
     }
 
@@ -294,7 +292,7 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
         for (number, fetch) in &mut self.fetches {
             for waiter in std::mem::take(&mut fetch.waiters) {
                 if waiter.late(now) {
-                    let _ = waiter.done.send(Err(NetworkError::Late));
+                    waiter.answer(now, Err(NetworkError::Late));
                 } else if !waiter.done.is_closed() {
                     fetch.waiters.push(waiter);
                 }
@@ -304,12 +302,12 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
             }
         }
         for number in unwanted {
-            self.finish(number, NetworkError::Late);
+            self.settle(number, Err(NetworkError::Late), now);
         }
     }
 
     /// Ends the fetches that have run too long.
-    pub(crate) fn expire(&mut self, now: Instant) {
+    pub(crate) fn expire(&mut self, now: Instant, wall: SystemTime) {
         let late: Vec<u64> = self
             .fetches
             .iter()
@@ -317,24 +315,20 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
             .map(|(number, _)| *number)
             .collect();
         for fetch in late {
-            self.finish(fetch, NetworkError::Unavailable);
+            self.settle(fetch, Err(NetworkError::Unavailable), wall);
         }
     }
 
-    fn finish(&mut self, number: u64, failure: NetworkError) {
-        for waiter in self.end(number) {
-            let _ = waiter.done.send(Err(failure.clone()));
-        }
-    }
-
-    /// Ends fetch `number`, and gives back its callers. Reads still running keep their place:
-    /// their bytes are still coming.
-    fn end(&mut self, number: u64) -> Vec<Waiter> {
+    /// Ends fetch `number` with `outcome`, which each caller gets unless its own time has come.
+    /// Reads still running keep their place: their bytes are still coming.
+    fn settle(&mut self, number: u64, outcome: Result<(), NetworkError>, now: SystemTime) {
         let Some(fetch) = self.fetches.remove(&number) else {
-            return Vec::new();
+            return;
         };
         self.of_message.remove(&fetch.id);
-        fetch.waiters
+        for waiter in fetch.waiters {
+            waiter.answer(now, outcome.clone());
+        }
     }
 }
 
@@ -473,10 +467,10 @@ mod tests {
         let result = add(&mut fetcher, 1, 1, blobs(0, 1), vec![1, 2]);
         let first = fetcher.next_reads(SystemTime::now());
         assert_eq!(first[0].peer, 1);
-        fetcher.failed(first[0].ticket);
+        fetcher.failed(first[0].ticket, at(NOW));
         let second = fetcher.next_reads(SystemTime::now());
         assert_eq!(second[0].peer, 2);
-        fetcher.failed(second[0].ticket);
+        fetcher.failed(second[0].ticket, at(NOW));
         assert!(matches!(
             result.await.unwrap(),
             Err(NetworkError::Unavailable)
@@ -521,7 +515,7 @@ mod tests {
         let started = Instant::now();
         let result = add(&mut fetcher, 1, 1, blobs(0, 1), vec![1]);
         let reads = fetcher.next_reads(SystemTime::now());
-        fetcher.expire(started + LONGEST_FETCH + Duration::from_secs(1));
+        fetcher.expire(started + LONGEST_FETCH + Duration::from_secs(1), at(NOW));
         assert!(matches!(
             result.await.unwrap(),
             Err(NetworkError::Unavailable)
@@ -579,7 +573,7 @@ mod tests {
         let result = add_until(&mut fetcher, 1, 1, blobs(0, 2), vec![1, 2], until);
         let reads = fetcher.next_reads(at(NOW));
         assert_eq!(reads.len(), 2);
-        fetcher.failed(reads[0].ticket);
+        fetcher.failed(reads[0].ticket, at(NOW));
         assert!(fetcher.next_reads(at(NOW + 60)).is_empty());
         assert!(matches!(result.await.unwrap(), Err(NetworkError::Late)));
         assert_eq!(fetcher.tickets.len(), 1, "the running read keeps its place");
@@ -597,34 +591,49 @@ mod tests {
         let reads = fetcher.next_reads(at(NOW));
         assert_eq!(reads.len(), 1);
         end.send_replace(Some(NOW + 60));
-        fetcher.failed(reads[0].ticket);
+        fetcher.failed(reads[0].ticket, at(NOW));
         assert!(fetcher.next_reads(at(NOW + 60)).is_empty());
         assert!(matches!(result.await.unwrap(), Err(NetworkError::Late)));
     }
 
-    /// Callers of one fetch each have their own window: a blob that comes after one's end and
-    /// before the other's is late for the first and in time for the second.
+    /// Callers of one fetch each have their own window: the fetch's end, its blob or its last
+    /// peer's failure, that comes after one's window and before the other's is late for the first
+    /// and reaches the second as it is.
     #[tokio::test]
     async fn each_caller_of_a_fetch_hears_by_its_own_window() {
-        let mut fetcher = Fetcher::default();
-        let later = add_until(
-            &mut fetcher,
-            1,
-            1,
-            blobs(0, 1),
-            vec![1],
-            watch::channel(Some(NOW + 60)).1,
-        );
-        let (done, earlier) = oneshot::channel();
-        let joined = Waiter {
-            done,
-            until: watch::channel(Some(NOW + 30)).1,
-        };
-        assert!(fetcher.join(&message(1, 1).id(), joined).is_none());
-        let reads = fetcher.next_reads(at(NOW));
-        fetcher.stored(reads[0].ticket, at(NOW + 30));
-        assert!(matches!(earlier.await.unwrap(), Err(NetworkError::Late)));
-        assert!(later.await.unwrap().is_ok());
+        for stored in [true, false] {
+            let mut fetcher = Fetcher::default();
+            let later = add_until(
+                &mut fetcher,
+                1,
+                1,
+                blobs(0, 1),
+                vec![1],
+                watch::channel(Some(NOW + 60)).1,
+            );
+            let (done, earlier) = oneshot::channel();
+            let joined = Waiter {
+                done,
+                until: watch::channel(Some(NOW + 30)).1,
+            };
+            assert!(fetcher.join(&message(1, 1).id(), joined).is_none());
+            let reads = fetcher.next_reads(at(NOW));
+            match stored {
+                true => fetcher.stored(reads[0].ticket, at(NOW + 30)),
+                false => fetcher.failed(reads[0].ticket, at(NOW + 30)),
+            }
+            let earlier = earlier.await.unwrap();
+            assert!(matches!(earlier, Err(NetworkError::Late)), "{earlier:?}");
+            match later.await.unwrap() {
+                Ok(()) => assert!(stored),
+                Err(failure) => {
+                    assert!(
+                        !stored && matches!(failure, NetworkError::Unavailable),
+                        "{failure:?}"
+                    )
+                }
+            }
+        }
     }
 
     /// A caller that went away, as when the node stopped owing the fetch, wants nothing.

@@ -1052,53 +1052,68 @@ impl Network for Stalled {
 }
 
 /// A share fetched before the chain names the ciphertext has no end yet: the step that names it
-/// gives the fetch under way its window's end, which the network reads between its reads.
+/// gives the fetch under way its window's end, which the network reads between its reads. An end
+/// already passed stops the fetch, and its window closes before the abort reaches it.
 #[tokio::test]
 async fn an_early_fetch_takes_the_end_its_ciphertext_brings() {
     use e3_protocol::{node::ChainFact, testing::*, Machine};
-    let dir = tempfile::tempdir().unwrap();
-    let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
-    let network = Arc::new(Stalled::default());
-    let (mut effects, _done) = effects(settings, parts, network.clone(), NoAccount);
-    let mut node = Node::new(address(ME));
-    let members = vec![address(1), address(2), address(ME)];
-    node.step(0, requested(10, e3(1)));
-    node.step(0, finalized(11, e3(1), members.clone()));
-    node.step(0, key_published(12, e3(1), members.clone(), members));
-    let Input::Peer(message) = decryption_shares(e3(1), 1, 1) else {
-        unreachable!("the fixture makes a peer's message")
-    };
-    let effect = node
-        .step(0, Input::Announced(message))
-        .into_iter()
-        .find(|effect| matches!(effect, Effect::FetchBlobs(_)))
-        .expect("the share's blobs are fetched");
-    let owing = effect.owing();
-    let key = EffectKey { seq: 1, index: 0 };
-    assert!(effects
-        .dispatch(&node, vec![Pending { key, effect }])
-        .is_empty());
-    let asked = async {
-        while network.fetches.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(10), asked)
-        .await
-        .expect("the fetch goes out");
-    assert_eq!(network.fetch_windows(), [None]);
+    for passed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
+        let network = Arc::new(Stalled::default());
+        let (mut effects, _done) = effects(settings, parts, network.clone(), NoAccount);
+        let mut node = Node::new(address(ME));
+        let members = vec![address(1), address(2), address(ME)];
+        node.step(0, requested(10, e3(1)));
+        node.step(0, finalized(11, e3(1), members.clone()));
+        node.step(0, key_published(12, e3(1), members.clone(), members));
+        let Input::Peer(message) = decryption_shares(e3(1), 1, 1) else {
+            unreachable!("the fixture makes a peer's message")
+        };
+        let effect = node
+            .step(0, Input::Announced(message))
+            .into_iter()
+            .find(|effect| matches!(effect, Effect::FetchBlobs(_)))
+            .expect("the share's blobs are fetched");
+        let owing = effect.owing();
+        let key = EffectKey { seq: 1, index: 0 };
+        assert!(effects
+            .dispatch(&node, vec![Pending { key, effect }])
+            .is_empty());
+        let asked = async {
+            while network.fetches.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), asked)
+            .await
+            .expect("the fetch goes out");
+        assert_eq!(network.fetch_windows(), [None]);
 
-    let ready = ChainFact::CiphertextReady {
-        e3: e3(1),
-        ciphertext: CIPHERTEXT_DATA,
-        commitment: CIPHERTEXT_COMMITMENT,
-        deadline: now() + 3600,
-    };
-    node.step(0, chain(13, ready));
-    let window = node.owed_until(&owing);
-    assert!(window.is_some());
-    assert!(effects.stop_ended(&node).is_empty());
-    assert_eq!(network.fetch_windows(), [window]);
+        let deadline = match passed {
+            false => now() + 3600,
+            true => now() - 1,
+        };
+        let ready = ChainFact::CiphertextReady {
+            e3: e3(1),
+            ciphertext: CIPHERTEXT_DATA,
+            commitment: CIPHERTEXT_COMMITMENT,
+            deadline,
+        };
+        node.step(0, chain(13, ready));
+        let window = node.owed_until(&owing);
+        assert!(window.is_some());
+        match passed {
+            false => {
+                assert!(effects.stop_ended(&node).is_empty());
+                assert_eq!(network.fetch_windows(), [window]);
+            }
+            true => {
+                assert_eq!(effects.stop_ended(&node), [key]);
+                assert_eq!(network.fetch_windows(), [Some(0)]);
+            }
+        }
+    }
 }
 
 /// A decryption send still under way at the deadline ends there, so the effect is done and no

@@ -128,7 +128,10 @@ struct Task {
 }
 
 impl Task {
+    /// Its window closes first, so what waits on it, a fetch between reads or a job for a place,
+    /// ends as late even before the abort reaches it.
     fn stop(&self) {
+        self.until.send_replace(Some(0));
         if let Some(cancel) = &self.cancel {
             cancel.cancel();
         }

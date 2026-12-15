@@ -496,7 +496,7 @@ impl<S: BlobStore> Driver<S> {
         let now = Instant::now();
         let connected = self.swarm.connected_peers().count();
         self.connected.store(connected, Ordering::Relaxed);
-        self.fetcher.expire(now);
+        self.fetcher.expire(now, SystemTime::now());
         for peer in self.swarm.behaviour_mut().peers.unidentified(now) {
             debug!(%peer, "a peer did not identify in time");
             let _ = self.swarm.disconnect_peer_id(peer);
@@ -730,14 +730,14 @@ impl<S: BlobStore> Driver<S> {
             .filter(|blob| !self.blobs.has(message.e3, blob))
             .collect();
         if missing.is_empty() {
-            waiter.done(SystemTime::now());
+            waiter.answer(SystemTime::now(), Ok(()));
             return;
         }
         let (Some(peers), true) = (
             self.sources.get(&id).cloned(),
             missing.iter().all(|blob| blob.len <= MAX_BLOB_BYTES),
         ) else {
-            let _ = waiter.done.send(Err(NetworkError::Unavailable));
+            waiter.answer(SystemTime::now(), Err(NetworkError::Unavailable));
             return;
         };
         let wanted = Wanted {
@@ -789,7 +789,7 @@ impl<S: BlobStore> Driver<S> {
                 match response {
                     Some(bytes) => self.store(read, bytes.into_vec()),
                     None => {
-                        self.fetcher.failed(read);
+                        self.fetcher.failed(read, SystemTime::now());
                         self.start_reads();
                     }
                 }
@@ -799,7 +799,7 @@ impl<S: BlobStore> Driver<S> {
             } => {
                 if let Some(read) = self.requests.remove(&request_id) {
                     debug!(%error, "a blob request failed");
-                    self.fetcher.failed(read);
+                    self.fetcher.failed(read, SystemTime::now());
                     self.start_reads();
                 }
             }
@@ -920,7 +920,7 @@ impl<S: BlobStore> Driver<S> {
     /// Checks and stores a blob off this task. A fetch that ended keeps nothing.
     fn store(&mut self, read: u64, bytes: Vec<u8>) {
         let Some((e3, blob)) = self.fetcher.expected(read) else {
-            self.fetcher.failed(read);
+            self.fetcher.failed(read, SystemTime::now());
             self.start_reads();
             return;
         };
@@ -941,8 +941,11 @@ impl<S: BlobStore> Driver<S> {
     fn on_stored(&mut self, read: u64, stored: Stored) {
         match stored {
             Stored::Kept => self.fetcher.stored(read, SystemTime::now()),
-            Stored::Wrong => self.fetcher.failed(read),
-            Stored::Failed(error) => self.fetcher.abort(read, NetworkError::Store(error)),
+            Stored::Wrong => self.fetcher.failed(read, SystemTime::now()),
+            Stored::Failed(error) => {
+                self.fetcher
+                    .abort(read, NetworkError::Store(error), SystemTime::now())
+            }
         }
         self.start_reads();
     }
