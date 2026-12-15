@@ -469,6 +469,20 @@ impl Decryption {
             .map(|ciphertext| ciphertext.deadline)
     }
 
+    /// The blobs of this node's shares, made or sent, each with the end of the window.
+    pub(crate) fn own_share_windows(&self) -> impl Iterator<Item = (B256, UnixSecs)> + '_ {
+        let made = match &self.own {
+            Own::Signing(made) => Some(&made.shares),
+            _ => None,
+        };
+        let sent = self.shares.get(&self.me).map(|message| &message.shares);
+        let deadline = self.window_end();
+        deadline.into_iter().flat_map(move |deadline| {
+            let blobs = made.into_iter().chain(sent).flatten();
+            blobs.map(move |blob| (blob.hash, deadline))
+        })
+    }
+
     pub(crate) fn next_deadline(&self) -> Option<UnixSecs> {
         let ciphertext = self
             .ciphertext

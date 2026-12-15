@@ -375,6 +375,7 @@ struct Asked {
 struct Served {
     request: InboundRequestId,
     channel: ResponseChannel<Option<ByteBuf>>,
+    asked: (E3Id, B256, Address),
     bytes: Option<ByteBuf>,
 }
 
@@ -816,7 +817,7 @@ impl<S: BlobStore> Driver<S> {
             hash,
             requester,
         } = asked;
-        if !self.may_read(e3, requester.operator) {
+        if !self.may_read(e3, &hash, requester.operator) {
             self.answer_nothing(channel);
             return;
         }
@@ -841,9 +842,15 @@ impl<S: BlobStore> Driver<S> {
         }
     }
 
-    fn may_read(&self, e3: E3Id, operator: Address) -> bool {
+    /// Whether `operator` may read the blob `hash` of `e3` now: a member of its committee, within
+    /// the blob's window if it has one.
+    fn may_read(&self, e3: E3Id, hash: &B256, operator: Address) -> bool {
         let admission = self.admission.borrow();
-        admission
+        let open = admission
+            .read_until
+            .get(&(e3, *hash))
+            .is_none_or(|until| SystemTime::now() < UNIX_EPOCH + Duration::from_secs(*until));
+        open && admission
             .committees
             .get(&e3)
             .is_some_and(|committee| committee.contains(&operator))
@@ -867,7 +874,7 @@ impl<S: BlobStore> Driver<S> {
                 member,
                 channel,
             } = asked;
-            let readable = self.may_read(e3, member);
+            let readable = self.may_read(e3, &hash, member);
             let (blobs, served) = (self.blobs.clone(), self.served_writer.clone());
             tokio::task::spawn_blocking(move || {
                 let bytes = readable
@@ -877,6 +884,7 @@ impl<S: BlobStore> Driver<S> {
                 let _ = served.send(Served {
                     request,
                     channel,
+                    asked: (e3, hash, member),
                     bytes,
                 });
             });
@@ -887,9 +895,12 @@ impl<S: BlobStore> Driver<S> {
         let Served {
             request,
             channel,
+            asked: (e3, hash, member),
             bytes,
         } = served;
         self.serving.read(request);
+        // The read can end after the blob's window or the member's seat did.
+        let bytes = bytes.filter(|_| self.may_read(e3, &hash, member));
         let blobs = &mut self.swarm.behaviour_mut().blobs;
         if blobs.send_response(channel, bytes).is_err() {
             self.serving.end(request);

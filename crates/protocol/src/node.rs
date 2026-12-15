@@ -831,6 +831,9 @@ pub struct Admission {
     /// The members of each E3's committee, for the E3s this node is on: only they may read its
     /// blobs. A member the chain expelled reads no more.
     pub committees: BTreeMap<E3Id, BTreeSet<Address>>,
+    /// Blobs no one may read from a time on: this node's decryption shares, from the end of their
+    /// decryption window.
+    pub read_until: BTreeMap<(E3Id, B256), UnixSecs>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -891,6 +894,14 @@ impl Node {
                 .iter()
                 .filter(|(_, state)| !state.committee().is_empty())
                 .map(|(e3, state)| (*e3, state.committee().clone()))
+                .collect(),
+            read_until: self
+                .e3s
+                .iter()
+                .flat_map(|(e3, state)| {
+                    let windows = state.own_share_windows();
+                    windows.map(move |(hash, until)| ((*e3, hash), until))
+                })
                 .collect(),
         }
     }

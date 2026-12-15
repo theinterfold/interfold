@@ -106,3 +106,51 @@ fn with_real_threshold_bfv_the_committee_decrypts_the_requester_s_message() {
         assert_eq!(values[..message.len()], message[..], "seed {seed}");
     }
 }
+
+/// A member's own decryption shares stay readable, by the admission it gives the network, under the
+/// E3's one decryption window while it holds the E3, and nothing stays readable once the E3 ends.
+#[test]
+fn a_member_s_shares_are_readable_only_under_the_decryption_window() {
+    use alloy_primitives::{Address, B256};
+    use e3_protocol::{decryption::DecryptionMessage, node::Body, testing::address, UnixSecs};
+    use std::collections::BTreeMap;
+    let mut sim = committee(CiphernodesCommitteeSize::Minimum, 0);
+    let mut readable: BTreeMap<Address, BTreeMap<B256, UnixSecs>> = BTreeMap::new();
+    while let Some((&(at, _), _)) = sim.queue.first_key_value() {
+        if at > DECRYPTION_DEADLINE {
+            break;
+        }
+        sim.run_until(at);
+        // What each member's network may serve the last time it still held the E3.
+        for node in sim
+            .nodes()
+            .iter()
+            .filter(|node| node.node().e3(&e3(1)).is_some())
+        {
+            let windows = node.node().admission().read_until.into_iter();
+            let windows = windows.map(|((held, hash), until)| {
+                assert_eq!(held, e3(1));
+                (hash, until)
+            });
+            readable.insert(address(node.operator), windows.collect());
+        }
+    }
+    let mut sent = 0;
+    for message in sim.gossip() {
+        let Body::Decryption(DecryptionMessage::Shares(shares)) = &message.body else {
+            continue;
+        };
+        for share in &shares.shares {
+            let windows = readable.get(&message.sender);
+            assert!(windows.is_some_and(|windows| windows.contains_key(&share.hash)));
+            sent += 1;
+        }
+    }
+    assert!(sent > 0, "the members sent their shares");
+    let windows: BTreeSet<_> = readable.values().flat_map(|w| w.values()).collect();
+    assert_eq!(windows.len(), 1, "one decryption window: {windows:?}");
+    for node in sim.nodes() {
+        assert!(node.node().e3(&e3(1)).is_none(), "the E3 ended");
+        assert!(node.node().admission().read_until.is_empty());
+    }
+}

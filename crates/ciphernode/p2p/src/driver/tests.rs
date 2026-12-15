@@ -46,11 +46,11 @@ async fn forger(n: u64, peers: Vec<Multiaddr>) -> Node {
     .await
 }
 
-/// A node that takes a moment over every read, so that requests overlap.
-async fn slow(n: u64, peers: Vec<Multiaddr>) -> Node {
-    started(n, peers, |blobs| {
-        Answering(blobs, |store: &FileBlobs, e3: E3Id, hash: &B256| {
-            std::thread::sleep(Duration::from_millis(300));
+/// A node that takes `read` over every read, so that requests overlap.
+async fn slow(n: u64, peers: Vec<Multiaddr>, read: Duration) -> Node {
+    started(n, peers, move |blobs| {
+        Answering(blobs, move |store: &FileBlobs, e3: E3Id, hash: &B256| {
+            std::thread::sleep(read);
             store.serve(e3, hash)
         })
     })
@@ -107,6 +107,7 @@ fn team(operators: impl IntoIterator<Item = u64>) -> Admission {
     Admission {
         committees: [e3(1), e3(2)].map(|e3| (e3, members.clone())).into(),
         senders: members,
+        read_until: Default::default(),
     }
 }
 
@@ -591,7 +592,7 @@ async fn a_node_does_not_start_on_a_proof_of_another_identity() {
 /// once. Every one of them is served on its first try.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_committee_that_asks_at_once_is_served_on_the_first_try() {
-    let publisher = slow(1, Vec::new()).await;
+    let publisher = slow(1, Vec::new(), Duration::from_millis(300)).await;
     let committee = team(1..=10);
     publisher.p2p.admit(committee.clone());
     let mut members = Vec::new();
@@ -682,4 +683,49 @@ async fn a_message_makes_no_attempt_after_its_window() {
     let waiting = alone.p2p.publish(signed(message, 1, 11), Some(soon));
     let ended = tokio::time::timeout(PUBLISH_RETRY * 2, waiting).await;
     assert!(matches!(ended, Ok(Err(NetworkError::Late))), "{ended:?}");
+}
+
+/// A blob with a read window goes to no one from the window's end, also when its read started
+/// before: this node's decryption shares do not leave after the decryption deadline.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blob_past_its_read_window_is_not_served() {
+    let first = slow(1, Vec::new(), Duration::from_secs(2)).await;
+    let peers = first.p2p.listening().to_vec();
+    let mut nodes = [node(2, peers).await];
+    let message = key(&first, 1);
+    heard_by(&first, 1, &mut nodes, &message).await;
+    let [member] = &nodes;
+    let Body::Dkg(DkgMessage::EncryptionKey(KeyMessage { key: share, proof })) = &message.body
+    else {
+        unreachable!("a key message");
+    };
+    // Only the share is asked for, so no other read stands in its line.
+    assert_eq!(member.blobs.put(b"key proof").unwrap(), proof.proof.data);
+    let window = |until| {
+        let mut admission = team(1..=3);
+        admission.read_until = [((e3(1), share.hash), until)].into();
+        admission
+    };
+    let unix_now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+
+    first.p2p.admit(window(unix_now().as_secs()));
+    let ended = fetch(member, message.clone()).await;
+    assert!(matches!(ended, Err(NetworkError::Unavailable)), "{ended:?}");
+
+    // Asked early in a second, with the window ending at the next: the read outlasts the window.
+    let into_second = Duration::from_nanos(unix_now().subsec_nanos().into());
+    tokio::time::sleep(Duration::from_secs(1) - into_second + Duration::from_millis(50)).await;
+    first.p2p.admit(window(unix_now().as_secs() + 1));
+    let started = Instant::now();
+    let during = fetch(member, message.clone()).await;
+    assert!(
+        matches!(during, Err(NetworkError::Unavailable)),
+        "{during:?}"
+    );
+    assert!(started.elapsed() >= Duration::from_secs(2), "the read ran");
+    assert!(!member.blobs.has(share));
+
+    first.p2p.admit(window(unix_now().as_secs() + 3_600));
+    fetch(member, message.clone()).await.unwrap();
+    assert!(member.blobs.has(share));
 }
