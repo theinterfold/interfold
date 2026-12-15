@@ -819,12 +819,15 @@ impl Effect {
             {
                 Scope::Held
             }
+            // This node's own key counts only until the key cutoff, as a peer's does.
             Effect::Run(job) => match job.work {
+                Work::Dkg(DkgWork::MakeEncryptionKey) => Scope::Keys,
                 Work::Dkg(_) => Scope::Dkg,
                 Work::Decryption(_) => Scope::Decryption,
                 Work::Accusation(_) => Scope::Held,
             },
             Effect::Sign(signing) => match signing.purpose {
+                Purpose::Dkg(DkgSignature::EncryptionKeyProof) => Scope::Keys,
                 Purpose::Dkg(_) => Scope::Dkg,
                 Purpose::Decryption(_) => Scope::Decryption,
                 Purpose::Accusation(ballot) => Scope::Ballot(ballot),
@@ -3312,6 +3315,50 @@ mod tests {
         node.step(0, Input::FetchFailed(failed));
         assert_eq!(node.classify(cutoff - 1, &key), Classified::Fetch);
         assert_eq!(node.classify(cutoff, &key), Classified::Drop);
+    }
+
+    /// This node's own key counts only until the key cutoff, as a peer's does: the job that makes
+    /// it, its signature, and its sends are owed until then, and from then on no re-send goes out
+    /// or wakes the node, though the DKG runs on.
+    #[test]
+    fn this_node_s_key_work_and_its_re_sends_end_at_the_key_cutoff() {
+        let cutoff = TIMING.key_cutoff();
+        let own_key_sent = |effects: &[Effect]| {
+            effects.iter().any(|effect| {
+                matches!(
+                    effect,
+                    Effect::Gossip(PeerMessage {
+                        body: Body::Dkg(DkgMessage::EncryptionKey(_)),
+                        ..
+                    })
+                )
+            })
+        };
+        let mut node = node();
+        node.step(0, requested(10, e3(1)));
+        let effects = node.step(0, finalized(11, e3(1), members([1, 2])));
+        let make = effects
+            .iter()
+            .find(|effect| {
+                matches!(effect, Effect::Run(job) if job.work == Work::Dkg(DkgWork::MakeEncryptionKey))
+            })
+            .expect("the job that makes the key");
+        assert_eq!(node.owed_until(&make.owing()), Some(cutoff));
+        for n in [1, 2] {
+            node.step(0, key_from(e3(1), n));
+            node.step(0, key_checked(e3(1), n, true));
+        }
+        let made = node.step(cutoff - 100, key_made(e3(1), own_key(0xee)));
+        assert_eq!(node.owed_until(&made[0].owing()), Some(cutoff), "{made:?}");
+        let sent = node.step(cutoff - 100, sign(ME, signing(&made)));
+        assert!(own_key_sent(&sent));
+
+        assert!(own_key_sent(&node.step(cutoff - 70, Input::Tick)));
+        assert!(own_key_sent(&node.step(cutoff - 10, Input::Tick)));
+        node.step(cutoff, Input::Tick);
+        assert!(node.e3(&e3(1)).unwrap().dkg.as_ref().unwrap().running());
+        assert_ne!(node.e3(&e3(1)).unwrap().next_deadline(), Some(cutoff + 110));
+        assert!(!own_key_sent(&node.step(cutoff + 110, Input::Tick)));
     }
 
     /// A DKG effect leaves the node only before the DKG deadline: a step can commit one just before

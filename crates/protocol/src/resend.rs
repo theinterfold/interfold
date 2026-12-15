@@ -87,11 +87,15 @@ impl Resend {
         self.sent.insert(Slot::of(&sent.message.body), sent);
     }
 
-    /// The messages due again whose work `runs` at this node; messages whose work stopped, or
+    /// The messages due again that the node still `owes` at `now`; messages it no longer owes, or
     /// whose span ended, are dropped.
-    pub(crate) fn due(&mut self, now: UnixSecs, runs: impl Fn(&Body) -> bool) -> Vec<PeerMessage> {
+    pub(crate) fn due(
+        &mut self,
+        now: UnixSecs,
+        owes: impl Fn(&Body, UnixSecs) -> bool,
+    ) -> Vec<PeerMessage> {
         self.sent
-            .retain(|_, sent| runs(&sent.message.body) && now < sent.first + MAX_SPAN);
+            .retain(|_, sent| owes(&sent.message.body, now) && now < sent.first + MAX_SPAN);
         self.sent
             .values_mut()
             .filter(|sent| sent.next <= now)
@@ -103,10 +107,11 @@ impl Resend {
             .collect()
     }
 
-    pub(crate) fn next_deadline(&self, runs: impl Fn(&Body) -> bool) -> Option<UnixSecs> {
+    /// When the next send falls that the node will still owe then.
+    pub(crate) fn next_deadline(&self, owes: impl Fn(&Body, UnixSecs) -> bool) -> Option<UnixSecs> {
         self.sent
             .values()
-            .filter(|sent| runs(&sent.message.body))
+            .filter(|sent| owes(&sent.message.body, sent.next))
             .map(|sent| sent.next)
             .min()
     }
@@ -129,8 +134,8 @@ mod tests {
             },
         );
         let mut sent_at = Vec::new();
-        while let Some(next) = resend.next_deadline(|_| true) {
-            if !resend.due(next, |_| true).is_empty() {
+        while let Some(next) = resend.next_deadline(|_, _| true) {
+            if !resend.due(next, |_, _| true).is_empty() {
                 sent_at.push(next);
             }
         }

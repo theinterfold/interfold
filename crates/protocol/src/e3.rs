@@ -939,20 +939,27 @@ impl E3 {
             effects.extend(accusations.pass_deadlines(now));
         }
         let mut effects = self.sent(now, effects);
-        let (dkg_runs, decryption_runs) = self.work_running();
-        let accusations = self.accusations.as_ref();
-        let again = self.resend.due(now, |body| match body {
-            Body::Dkg(_) => dkg_runs,
-            Body::Decryption(_) => decryption_runs,
-            Body::Accusation(message) => accusations.is_some_and(|open| open.open(message)),
-        });
+        let mut resend = std::mem::take(&mut self.resend);
+        let again = resend.due(now, |body, at| self.resends(body, at));
+        self.resend = resend;
         effects.extend(again.into_iter().map(Effect::Gossip));
         effects
     }
 
+    /// Whether a send of this node's message at `at` is still owed: its scope is, as for the
+    /// message's first send, and an accusation's case is still open.
+    fn resends(&self, body: &Body, at: UnixSecs) -> bool {
+        self.scope_owed(at, body.scope())
+            && match body {
+                Body::Accusation(message) => self
+                    .accusations
+                    .as_ref()
+                    .is_some_and(|open| open.open(message)),
+                Body::Dkg(_) | Body::Decryption(_) => true,
+            }
+    }
+
     pub(crate) fn next_deadline(&self) -> Option<UnixSecs> {
-        let (dkg_runs, decryption_runs) = self.work_running();
-        let accusations = self.accusations.as_ref();
         let work = self.running().then(|| {
             let dkg = self.dkg.as_ref().and_then(Dkg::next_deadline);
             let decryption = self.decryption.as_ref().and_then(Decryption::next_deadline);
@@ -967,11 +974,7 @@ impl E3 {
                 .chain(reading)
                 .min()
         });
-        let resend = self.resend.next_deadline(|body| match body {
-            Body::Dkg(_) => dkg_runs,
-            Body::Decryption(_) => decryption_runs,
-            Body::Accusation(message) => accusations.is_some_and(|open| open.open(message)),
-        });
+        let resend = self.resend.next_deadline(|body, at| self.resends(body, at));
         let accusation_due = self
             .accusations
             .as_ref()
@@ -1071,13 +1074,6 @@ impl E3 {
             }
         }
         effects
-    }
-
-    /// Whether the DKG, and decryption, still run here.
-    fn work_running(&self) -> (bool, bool) {
-        let dkg = self.dkg.as_ref().is_some_and(Dkg::running);
-        let decryption = self.decryption.as_ref().is_some_and(Decryption::running);
-        (self.running() && dkg, self.running() && decryption)
     }
 
     /// The chain has neither failed nor completed the E3; after either, only accusation work
