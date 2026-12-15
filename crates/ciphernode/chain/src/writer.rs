@@ -302,8 +302,11 @@ async fn deliver<A: Account>(account: &A, of: &(dyn Display + Sync), step: &Step
             Ok(None) => {}
             Err(error) => warn!(%of, call = label, %error, "the attempt failed"),
         }
-        tokio::time::sleep(wait).await;
-        wait = (wait * 2).min(LONGEST_RETRY);
+        // A window that ended during the attempt ends the call now, not after the wait.
+        if !step.call.is_late() {
+            tokio::time::sleep(wait).await;
+            wait = (wait * 2).min(LONGEST_RETRY);
+        }
     }
 }
 

@@ -86,6 +86,32 @@ async fn an_abandoned_transaction_does_not_hold_up_later_ones() {
     );
 }
 
+/// A call whose window ends before the broadcast sends nothing, and leaves no nonce taken: the
+/// account's next call takes the same one.
+#[tokio::test]
+async fn a_call_past_its_window_is_not_broadcast_and_takes_no_nonce() {
+    let anvil = Anvil::new().arg("--no-mining").spawn();
+    let signer: PrivateKeySigner = anvil.keys()[0].clone().into();
+    let account = signer.address();
+    let provider = ProviderBuilder::new()
+        .wallet(EthereumWallet::from(signer))
+        .connect_http(anvil.endpoint_url());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unmined.json");
+    let wallet = Wallet::new(provider.clone(), anvil.chain_id(), 0, path).unwrap();
+    let late = Call {
+        until: Some(0),
+        ..call(1)
+    };
+    assert!(wallet.send(&late, 100_000).await.is_err());
+    assert!(wallet.estimate(&late).await.is_err());
+    let pending = provider.get_transaction_count(account).pending().await;
+    assert_eq!(pending.unwrap(), 0);
+    let nonces = wallet.nonces.lock().await;
+    assert!(nonces.unmined.sends.is_empty());
+    assert!(nonces.sent.is_empty());
+}
+
 /// A call whose sender still waits for it keeps its transaction, however long it waits.
 #[tokio::test]
 async fn a_transaction_whose_call_is_still_sent_is_kept() {

@@ -412,6 +412,14 @@ fn revert_of(error: TransportFailure<TransportErrorKind>) -> Result<Bytes, RpcEr
     }
 }
 
+/// Refuses a call whose window has ended: none of its calldata leaves the node from then on.
+fn in_window(call: &Call) -> Result<(), RpcError> {
+    match call.is_late() {
+        true => Err(RpcError::new(io::Error::other("the call's window ended"))),
+        false => Ok(()),
+    }
+}
+
 impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
     async fn estimate(&self, call: &Call) -> Result<Estimate, RpcError> {
         let head = self
@@ -421,9 +429,12 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
             .map_err(RpcError::new)?;
         let confirmed = BlockId::number(head.saturating_sub(self.confirmations));
         let request = self.request(call);
+        // Each read hands the calldata to the chain node.
+        in_window(call)?;
         if let Err(error) = self.provider.call(request.clone()).block(confirmed).await {
             return Ok(Estimate::Reverts(revert_of(error)?));
         }
+        in_window(call)?;
         match self
             .provider
             .estimate_gas(request)
@@ -525,10 +536,6 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
             let gas = call
                 .gas_limit(estimate, affordable)
                 .map_err(RpcError::new)?;
-            // The last look before the broadcast, after the reads above.
-            if call.is_late() {
-                return Err(RpcError::new(io::Error::other("the call's window ended")));
-            }
             let unmined = Pending {
                 call: Some(key),
                 fees: send.fees,
@@ -541,6 +548,12 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
                 .insert(send.nonce, unmined)
                 .map_err(RpcError::new)?;
             nonces.sent.insert(send.nonce, Instant::now());
+            // The last look before the broadcast, after the writes above: a reverted transaction
+            // still shows its calldata. A send that does not go out leaves the nonces as they were.
+            if let Err(late) = in_window(call) {
+                nonces.refused(send.nonce, replaced.map(|(_, earlier)| earlier));
+                return Err(late);
+            }
             let request = self
                 .request(call)
                 .with_gas_limit(gas)
