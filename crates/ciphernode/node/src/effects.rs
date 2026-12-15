@@ -19,7 +19,7 @@ use e3_blobs::BlobStore;
 use e3_chain::{Account, Rpc, Writer};
 use e3_data_availability::{DataAvailabilityReader, DataReference};
 use e3_engine::{EffectKey, Pending};
-use e3_jobs::{Attempt, Cancel, Hold, JobError, JobRunner};
+use e3_jobs::{Attempt, Cancel, Hold, JobError, JobRunner, Owed};
 use e3_p2p::{Network, NetworkError};
 use e3_protocol::{
     node::{
@@ -71,6 +71,11 @@ impl Backoff {
     }
 }
 
+/// Whether a job is owed as its worker begins, by the time the last step gave it.
+fn owed(until: watch::Receiver<Option<UnixSecs>>) -> Owed {
+    Owed::new(move || until.borrow().is_none_or(|until| now() < until))
+}
+
 /// A running job reports itself after this long, then at doubling intervals up to the last.
 const FIRST_REPORT: Duration = Duration::from_secs(5 * 60);
 const LONGEST_REPORT: Duration = Duration::from_secs(30 * 60);
@@ -107,24 +112,6 @@ impl Slots {
             Hold::Pool => self.total,
         };
         self.places.clone().acquire_many_owned(places).await
-    }
-
-    /// Takes the places of a job the machine still owes when they come. Places that come at or
-    /// after the job's time go back: the step that ends the job is on its way, unless a step moves
-    /// that time, as a new window that waits for the same check does.
-    async fn take_owed(
-        &self,
-        hold: Hold,
-        until: &mut watch::Receiver<Option<UnixSecs>>,
-    ) -> Option<OwnedSemaphorePermit> {
-        loop {
-            let places = self.take(hold).await.ok()?;
-            if until.borrow_and_update().is_none_or(|until| now() < until) {
-                return Some(places);
-            }
-            drop(places);
-            until.changed().await.ok()?;
-        }
     }
 }
 
@@ -247,7 +234,7 @@ where
                 }
                 Effect::Submit(submission) => self.submit(key, submission, until),
                 Effect::Fetch(fetch) => self.fetch(key, fetch),
-                Effect::FetchBlobs(fetch) => self.fetch_blobs(key, fetch),
+                Effect::FetchBlobs(fetch) => self.fetch_blobs(key, fetch, until),
                 Effect::ReadEligibility(read) => self.read_eligibility(key, read),
             };
             self.tasks.entry(owing.e3).or_default().push(Task {
@@ -261,7 +248,7 @@ where
     }
 
     /// Stops the tasks the machine no longer owes, also those whose time passed before the step
-    /// that ends them. Their effects are done. A job that waits for its place learns its time as
+    /// that ends them. Their effects are done. A job not yet at work learns its time as
     /// a step moves it.
     pub(crate) fn stop_ended(&mut self, machine: &Node) -> Vec<EffectKey> {
         let (mut ended, now) = (Vec::new(), now());
@@ -360,14 +347,18 @@ where
                     return std::future::pending().await;
                 }
             };
-            let mut backoff = Backoff::JOB;
-            for number in 0.. {
-                let Some(slot) = slots.take_owed(hold, &mut until).await else {
+            let (mut backoff, mut number) = (Backoff::JOB, 0);
+            loop {
+                let Ok(slot) = slots.take(hold).await else {
                     return;
                 };
+                // The time the worker sees is the last step's; one a later step sends wakes the
+                // job if its time passed first.
+                until.borrow_and_update();
                 let attempt = Attempt {
                     number,
                     cancel: cancel.clone(),
+                    owed: owed(until.clone()),
                 };
                 let (runner, work) = (jobs.clone(), job.clone());
                 let blocking = tokio::task::spawn_blocking(move || {
@@ -381,6 +372,12 @@ where
                         return;
                     }
                     Ok(Err(JobError::Cancelled)) => return,
+                    // The step that ends it is on its way, unless a step moves its time, as a new
+                    // window that waits for the same check does.
+                    Ok(Err(JobError::NotOwed)) => match until.changed().await {
+                        Ok(()) => continue,
+                        Err(_) => return,
+                    },
                     Ok(Err(failure)) => format!("{failure:#}"),
                     Err(panic) => format!("it panicked: {panic}"),
                 };
@@ -388,8 +385,15 @@ where
                     error!(e3 = %job.e3, attempt = number, held_back, %failure, "a job failed");
                 }
                 tokio::time::sleep(backoff.next()).await;
+                number += 1;
             }
         })
+    }
+
+    /// Holds every place for checks until the result is dropped, so the next check waits.
+    #[cfg(test)]
+    pub(crate) async fn hold_job_places(&self) -> OwnedSemaphorePermit {
+        self.job_slots.take(Hold::Pool).await.unwrap()
     }
 
     fn sign(&self, signing: Signing) -> Input {
@@ -453,11 +457,18 @@ where
         })
     }
 
-    fn fetch_blobs(&self, key: EffectKey, fetch: BlobFetch) -> JoinHandle<()> {
+    /// Brings in the blobs of a peer's message, but starts no read from `until` on.
+    fn fetch_blobs(
+        &self,
+        key: EffectKey,
+        fetch: BlobFetch,
+        until: Option<UnixSecs>,
+    ) -> JoinHandle<()> {
         let (network, events) = (self.network.clone(), self.events.clone());
+        let until = until.map(|until| UNIX_EPOCH + Duration::from_secs(until));
         tokio::spawn(async move {
             let BlobFetch { message, attempt } = fetch;
-            let result = match network.fetch(message.clone()).await {
+            let result = match network.fetch(message.clone(), until).await {
                 Ok(()) => Input::Peer(message),
                 // The sender's re-send announces the message again.
                 Err(failure) => {
@@ -590,35 +601,6 @@ mod slot_tests {
         assert_eq!(slots.places.available_permits(), 0);
         drop(pool);
         let _place = slots.take(Hold::Place).await.unwrap();
-    }
-
-    /// A job whose time passed while it waited does not start on the place it gets: it gives the
-    /// place back, and starts once a step moves its time, or ends with its task.
-    #[tokio::test]
-    async fn a_job_past_its_time_does_not_start_unless_a_step_moves_it() {
-        let wait = Duration::from_millis(20);
-        let slots = Slots::new(1);
-        let job = |mut until: watch::Receiver<Option<UnixSecs>>| {
-            let slots = slots.clone();
-            tokio::spawn(async move { slots.take_owed(Hold::Place, &mut until).await.is_some() })
-        };
-        let (owed_until, until) = watch::channel(Some(now()));
-        let moved = job(until);
-        tokio::time::sleep(wait).await;
-        assert!(!moved.is_finished(), "it does not start past its time");
-        assert_eq!(
-            slots.places.available_permits(),
-            1,
-            "it gives its place back"
-        );
-        owed_until.send_replace(Some(now() + 600));
-        assert!(moved.await.unwrap(), "a step that moves its time starts it");
-
-        let (owed_until, until) = watch::channel(Some(now()));
-        let ended = job(until);
-        tokio::time::sleep(wait).await;
-        drop(owed_until);
-        assert!(!ended.await.unwrap(), "it ends with its task");
     }
 }
 

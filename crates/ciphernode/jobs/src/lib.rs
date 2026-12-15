@@ -41,7 +41,7 @@ use rand_chacha::ChaCha20Rng;
 use rand_core::{OsRng, SeedableRng, TryRngCore};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::{Deserialize, Serialize};
-use std::fmt::Display;
+use std::{fmt::Display, sync::Arc};
 use zeroize::Zeroizing;
 
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +60,9 @@ pub enum JobError {
     Crypto(String),
     #[error("the node no longer needs this job")]
     Cancelled,
+    /// The job's time passed before its work began; a step can still move it.
+    #[error("the node does not owe this job now")]
+    NotOwed,
     /// The machine cannot run the job as it is; a restart with more capacity can.
     #[error("this machine cannot run the job: {0}")]
     Unfit(String),
@@ -98,6 +101,28 @@ pub(crate) struct SealedDecryptionKey {
 pub struct Attempt {
     pub number: u32,
     pub cancel: Cancel,
+    pub owed: Owed,
+}
+
+/// Whether the node still owes a job when its work begins: a worker can be free only after the
+/// job's time passed, and before the node stops the job. A job owed with no end needs no answer.
+#[derive(Clone, Default)]
+pub struct Owed(Option<Arc<dyn Fn() -> bool + Send + Sync>>);
+
+impl Owed {
+    pub fn new(owed: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(owed)))
+    }
+
+    fn now(&self) -> bool {
+        self.0.as_ref().is_none_or(|owed| owed())
+    }
+}
+
+impl std::fmt::Debug for Owed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Owed")
+    }
 }
 
 /// How a node runs its jobs.
@@ -169,6 +194,9 @@ impl<S: BlobStore> JobRunner<S> {
         self.pool.install(|| {
             if attempt.cancel.is_cancelled() {
                 return Err(JobError::Cancelled);
+            }
+            if !attempt.owed.now() {
+                return Err(JobError::NotOwed);
             }
             if !self.configs.admits(&job.params) {
                 return Err(JobError::NotAdmitted);

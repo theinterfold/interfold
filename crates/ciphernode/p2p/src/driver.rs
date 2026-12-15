@@ -9,7 +9,7 @@
 
 use crate::{
     behaviour::{Behaviour, BehaviourEvent, IDLE_CONNECTION, MAX_BLOB_BYTES},
-    fetcher::{Done, Fetcher, Wanted},
+    fetcher::{Done, Fetcher, Waiter, Wanted},
     inbox::{inbox, Inbox, InboxWriter},
     peers::{advertised, strip_peer_id, PeerBook},
     protocols::{Protocols, Standing},
@@ -131,6 +131,7 @@ enum Command {
     },
     Fetch {
         message: PeerMessage,
+        until: Option<SystemTime>,
         done: Done,
     },
     Close {
@@ -301,9 +302,17 @@ impl Network for P2p {
         result.await.map_err(|_| NetworkError::Stopped)?
     }
 
-    async fn fetch(&self, message: PeerMessage) -> Result<(), NetworkError> {
+    async fn fetch(
+        &self,
+        message: PeerMessage,
+        until: Option<SystemTime>,
+    ) -> Result<(), NetworkError> {
         let (done, result) = oneshot::channel();
-        self.send(Command::Fetch { message, done })?;
+        self.send(Command::Fetch {
+            message,
+            until,
+            done,
+        })?;
         result.await.map_err(|_| NetworkError::Stopped)?
     }
 
@@ -430,7 +439,11 @@ impl<S: BlobStore> Driver<S> {
                         until,
                         done,
                     }) => self.publish(envelope, until, done),
-                    Some(Command::Fetch { message, done }) => self.fetch(message, done),
+                    Some(Command::Fetch {
+                        message,
+                        until,
+                        done,
+                    }) => self.fetch(message, Waiter { done, until }),
                     Some(Command::Close { done }) => {
                         self.drain().await;
                         let _ = done.send(());
@@ -709,9 +722,9 @@ impl<S: BlobStore> Driver<S> {
 
     /// Fetches the blobs `message` names that the store lacks. A fetch already on its way for the
     /// same message answers this caller too.
-    fn fetch(&mut self, message: PeerMessage, done: Done) {
+    fn fetch(&mut self, message: PeerMessage, waiter: Waiter) {
         let id = message.id();
-        let Some(done) = self.fetcher.join(&id, done) else {
+        let Some(Waiter { done, until }) = self.fetcher.join(&id, waiter) else {
             return;
         };
         // A message can name one blob many times; one read brings it.
@@ -736,12 +749,13 @@ impl<S: BlobStore> Driver<S> {
             missing,
             peers,
         };
-        self.fetcher.add(wanted, done, Instant::now());
+        self.fetcher
+            .add(wanted, Waiter { done, until }, Instant::now());
         self.start_reads();
     }
 
     fn start_reads(&mut self) {
-        for read in self.fetcher.next_reads() {
+        for read in self.fetcher.next_reads(SystemTime::now()) {
             let request = self.swarm.behaviour_mut().blobs.send_request(
                 &read.peer,
                 BlobRequest {

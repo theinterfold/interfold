@@ -273,7 +273,7 @@ async fn received(node: &mut Node) -> PeerMessage {
 }
 
 async fn fetch(node: &Node, message: PeerMessage) -> Result<(), NetworkError> {
-    tokio::time::timeout(WAIT, node.p2p.fetch(message))
+    tokio::time::timeout(WAIT, node.p2p.fetch(message, None))
         .await
         .expect("a fetch ends in time")
 }

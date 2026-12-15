@@ -37,8 +37,13 @@ pub trait Network: Send + Sync + 'static {
         until: Option<SystemTime>,
     ) -> impl Future<Output = Result<(), NetworkError>> + Send;
 
-    /// Brings the blobs `message` names into the node's store, from the peers that sent it.
-    fn fetch(&self, message: PeerMessage) -> impl Future<Output = Result<(), NetworkError>> + Send;
+    /// Brings the blobs `message` names into the node's store, from the peers that sent it, but
+    /// starts no read from `until` on: the fetch then ends as `Late`.
+    fn fetch(
+        &self,
+        message: PeerMessage,
+        until: Option<SystemTime>,
+    ) -> impl Future<Output = Result<(), NetworkError>> + Send;
 
     /// Deals only with those `admission` names from now on: another sender's message is neither
     /// delivered nor passed on, and a blob goes only to a member of its E3's committee.

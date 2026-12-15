@@ -18,8 +18,9 @@ use e3_engine::{Step, Store};
 use e3_jobs::{JobLimits, Proofs};
 use e3_p2p::{InboxWriter, NetworkError};
 use e3_protocol::{
-    node::{Admission, CryptoConfigs, Effect, Note, Noted, PeerMessage},
-    proof::ProofType,
+    accusation::{AccusationMessage, SignedVote},
+    node::{Admission, Body, CryptoConfigs, CryptoParams, Effect, Note, Noted, PeerMessage},
+    proof::{ProofType, SignedProof},
     wire::Envelope,
     BlobRef, E3Id, SealedRef,
 };
@@ -133,7 +134,7 @@ impl Network for Counting {
         Ok(())
     }
 
-    async fn fetch(&self, _: PeerMessage) -> Result<(), NetworkError> {
+    async fn fetch(&self, _: PeerMessage, _: Option<SystemTime>) -> Result<(), NetworkError> {
         Ok(())
     }
 
@@ -599,12 +600,12 @@ async fn an_outage_after_the_first_catch_up_does_not_end_the_node() {
 
 /// The node's effects over `network` and `account`, and the channel where effects that finish
 /// later report.
-fn effects<N: Network, A: Account + Send + Sync + 'static>(
+fn effects<N: Network, A: Account + Send + Sync + 'static, B: BlobStore>(
     settings: Settings,
-    parts: Parts<Chain, NoAccount, Counting, MemoryBlobs>,
+    parts: Parts<Chain, NoAccount, Counting, B>,
     network: Arc<N>,
     account: A,
-) -> (Effects<Chain, A, N, MemoryBlobs>, mpsc::Receiver<Event>) {
+) -> (Effects<Chain, A, N, B>, mpsc::Receiver<Event>) {
     let (events, done) = mpsc::channel(8);
     let effects = Effects::new(EffectParts {
         rpc: Arc::new(parts.rpc),
@@ -652,16 +653,10 @@ fn decrypting(deadline: UnixSecs) -> Node {
 
 /// A step can commit a decryption share just before the window ends, or a DKG message just
 /// before the DKG deadline, and the machine sees the end only at its next tick: neither leaves the
-/// node after its deadline, while a vote in a window still open does.
+/// node after its deadline.
 #[tokio::test]
 async fn a_message_past_its_window_does_not_go_out() {
-    use alloy_primitives::{Bytes, B256};
-    use e3_protocol::{
-        accusation::{AccusationMessage, SignedVote, Vote},
-        node::Body,
-        testing::*,
-        Machine,
-    };
+    use e3_protocol::{testing::*, Machine};
     let dir = tempfile::tempdir().unwrap();
     let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
     // The wall clock is long past the fixture's deadlines, which the machine has not seen.
@@ -671,18 +666,9 @@ async fn a_message_past_its_window_does_not_go_out() {
     node.step(0, finalized(15, e3(2), members));
     assert!(node.owes(&Owing::new(e3(2), Scope::Dkg)));
     let network = Arc::new(Counting::default());
-    let (mut effects, mut done) = effects(settings, parts, network.clone(), NoAccount);
+    let (mut effects, _done) = effects(settings, parts, network.clone(), NoAccount);
     let share = EffectKey { seq: 1, index: 0 };
-    let voted = EffectKey { seq: 1, index: 1 };
-    let key = EffectKey { seq: 1, index: 2 };
-    let vote = Vote {
-        e3: e3(1),
-        accusation_id: B256::repeat_byte(1),
-        voter: address(ME),
-        data_hash: B256::repeat_byte(2),
-        issued_at: now(),
-        deadline: now() + 600,
-    };
+    let key = EffectKey { seq: 1, index: 1 };
     let pending = vec![
         Pending {
             key: share,
@@ -692,24 +678,310 @@ async fn a_message_past_its_window_does_not_go_out() {
             key,
             effect: gossip(key_from(e3(2), ME)),
         },
-        Pending {
-            key: voted,
-            effect: Effect::Gossip(PeerMessage {
-                e3: e3(1),
-                sender: address(ME),
-                body: Body::Accusation(AccusationMessage::Vote(SignedVote {
-                    vote,
-                    signature: Bytes::new(),
-                })),
-            }),
-        },
     ];
     let ended = effects.dispatch(&node, pending);
     assert!(
         matches!(ended.as_slice(), [Event::Done(a), Event::Done(b)] if *a == share && *b == key)
     );
-    assert!(matches!(done.recv().await, Some(Event::Done(done)) if done == voted));
-    assert_eq!(network.0.load(Ordering::SeqCst), 1);
+    assert_eq!(network.0.load(Ordering::SeqCst), 0);
+}
+
+/// The slashing manager of the accusation fixtures.
+const MANAGER: Address = Address::repeat_byte(0x5a);
+
+/// `params` under a configuration this release supports, so a job that starts does its work.
+fn supported(mut params: CryptoParams) -> CryptoParams {
+    let profile = e3_fhe_params::BfvProfile::SsInsecure64;
+    params.param_set = profile.param_set();
+    params.config = profile.crypto_config_id(params.committee_size).unwrap();
+    params
+}
+
+/// The configuration of `params`, for a node and a job runner that take part in it.
+fn configs(params: &CryptoParams) -> CryptoConfigs {
+    CryptoConfigs::new([(
+        params.param_set,
+        params.committee_size,
+        params.config,
+        params.protocol,
+    )])
+}
+
+/// A member of E3 1 on the wall clock, under a supported configuration, whose slashing manager
+/// takes slashes about it for a day and more, and whose votes may sign `validity` seconds.
+fn accusing(validity: u64) -> Node {
+    use e3_protocol::{
+        dkg::DkgTiming,
+        node::ChainFact,
+        testing::{
+            address, chain, e3, params, ATTESTATION, COMMITTEE_DEADLINE, INTERFOLD, ME, REQUEST,
+        },
+        Machine,
+    };
+    let t = now();
+    let mut node = Node::new(address(ME));
+    node.step(t, chain(2, ChainFact::SlashingManager { manager: MANAGER }));
+    node.step(t, chain(3, ChainFact::VoteValidity { secs: validity }));
+    let request = ChainFact::E3Requested {
+        e3: e3(1),
+        params: supported(params(e3_committee::CiphernodesCommitteeSize::Minimum)),
+        interfold: INTERFOLD,
+        attestation: ATTESTATION,
+        request: REQUEST,
+        committee_deadline: COMMITTEE_DEADLINE,
+        seed: None,
+        lifecycle_deadline: t + 3600,
+    };
+    node.step(t, chain(10, request));
+    let mut members: Vec<Address> = [1, 2, 3, ME].map(address).into();
+    members.sort();
+    let dkg = DkgTiming {
+        deadline: t + 3600,
+        window: 1000,
+        finalized_block: 11,
+    };
+    let finalized = ChainFact::CommitteeFinalized {
+        e3: e3(1),
+        members,
+        dkg,
+    };
+    node.step(t, chain(11, finalized));
+    node
+}
+
+/// Operator 1's C0 proof over the blob `data`, signed by operator 1.
+fn accused_proof(data: BlobRef) -> SignedProof {
+    use e3_protocol::{
+        proof::ZkProof,
+        testing::{e3, signature},
+    };
+    let proof = ZkProof {
+        data,
+        public_inputs: Vec::new(),
+    };
+    let hash = proof.payload_signing_hash(e3(1), ProofType::C0PkBfv);
+    SignedProof {
+        signature: signature(1, hash),
+        proof,
+    }
+}
+
+/// Operator `voter`'s vote against operator 1's C0 proof, issued at `at`, signing `validity`.
+fn signed_vote(voter: u64, at: UnixSecs, validity: u64) -> SignedVote {
+    use e3_protocol::{
+        accusation::{accusation_id, Vote},
+        testing::{address, e3, signature},
+    };
+    let vote = Vote {
+        e3: e3(1),
+        accusation_id: accusation_id(e3(1), address(1), ProofType::C0PkBfv),
+        voter: address(voter),
+        data_hash: B256::repeat_byte(0xd1),
+        issued_at: at,
+        deadline: at + validity,
+    };
+    let signature = signature(voter, vote.signing_hash(MANAGER));
+    SignedVote { vote, signature }
+}
+
+/// Operator `accuser`'s accusation of operator 1's `proof`, under a vote issued at `at`.
+fn accusation(accuser: u64, proof: &SignedProof, at: UnixSecs, validity: u64) -> Input {
+    use e3_protocol::testing::{address, e3};
+    Input::Peer(PeerMessage {
+        e3: e3(1),
+        sender: address(accuser),
+        body: Body::Accusation(AccusationMessage::Accuse {
+            accused: address(1),
+            proof_type: ProofType::C0PkBfv,
+            proof: proof.clone(),
+            vote: signed_vote(accuser, at, validity),
+        }),
+    })
+}
+
+/// Waits for the wall clock to reach `at`.
+async fn wait_until(at: UnixSecs) {
+    while now() < at {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A check that gets its place only after its time does not begin, and gives the place back. A
+/// step that moves its time, as a new window on the same proof does, reaches it through the
+/// runtime's pass over its tasks, before its worker found it late or after, and it begins.
+#[tokio::test]
+async fn a_check_past_its_time_begins_only_once_a_step_moves_it() {
+    use e3_protocol::{node::Work, testing::e3, Machine};
+    #[derive(PartialEq)]
+    enum Moved {
+        Never,
+        Before,
+        After,
+    }
+    for moved in [Moved::Never, Moved::Before, Moved::After] {
+        let dir = tempfile::tempdir().unwrap();
+        let validity = 2;
+        let mut node = accusing(validity);
+        let params = node.e3(&e3(1)).unwrap().params;
+        let blobs = CountingBlobs::default();
+        let (settings, parts, _peers) = parts_with(
+            dir.path(),
+            Chain::default(),
+            blobs.clone(),
+            configs(&params),
+        )
+        .await;
+        let proof = accused_proof(blobs.blobs.put(e3(1), b"the accused proof").unwrap());
+        let t = now();
+        let check = node
+            .step(t, accusation(2, &proof, t, validity))
+            .into_iter()
+            .find(|effect| matches!(effect, Effect::Run(job) if matches!(job.work, Work::Accusation(_))))
+            .expect("a check of the accused proof");
+        let first_closes = t + validity + 1;
+        assert_eq!(node.owed_until(&check.owing()), Some(first_closes));
+        // The step that moves the check's time runs before it passes; the runtime's pass can come
+        // after.
+        let mut later = node.clone();
+        later.step(t, accusation(3, &proof, t + 2, validity));
+        assert!(later.owed_until(&check.owing()) > Some(first_closes));
+        let (mut effects, mut done) =
+            effects(settings, parts, Arc::new(Counting::default()), NoAccount);
+        let places = effects.hold_job_places().await;
+        let key = EffectKey { seq: 1, index: 0 };
+        let pending = vec![Pending { key, effect: check }];
+        assert!(effects.dispatch(&node, pending).is_empty());
+        if moved == Moved::Before {
+            assert!(effects.stop_ended(&later).is_empty());
+        }
+        wait_until(first_closes).await;
+        drop(places);
+        if moved != Moved::Before {
+            let place =
+                tokio::time::timeout(Duration::from_secs(10), effects.hold_job_places()).await;
+            assert!(place.is_ok(), "the late check gives its place back");
+            assert_eq!(blobs.reads.load(Ordering::SeqCst), 0, "it does not begin");
+            assert!(done.try_recv().is_err());
+        }
+        match moved {
+            Moved::Never => assert_eq!(effects.stop_ended(&node), [key]),
+            Moved::After => assert!(effects.stop_ended(&later).is_empty()),
+            Moved::Before => {}
+        }
+        if moved != Moved::Never {
+            let result = tokio::time::timeout(Duration::from_secs(10), done.recv()).await;
+            assert!(
+                matches!(result, Ok(Some(Event::Result(done, _))) if done == key),
+                "the moved check runs"
+            );
+        }
+    }
+}
+
+/// A vote, an accusation's fetch and a slash carry their ballot's close to the network and the
+/// writer, after the E3 failed too: a live vote goes out until then, a vote whose window closed
+/// does not go out, and a slash, as a recovered outbox holds it, goes to the account with its
+/// ballot's close.
+#[tokio::test]
+async fn a_ballot_s_close_reaches_the_network_and_the_writer() {
+    use e3_protocol::{
+        node::{ChainFact, FailureReason, Submission, Transaction},
+        testing::{address, chain, e3, ME},
+        Machine,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let validity = 600;
+    let mut node = accusing(validity);
+    let params = node.e3(&e3(1)).unwrap().params;
+    let (settings, parts, _peers) = parts_with(
+        dir.path(),
+        Chain::default(),
+        MemoryBlobs::default(),
+        configs(&params),
+    )
+    .await;
+    let proof = accused_proof(parts.blobs.put(e3(1), b"the accused proof").unwrap());
+    let t = now();
+    let failed = ChainFact::Failed {
+        e3: e3(1),
+        reason: FailureReason::DkgTimeout,
+    };
+    node.step(t, chain(12, failed));
+    assert!(
+        node.e3(&e3(1)).is_some(),
+        "the failed E3 is held for its accusations"
+    );
+    let network = Arc::new(Stalled::default());
+    let account = Recording::default();
+    let (mut effects, mut done) = effects(settings, parts, network.clone(), account.clone());
+    let vote = |at: UnixSecs| {
+        Effect::Gossip(PeerMessage {
+            e3: e3(1),
+            sender: address(ME),
+            body: Body::Accusation(AccusationMessage::Vote(signed_vote(ME, at, validity))),
+        })
+    };
+    let Input::Peer(accused) = accusation(2, &proof, t, validity) else {
+        unreachable!("the fixture makes a peer's message")
+    };
+    let fetch = node
+        .step(t, Input::Announced(accused))
+        .into_iter()
+        .find(|effect| matches!(effect, Effect::FetchBlobs(_)))
+        .expect("the accusation's proof is fetched");
+    let (live, closed, slash, fetched) = (
+        EffectKey { seq: 1, index: 0 },
+        EffectKey { seq: 1, index: 1 },
+        EffectKey { seq: 1, index: 2 },
+        EffectKey { seq: 2, index: 0 },
+    );
+    let proposal = Transaction::ProposeSlash {
+        manager: MANAGER,
+        accused: address(1),
+        proof_type: ProofType::C0PkBfv,
+        proof: proof.proof.clone(),
+        votes: vec![signed_vote(2, t, validity), signed_vote(ME, t, validity)],
+    };
+    let pending = vec![
+        Pending {
+            key: live,
+            effect: vote(t),
+        },
+        Pending {
+            key: closed,
+            effect: vote(t - validity - 1),
+        },
+        Pending {
+            key: slash,
+            effect: Effect::Submit(Submission {
+                e3: e3(1),
+                transaction: proposal,
+            }),
+        },
+        Pending {
+            key: fetched,
+            effect: fetch,
+        },
+    ];
+    let ended = effects.dispatch(&node, pending);
+    assert!(matches!(ended.as_slice(), [Event::Done(done)] if *done == closed));
+    let closes = t + validity + 1;
+    let asked = async {
+        while network.sends.lock().unwrap().is_empty()
+            || network.fetches.lock().unwrap().is_empty()
+            || account.0.lock().unwrap().is_empty()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), asked)
+        .await
+        .expect("the vote, the fetch and the slash go out");
+    let window = UNIX_EPOCH + Duration::from_secs(closes);
+    assert_eq!(*network.sends.lock().unwrap(), [Some(window)]);
+    assert_eq!(*network.fetches.lock().unwrap(), [Some(window)]);
+    assert_eq!(*account.0.lock().unwrap(), [Some(closes)]);
+    assert!(done.try_recv().is_err());
 }
 
 /// A task under way when its time ends stops then, before the step that ends its work: the
@@ -744,17 +1016,21 @@ async fn a_task_past_its_time_stops_before_the_step_that_ends_its_work() {
     assert_eq!(effects.stop_ended(&node), [fetch]);
 }
 
-/// A network that never finishes a send, and keeps the window each send was given.
+/// A network that never finishes a send or a fetch, and keeps the window each was given.
 #[derive(Default)]
-struct Stalled(std::sync::Mutex<Vec<Option<SystemTime>>>);
+struct Stalled {
+    sends: std::sync::Mutex<Vec<Option<SystemTime>>>,
+    fetches: std::sync::Mutex<Vec<Option<SystemTime>>>,
+}
 
 impl Network for Stalled {
     async fn publish(&self, _: Envelope, until: Option<SystemTime>) -> Result<(), NetworkError> {
-        self.0.lock().unwrap().push(until);
+        self.sends.lock().unwrap().push(until);
         pending().await
     }
 
-    async fn fetch(&self, _: PeerMessage) -> Result<(), NetworkError> {
+    async fn fetch(&self, _: PeerMessage, until: Option<SystemTime>) -> Result<(), NetworkError> {
+        self.fetches.lock().unwrap().push(until);
         pending().await
     }
 
@@ -789,7 +1065,7 @@ async fn a_decryption_send_that_never_finishes_ends_at_its_window() {
         .expect("the send ends at the window");
     assert!(matches!(ended, Some(Event::Done(done)) if done == share));
     let window = UNIX_EPOCH + Duration::from_secs(deadline);
-    assert_eq!(*network.0.lock().unwrap(), [Some(window)]);
+    assert_eq!(*network.sends.lock().unwrap(), [Some(window)]);
 }
 
 /// An account that keeps the window of each call it is asked to estimate, and never answers.
@@ -1043,26 +1319,48 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
 
 /// A check of a member's proof that no accusation needs ends when its verdict stops counting: a
 /// restart past that time does not start it again, whether the stopped node committed the end or
-/// the start's first tick does. The runner takes part in the E3's configuration, so a check that
-/// started would read the key it checks.
+/// the start's first tick does. The E3 runs under a configuration this release supports, so a
+/// check that started would read the key it checks, as the same check still owed does.
 #[tokio::test]
 async fn a_recovered_check_past_its_deadline_does_not_run() {
     use e3_protocol::{
-        node::Protocol,
-        testing::{address, e3, finalized, key_from, operator, requested, ME, TIMING},
+        dkg::DkgTiming,
+        node::ChainFact,
+        testing::{
+            address, chain, e3, key_from, operator, params, ATTESTATION, COMMITTEE_DEADLINE,
+            INTERFOLD, LIFECYCLE_DEADLINE, ME, REQUEST, TIMING,
+        },
     };
-    for ended_before_the_stop in [false, true] {
+    let live = DkgTiming {
+        deadline: now() + 3600,
+        window: 1000,
+        finalized_block: 11,
+    };
+    for (ended_before_the_stop, timing) in [(false, TIMING), (true, TIMING), (false, live)] {
+        let owed = timing == live;
         let dir = tempfile::tempdir().unwrap();
+        let params = supported(params(e3_committee::CiphernodesCommitteeSize::Minimum));
         let members = vec![address(1), address(2), address(ME)];
-        let configs = {
+        {
             let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
             let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
+            let request = ChainFact::E3Requested {
+                e3: e3(1),
+                params,
+                interfold: INTERFOLD,
+                attestation: ATTESTATION,
+                request: REQUEST,
+                committee_deadline: COMMITTEE_DEADLINE,
+                seed: None,
+                lifecycle_deadline: LIFECYCLE_DEADLINE,
+            };
+            let finalized = ChainFact::CommitteeFinalized {
+                e3: e3(1),
+                members,
+                dkg: timing,
+            };
             let mut checks = Vec::new();
-            for input in [
-                requested(10, e3(1)),
-                finalized(11, e3(1), members),
-                key_from(e3(1), 1),
-            ] {
+            for input in [chain(10, request), chain(11, finalized), key_from(e3(1), 1)] {
                 let (next, pending) = engine.apply(5, input).unwrap();
                 engine = next;
                 for Pending { key, effect } in pending {
@@ -1080,30 +1378,46 @@ async fn a_recovered_check_past_its_deadline_does_not_run() {
                 engine = next;
                 assert!(!engine.machine().owes(&checks[0]));
             }
-            let request = engine.machine().e3(&e3(1)).unwrap().params;
-            CryptoConfigs::new([(
-                request.param_set,
-                request.committee_size,
-                request.config,
-                Protocol::SecretShared,
-            )])
-        };
+        }
         let blobs = CountingBlobs::default();
-        let (settings, mut second, _peers) =
-            parts_with(dir.path(), Chain::default(), blobs.clone(), configs).await;
+        let (settings, mut second, _peers) = parts_with(
+            dir.path(),
+            Chain::default(),
+            blobs.clone(),
+            configs(&params),
+        )
+        .await;
         second.operator = operator(ME);
-        let stop = first_note(dir.path());
+        let (reads, path) = (blobs.reads.clone(), dir.path().to_path_buf());
+        let stop = async move {
+            match owed {
+                true => {
+                    let read = async {
+                        while reads.load(Ordering::SeqCst) == 0 {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                    };
+                    tokio::time::timeout(Duration::from_secs(60), read)
+                        .await
+                        .expect("the owed check starts and reads the key");
+                }
+                false => first_note(&path).await,
+            }
+        };
         run(settings, second, stop).await.unwrap();
+        let read = blobs.reads.load(Ordering::SeqCst);
         assert_eq!(
-            blobs.reads.load(Ordering::SeqCst),
-            0,
-            "no attempt of the check starts (ended before the stop: {ended_before_the_stop})"
+            read > 0,
+            owed,
+            "{read} reads (owed: {owed}, ended before the stop: {ended_before_the_stop})"
         );
-        let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
-        assert!(
-            stored.outbox.is_empty(),
-            "the recovered check is ended (ended before the stop: {ended_before_the_stop})"
-        );
+        if !owed {
+            let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
+            assert!(
+                stored.outbox.is_empty(),
+                "the recovered check is ended (ended before the stop: {ended_before_the_stop})"
+            );
+        }
     }
 }
 

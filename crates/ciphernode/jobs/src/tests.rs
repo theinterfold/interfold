@@ -152,6 +152,24 @@ async fn a_cancelled_job_does_not_run() {
     assert!(matches!(result, Err(JobError::Cancelled)));
 }
 
+/// The worker asks when the work would begin: a job whose time passed meanwhile does nothing.
+#[tokio::test]
+async fn a_job_no_longer_owed_when_its_worker_is_free_does_not_begin() {
+    let cipher = Cipher::from_password("node").await.unwrap();
+    let runner = runner(MemoryBlobs::default(), cipher, 1);
+    let job = job(Work::Dkg(DkgWork::MakeEncryptionKey));
+    let late = Attempt {
+        owed: crate::Owed::new(|| false),
+        ..Attempt::default()
+    };
+    assert!(matches!(runner.run(&job, &late), Err(JobError::NotOwed)));
+    let owed = Attempt {
+        owed: crate::Owed::new(|| true),
+        ..Attempt::default()
+    };
+    assert!(runner.run(&job, &owed).is_ok());
+}
+
 #[tokio::test]
 async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
     let blobs = MemoryBlobs::default();
