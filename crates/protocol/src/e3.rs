@@ -283,12 +283,11 @@ impl E3 {
         }
     }
 
-    /// The chain completed the E3. Whether the node keeps it for accusation work: open windows,
+    /// The chain completed the E3. The node keeps it while accusation work remains: open windows,
     /// or evidence still on its way.
-    pub(crate) fn complete(&mut self) -> bool {
+    pub(crate) fn complete(&mut self) {
         self.end = Some(End::Completed);
         self.advance(Stage::Complete);
-        !self.keeps().is_empty()
     }
 
     /// Why the node keeps the E3.

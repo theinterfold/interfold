@@ -1194,11 +1194,7 @@ impl Node {
             },
             ChainFact::StageChanged { e3, stage } => {
                 match (stage, self.e3s.get_mut(&e3)) {
-                    (Stage::Complete, Some(state)) => {
-                        if !state.complete() {
-                            self.end(e3);
-                        }
-                    }
+                    (Stage::Complete, Some(state)) => state.complete(),
                     (Stage::Complete, None) => {}
                     (stage, Some(state)) => state.advance(stage),
                     (_, None) => {}
@@ -1465,6 +1461,13 @@ impl Node {
         for (e3, seed) in unanswered {
             effects.extend(self.rank(now, e3, seed, None));
         }
+        self.end_due(now);
+        effects
+    }
+
+    /// Lets go of every E3 whose last reason to keep it has lapsed by `now`. It runs at both ends
+    /// of a step, so an E3 is gone by the time the input or the step's end leaves nothing to keep.
+    fn end_due(&mut self, now: UnixSecs) {
         let due: Vec<E3Id> = self
             .e3s
             .iter()
@@ -1474,7 +1477,6 @@ impl Node {
         for e3 in due {
             self.end(e3);
         }
-        effects
     }
 }
 
@@ -1548,6 +1550,7 @@ impl Machine for Node {
         for state in self.e3s.values_mut() {
             state.free_fetches(now);
         }
+        self.end_due(now);
         effects
     }
 

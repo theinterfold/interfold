@@ -991,6 +991,24 @@ mod cases {
         assert!(node.e3(&e3(1)).is_none());
     }
 
+    /// A completion that comes as the last window closes lets the E3 go in its own step: the
+    /// fetch that window ends is no evidence any more.
+    #[test]
+    fn a_completion_as_the_last_window_closes_ends_the_e3_in_its_step() {
+        let mut node = member(ME);
+        node.step(NOW, key_checked(e3(1), 1, true));
+        node.step(NOW, Input::Announced(peer_message(accusation(2, NOW, 1))));
+        let complete = chain(
+            20,
+            ChainFact::StageChanged {
+                e3: e3(1),
+                stage: Stage::Complete,
+            },
+        );
+        node.step(NOW + VALIDITY + 1, complete);
+        assert!(node.e3(&e3(1)).is_none());
+    }
+
     /// A fetch whose window closed frees its sender's slot: the sender's next accusation is
     /// fetched, and the old fetch's late answer counts for nothing.
     #[test]
