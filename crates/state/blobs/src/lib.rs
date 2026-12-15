@@ -401,18 +401,32 @@ impl FileBlobs {
         Ok(())
     }
 
-    /// Makes the way to `space`'s folder last: its entry in the E3's folder, and the E3 folder's
-    /// entry in the store.
+    /// Makes `space`'s folder, and the way to it last, for a write.
     fn reach(&self, e3: E3Id, space: Space) -> Result<(), BlobError> {
-        let reached = || self.reached.lock().expect("no holder of the lock panics");
-        if reached().contains(&(e3, space)) {
+        if !self.has_reached(e3, space) {
+            fs::create_dir_all(self.e3_dir(e3).join(space.folder()))?;
+        }
+        self.sync_way(e3, space)
+    }
+
+    /// Makes the way to `space`'s existing folder last: its entry in the E3's folder, and the E3
+    /// folder's entry in the store.
+    fn sync_way(&self, e3: E3Id, space: Space) -> Result<(), BlobError> {
+        if self.has_reached(e3, space) {
             return Ok(());
         }
-        fs::create_dir_all(self.e3_dir(e3).join(space.folder()))?;
         sync_dir(&self.e3_dir(e3))?;
         sync_dir(&self.dir)?;
-        reached().insert((e3, space));
+        self.reached().insert((e3, space));
         Ok(())
+    }
+
+    fn has_reached(&self, e3: E3Id, space: Space) -> bool {
+        self.reached().contains(&(e3, space))
+    }
+
+    fn reached(&self) -> MutexGuard<'_, BTreeSet<(E3Id, Space)>> {
+        self.reached.lock().expect("no holder of the lock panics")
     }
 
     /// The bytes named by their hash. A file that no longer holds them, as after a disk fault, is
@@ -521,28 +535,32 @@ impl BlobStore for FileBlobs {
     }
 
     /// A record in view counts only once it lasts: a write that failed after its link, or a crash
-    /// of an earlier process, can leave one in view that a power loss still takes.
+    /// of an earlier process, can leave one in view that a power loss still takes. The read is
+    /// one of the E3's uses that closing waits for, so it never syncs a folder being deleted.
     fn recorded(&self, e3: E3Id, key: &B256) -> Result<Option<Vec<u8>>, BlobError> {
-        let path = self.path(e3, Space::Records, key);
-        let file = match fs::read(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let Some((_, value)) = file
-            .split_at_checked(KEPT_CHECK)
-            .filter(|(check, value)| keccak256(value).as_slice() == *check)
-        else {
-            return Err(BlobError::DamagedRecord(*key));
-        };
-        // Its bytes were synced before the link that put it in view.
-        self.reach(e3, Space::Records)?;
-        sync_dir(path.parent().expect("an item's path has a folder"))?;
-        Ok(Some(value.to_vec()))
+        self.closing.write(e3, || {
+            let path = self.path(e3, Space::Records, key);
+            let file = match fs::read(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            let Some((_, value)) = file
+                .split_at_checked(KEPT_CHECK)
+                .filter(|(check, value)| keccak256(value).as_slice() == *check)
+            else {
+                return Err(BlobError::DamagedRecord(*key));
+            };
+            // Its bytes were synced before the link that put it in view.
+            sync_dir(path.parent().expect("an item's path has a folder"))?;
+            self.sync_way(e3, Space::Records)?;
+            Ok(Some(value.to_vec()))
+        })
     }
 
     fn close(&self, e3: E3Id) -> Result<(), BlobError> {
         self.closing.close(e3);
+        self.reached().retain(|(held, _)| *held != e3);
         match fs::remove_dir_all(self.e3_dir(e3)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
             _ => Ok(()),
@@ -654,6 +672,22 @@ mod tests {
         let memory = MemoryBlobs::default();
         assert_eq!(memory.record(e3(1), &key, b"first").unwrap(), b"first");
         assert_eq!(memory.record(e3(1), &key, b"second").unwrap(), b"first");
+    }
+
+    /// A closed E3's record is gone, and reading it does not bring its folder back.
+    #[test]
+    fn a_closed_e3_s_record_is_not_read_and_its_folder_stays_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = B256::repeat_byte(9);
+        let blobs = FileBlobs::open(dir.path()).unwrap();
+        blobs.record(e3(1), &key, b"first").unwrap();
+        let reopened = FileBlobs::open(dir.path()).unwrap();
+        reopened.close(e3(1)).unwrap();
+        assert!(matches!(
+            reopened.recorded(e3(1), &key),
+            Err(BlobError::Deleted(_))
+        ));
+        assert!(!reopened.e3_dir(e3(1)).exists());
     }
 
     /// Writers of one record at once all read the same, single winner.
