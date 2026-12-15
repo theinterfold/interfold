@@ -1035,6 +1035,8 @@ async fn a_ballot_s_close_reaches_the_network_and_the_writer() {
         .into_iter()
         .find(|effect| matches!(effect, Effect::FetchBlobs(_)))
         .expect("the accusation's proof is fetched");
+    // Another member's accusation of the same proof opens the window this node's vote is in.
+    node.step(t, accusation(3, &proof, t, validity));
     let (live, closed, slash, fetched) = (
         EffectKey { seq: 1, index: 0 },
         EffectKey { seq: 1, index: 1 },

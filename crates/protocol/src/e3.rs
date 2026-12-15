@@ -641,6 +641,10 @@ impl E3 {
                     .accusations
                     .as_ref()
                     .is_some_and(|cases| voters.iter().all(|voter| cases.is_member(*voter))),
+                Some(Serves::Vote(ballot)) => self
+                    .accusations
+                    .as_ref()
+                    .is_some_and(|cases| cases.own_vote_counts(ballot)),
             }
     }
 
@@ -648,7 +652,7 @@ impl E3 {
     pub(crate) fn owed_until(&self, owing: &Owing) -> Option<UnixSecs> {
         let check = match &owing.serves {
             Some(Serves::Check(check)) => self.check_until(check),
-            Some(Serves::Fetch { .. } | Serves::Slash { .. }) | None => None,
+            Some(Serves::Fetch { .. } | Serves::Slash { .. } | Serves::Vote(_)) | None => None,
         };
         self.scope_until(owing.scope).into_iter().chain(check).min()
     }
@@ -957,14 +961,14 @@ impl E3 {
     }
 
     /// Whether a send of this node's message at `at` is still owed: its scope is, as for the
-    /// message's first send, and an accusation's case is still open.
+    /// message's first send, and this node's vote in an accusation's window can still count.
     fn resends(&self, body: &Body, at: UnixSecs) -> bool {
         self.scope_owed(at, body.scope())
             && match body {
                 Body::Accusation(message) => self
                     .accusations
                     .as_ref()
-                    .is_some_and(|accusations| accusations.still_counts(message)),
+                    .is_some_and(|accusations| accusations.own_vote_counts(&message.ballot())),
                 Body::Dkg(_) | Body::Decryption(_) => true,
             }
     }

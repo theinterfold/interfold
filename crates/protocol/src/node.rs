@@ -807,6 +807,15 @@ impl Effect {
             }) => Some(Serves::Slash {
                 voters: votes.iter().map(|vote| vote.vote.voter).collect(),
             }),
+            // This node signs and sends only its own votes.
+            Effect::Sign(Signing {
+                purpose: Purpose::Accusation(ballot),
+                ..
+            }) => Some(Serves::Vote(*ballot)),
+            Effect::Gossip(PeerMessage {
+                body: Body::Accusation(message),
+                ..
+            }) => Some(Serves::Vote(message.ballot())),
             _ => None,
         };
         Owing {
@@ -896,6 +905,8 @@ pub enum Serves {
     /// A slash, while every voter it names can still vote: the contract rejects a slash that names
     /// a member it expelled.
     Slash { voters: Vec<Address> },
+    /// This node's vote in a window, while it can still count there.
+    Vote(Ballot),
 }
 
 /// How long an effect is owed.

@@ -409,7 +409,7 @@ impl Accusations {
         }
         let slash = Slash::NotDue;
         case.evidence = Evidence::Found { proof, slash };
-        if case.accused == self.me {
+        if case.accused == self.me || !self.is_member(self.me) {
             return None;
         }
         Some(Effect::Sign(Signing {
@@ -439,6 +439,10 @@ impl Accusations {
     ) -> Vec<Effect> {
         let (me, e3) = (self.me, self.e3);
         let vote = self.own_vote(ballot);
+        // A signature that comes back after the chain expelled this node is for no vote.
+        if !self.is_member(me) {
+            return Vec::new();
+        }
         let ([signature], Some(case)) = (signatures.as_slice(), self.cases.get_mut(&ballot)) else {
             return Vec::new();
         };
@@ -565,12 +569,11 @@ impl Accusations {
         effects
     }
 
-    /// Whether `message` still counts, so sending it again can help: its window is open and its
-    /// vote is in it. The chain expelling the voter takes the vote out.
-    pub(crate) fn still_counts(&self, message: &AccusationMessage) -> bool {
-        self.cases
-            .get(&message.ballot())
-            .is_some_and(|case| case.votes.contains_key(&message.voter()))
+    /// Whether this node's vote in `ballot` can count, so signing or sending it can help: its
+    /// window is open and this node is still a member. The chain expelling this node takes its vote
+    /// out, and a vote of its from then on counts nowhere.
+    pub(crate) fn own_vote_counts(&self, ballot: &Ballot) -> bool {
+        self.cases.contains_key(ballot) && self.is_member(self.me)
     }
 
     /// The members that H members found sending a failing proof.

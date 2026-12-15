@@ -84,12 +84,6 @@ impl AccusationMessage {
         }
     }
 
-    pub(crate) fn voter(&self) -> Address {
-        match self {
-            Self::Accuse { vote, .. } | Self::Vote(vote) => vote.vote.voter,
-        }
-    }
-
     pub(crate) fn blobs(&self) -> Vec<crate::BlobRef> {
         match self {
             Self::Accuse { proof, .. } => vec![proof.proof.data],

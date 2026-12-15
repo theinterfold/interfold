@@ -364,6 +364,59 @@ mod cases {
         }
     }
 
+    /// This node votes only while it is a member: once the chain expels it, a verdict of its own
+    /// check or of an accusation's proof asks for no signature, a signature still on its way is
+    /// owed no more and counts for nothing when it comes, and a re-send that falls due in the step
+    /// that expels it is owed no more either, so the runtime drops it.
+    #[test]
+    fn this_node_votes_only_while_it_is_a_member() {
+        let expel = || {
+            let fact = ChainFact::MemberExpelled {
+                e3: e3(1),
+                member: address(ME),
+            };
+            chain(20, fact)
+        };
+        let signs = |effects: &[Effect]| {
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Sign(_)))
+        };
+
+        let mut node = member(ME);
+        node.step(NOW, expel());
+        assert!(!signs(&node.step(NOW, key_failed(e3(1), 1, data_hash(1)))));
+        node.step(NOW, accusation(2, NOW, 1));
+        assert!(
+            !signs(&node.step(NOW, verified(true))),
+            "an accusation's proof"
+        );
+
+        let mut node = member(ME);
+        node.step(NOW, accusation(2, NOW, 1));
+        let effects = node.step(NOW, verified(true));
+        let request = signing(&effects).clone();
+        assert!(node.owes(&Effect::Sign(request.clone()).owing()));
+        node.step(NOW, expel());
+        assert!(!node.owes(&Effect::Sign(request.clone()).owing()));
+        assert!(node.step(NOW, sign(ME, &request)).is_empty());
+
+        let mut node = member(ME);
+        node.step(NOW, accusation(2, NOW, 1));
+        let effects = node.step(NOW, verified(true));
+        node.step(NOW, sign(ME, signing(&effects)));
+        let effects = node.step(NOW + 30, expel());
+        let again: Vec<&Effect> = effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Gossip(_)))
+            .collect();
+        assert!(
+            !again.is_empty(),
+            "the re-send fell due before the expulsion"
+        );
+        assert!(again.iter().all(|effect| !node.owes(&effect.owing())));
+    }
+
     /// A check answers once: a second verdict on it, as from a job that ran twice, neither counts
     /// nor accuses.
     #[test]
