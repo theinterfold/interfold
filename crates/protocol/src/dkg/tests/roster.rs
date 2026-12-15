@@ -655,9 +655,9 @@ fn a_roster_needs_every_pair_of_its_dealers_to_name_each_other() {
     assert_eq!(rosters_sent(&effects), vec![members(&[first, third])]);
 }
 
-/// A shares check still out when the node restarts, and answered only after the roster formed
-/// without its dealer and the key is out, accuses the dealer once, with the C1 the dealer signed.
-/// The roster stays as it was.
+/// A shares check still out when the node restarts stays owed after the roster formed without its
+/// dealer and the key is out, until the manager stops taking slashes. Its failing verdict then
+/// accuses the dealer once, with the C1 the dealer signed. The roster stays as it was.
 #[test]
 fn a_failing_c1_found_after_a_restart_and_the_key_accuses_once_with_the_dealer_s_proof() {
     let [first, second, third] = ordered();
@@ -673,9 +673,17 @@ fn a_failing_c1_found_after_a_restart_and_the_key_accuses_once_with_the_dealer_s
         unreachable!("shares_from builds shares");
     };
     let c1 = sent.c1.clone();
-    node.step(NOW, shares);
+    let check = node
+        .step(NOW, shares)
+        .into_iter()
+        .find(|effect| matches!(effect, Effect::Run(job) if job.work.check().is_some()))
+        .expect("the shares check");
 
-    let mut node: Node = bincode::deserialize(&bincode::serialize(&node).unwrap()).unwrap();
+    // The node and its outbox both come back from disk.
+    let restart = (node, check);
+    let (mut node, check): (Node, Effect) =
+        bincode::deserialize(&bincode::serialize(&restart).unwrap()).unwrap();
+    let check = check.owing();
     let later = SHARE_CHECKPOINT;
     node.step(later, Input::Tick);
     node.step(later, ready(first, &[first, second], second));
@@ -685,6 +693,8 @@ fn a_failing_c1_found_after_a_restart_and_the_key_accuses_once_with_the_dealer_s
         later,
         key_published(20, e3(1), committee(), members(&[first, second])),
     );
+    assert!(node.owes(&check), "its verdict can still accuse");
+    assert_eq!(node.owed_until(&check), Some(SLASH_DEADLINE + 1));
 
     let failed = Input::Job(JobDone {
         e3: e3(1),
