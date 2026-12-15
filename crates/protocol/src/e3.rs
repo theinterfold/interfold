@@ -537,18 +537,31 @@ impl E3 {
     }
 
     /// The time from which this E3 no longer waits for `check`; none while it holds the E3. A
-    /// check that can end in an accusation lives while the E3 is held; any other until its
-    /// verdict can no longer count.
+    /// check of an accused proof lives until the last ballot that waits for it closes. Any other
+    /// check whose verdict can accuse lives while this node accuses for the E3; one whose verdict
+    /// cannot, until the verdict stops counting.
     pub(crate) fn check_until(&self, check: &Check) -> Option<UnixSecs> {
-        if self.accusations.as_ref().is_some_and(Accusations::enabled) {
-            return None;
-        }
-        match check {
-            Check::Key(_) | Check::Shares(_) | Check::DecryptionKey(_) | Check::Keyshare(_) => {
-                self.dkg.as_ref().map(|dkg| dkg.counts_until(check))
+        let accusations = self.accusations.as_ref().filter(|open| open.enabled());
+        match (check, accusations) {
+            (Check::Accused(proof_type, proof), Some(accusations)) => {
+                Some(accusations.waits_until(*proof_type, proof))
             }
-            Check::DecryptionShares(_) => self.decryption_window_end(),
-            Check::Accused(..) => None,
+            (_, Some(_)) => self.accuses_until(),
+            (
+                Check::Key(_) | Check::Shares(_) | Check::DecryptionKey(_) | Check::Keyshare(_),
+                None,
+            ) => self.dkg.as_ref().map(|dkg| dkg.counts_until(check)),
+            (Check::DecryptionShares(_), None) => self.decryption_window_end(),
+            (Check::Accused(..), None) => None,
+        }
+    }
+
+    /// The time from which this node no longer accuses for the E3, once the chain ended it: what
+    /// its retention for accusations allows, though governance can keep a failed E3 longer.
+    fn accuses_until(&self) -> Option<UnixSecs> {
+        match self.end.as_ref()? {
+            End::Completed { evidence_until } => *evidence_until,
+            End::Failed(failure) => Some(failure.accusable_until.max(failure.at)),
         }
     }
 

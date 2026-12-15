@@ -2870,6 +2870,35 @@ mod tests {
         assert!(submissions(&effects).iter().any(ticket));
     }
 
+    /// Governance can keep a failed E3 for its work without end, but a check whose verdict could
+    /// accuse ends when this node stops accusing for the E3.
+    #[test]
+    fn a_check_ends_when_the_failed_e3_s_accusations_do() {
+        let mut node = node();
+        node.step(
+            0,
+            chain(
+                1,
+                ChainFact::SlashingManager {
+                    manager: address(9),
+                },
+            ),
+        );
+        node.step(0, chain(2, ChainFact::VoteValidity { secs: 600 }));
+        node.step(0, requested(10, e3(1)));
+        node.step(0, finalized(11, e3(1), members([1])));
+        let check = member_check(node.step(0, key_from(e3(1), 1))).owing();
+        node.step(
+            1_000,
+            failure(1_000, e3(1), FailureReason::DkgInvalidShares),
+        );
+        let accusable_until = 1_000 + SLASHABLE_FAILURE_GRACE + 600;
+        assert_eq!(node.owed_until(&check), Some(accusable_until));
+        node.step(accusable_until, Input::Tick);
+        assert!(node.e3(&e3(1)).is_some(), "kept for governance's release");
+        assert!(!node.owes(&check));
+    }
+
     #[test]
     fn a_slashable_failure_keeps_the_e3_until_the_grace_and_vote_validity_pass() {
         let mut node = node();

@@ -671,6 +671,27 @@ mod cases {
         assert_eq!(checks(&node.step(NOW + 1, accusation(3, NOW + 1, 1))), 0);
     }
 
+    /// A check of an accused proof lives until the last ballot that waits for it closes, also one
+    /// that joins while it runs, through the ballot's last second.
+    #[test]
+    fn a_recheck_lives_until_its_latest_ballot_closes() {
+        let mut node = member_of(ME, &[1, 2, 3]);
+        let effects = node.step(NOW, accusation(2, NOW, 1));
+        let check = effects
+            .iter()
+            .find(|effect| matches!(effect, Effect::Run(job) if matches!(job.work, Work::Accusation(_))))
+            .expect("a check of the accused proof")
+            .owing();
+        assert_eq!(node.owed_until(&check), Some(NOW + VALIDITY + 1));
+        node.step(NOW + 1, accusation(3, NOW + 1, 1));
+        let last = NOW + 1 + VALIDITY;
+        assert_eq!(node.owed_until(&check), Some(last + 1));
+        node.step(last, Input::Tick);
+        assert!(node.owes(&check));
+        node.step(last + 1, Input::Tick);
+        assert!(!node.owes(&check));
+    }
+
     /// A vote for an accusation that never comes must not keep the E3.
     #[test]
     fn votes_waiting_for_an_accusation_keep_nothing() {

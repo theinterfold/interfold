@@ -577,6 +577,19 @@ impl Accusations {
         self.validity != 0
     }
 
+    /// The time from which no ballot waits for this node's check of `proof`: a vote counts up to
+    /// its deadline, inclusive. A check no ballot waits for ends at once.
+    pub(crate) fn waits_until(&self, proof_type: ProofType, proof: &ZkProof) -> UnixSecs {
+        self.cases
+            .iter()
+            .filter(|(_, case)| {
+                case.proof_type == proof_type && case.candidates.contains_key(proof)
+            })
+            .map(|(ballot, _)| ballot.deadline.saturating_add(1))
+            .max()
+            .unwrap_or(0)
+    }
+
     fn is_member(&self, member: Address) -> bool {
         self.members.contains(&member) && !self.expelled.contains(&member)
     }
