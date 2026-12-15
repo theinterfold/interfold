@@ -391,7 +391,7 @@ impl Decryption {
             DecryptionWorkResult::SharesMade(made) => self.shares_made(made),
             DecryptionWorkResult::SharesChecked { member, verdict } => {
                 if let Aggregation::Checking { verdicts, .. } = &mut self.aggregation {
-                    verdicts.entry(member).or_insert(verdict.is_valid());
+                    verdicts.entry(member).or_insert(verdict.counts());
                 }
                 Vec::new()
             }

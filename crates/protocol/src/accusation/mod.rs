@@ -40,7 +40,9 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    pub fn is_valid(&self) -> bool {
+    /// Whether the member's message counts. Only a `Fails` verdict accuses; an `Invalid` one only
+    /// leaves the member out.
+    pub fn counts(&self) -> bool {
         matches!(self, Self::Valid)
     }
 }

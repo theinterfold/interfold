@@ -772,19 +772,19 @@ impl Dkg {
         let mut effects = match result {
             DkgWorkResult::EncryptionKeyMade(own) => self.key_made(own),
             DkgWorkResult::EncryptionKeyChecked { sender, verdict } => {
-                self.key_checked(sender, verdict.is_valid())
+                self.key_checked(sender, verdict.counts())
             }
             DkgWorkResult::SharesMade(made) => self.shares_made(made),
             DkgWorkResult::SharesChecked { dealer, verdict } => {
-                self.shares_checked(dealer, verdict.is_valid())
+                self.shares_checked(dealer, verdict.counts())
             }
             DkgWorkResult::DecryptionKeyMade(made) => self.decryption_key_made(made),
             DkgWorkResult::DecryptionKeyChecked { member, verdict } => {
-                self.decryption_key_checked(member, verdict.is_valid())
+                self.decryption_key_checked(member, verdict.counts())
             }
             DkgWorkResult::ProofsFolded(fold) => self.proofs_folded(fold),
             DkgWorkResult::KeyshareChecked { member, verdict } => {
-                self.keyshare_checked(member, verdict.is_valid());
+                self.keyshare_checked(member, verdict.counts());
                 Vec::new()
             }
             DkgWorkResult::RosterFolded { first, accumulator } => {
@@ -794,7 +794,7 @@ impl Dkg {
             DkgWorkResult::KeyAggregated(key) => self.key_aggregated(key),
             DkgWorkResult::DealerJoined(join) => self.dealer_joined(join),
             DkgWorkResult::JoinChecked { dealer, verdict } => {
-                self.join_checked(dealer, verdict.is_valid());
+                self.join_checked(dealer, verdict.counts());
                 Vec::new()
             }
             DkgWorkResult::RecipientJoined(own) => self.recipient_joined(own),

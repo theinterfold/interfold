@@ -8,7 +8,7 @@
 
 use crate::{Blobs, JobError, Jobs};
 use e3_protocol::{
-    accusation::{AccusationWork, AccusationWorkResult},
+    accusation::{AccusationWork, AccusationWorkResult, Verdict},
     node::CryptoParams,
 };
 
@@ -20,9 +20,11 @@ impl<B: Blobs> Jobs<'_, B> {
     ) -> Result<AccusationWorkResult, JobError> {
         let AccusationWork::Verify { proof_type, proof } = work;
         let fails = match self.prover() {
-            Some(prover) => !self
-                .verdict(prover, params, [(*proof_type, proof)])?
-                .is_valid(),
+            // A vote says the proof fails; any other outcome is no vote.
+            Some(prover) => matches!(
+                self.verdict(prover, params, [(*proof_type, proof)])?,
+                Verdict::Fails(_)
+            ),
             // A placeholder proves nothing, so no member is slashed for one.
             None => false,
         };
