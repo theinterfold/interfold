@@ -919,6 +919,12 @@ impl Dkg {
         .min()
     }
 
+    /// The canonical DKG deadline: the DKG fails here from then on, and none of its work leaves
+    /// the node.
+    pub(crate) fn deadline(&self) -> UnixSecs {
+        self.timing.deadline
+    }
+
     /// The time from which `check`'s verdict no longer counts here: a key's at the key cutoff,
     /// any other's at the DKG deadline.
     pub(crate) fn counts_until(&self, check: &Check) -> UnixSecs {

@@ -77,6 +77,13 @@ pub enum AccusationMessage {
 }
 
 impl AccusationMessage {
+    /// The window the message's vote signs.
+    pub(crate) fn ballot(&self) -> Ballot {
+        match self {
+            Self::Accuse { vote, .. } | Self::Vote(vote) => Ballot::of(&vote.vote),
+        }
+    }
+
     pub(crate) fn blobs(&self) -> Vec<crate::BlobRef> {
         match self {
             Self::Accuse { proof, .. } => vec![proof.proof.data],

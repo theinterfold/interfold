@@ -683,8 +683,9 @@ pub enum Noted {
         member: Address,
         proof_type: ProofType,
     },
-    /// This node sent its keyshare at or after the C4 cutoff without the verdicts on these roster
-    /// members' decryption keys: their C4 never came, or its check had not finished.
+    /// This node queued its keyshare at or after the C4 cutoff without the verdicts on these roster
+    /// members' decryption keys: their C4 never came, or its check had not finished. The keyshare
+    /// leaves only if the DKG still runs when the network takes it.
     KeyshareAtC4Cutoff {
         missing: Vec<Address>,
         unfinished: Vec<Address>,
@@ -741,7 +742,7 @@ impl std::fmt::Display for Noted {
                 };
                 write!(
                     f,
-                    "keyshare sent at or after the C4 cutoff; no C4 from [{}], C4 check unfinished \
+                    "keyshare queued at or after the C4 cutoff; no C4 from [{}], C4 check unfinished \
                      for [{}]",
                     list(missing),
                     list(unfinished)
@@ -810,7 +811,7 @@ impl Effect {
             Effect::Sign(signing) => match signing.purpose {
                 Purpose::Dkg(_) => Scope::Dkg,
                 Purpose::Decryption(_) => Scope::Decryption,
-                Purpose::Accusation(_) => Scope::Held,
+                Purpose::Accusation(ballot) => Scope::Ballot(ballot),
             },
             Effect::Gossip(PeerMessage { body, .. })
             | Effect::FetchBlobs(BlobFetch {
@@ -819,14 +820,16 @@ impl Effect {
             }) => match body {
                 Body::Dkg(_) => Scope::Dkg,
                 Body::Decryption(_) => Scope::Decryption,
-                Body::Accusation(_) => Scope::Held,
+                Body::Accusation(message) => Scope::Ballot(message.ballot()),
             },
             // A key's publication stays live after the chain logs it: the commitment lands first,
             // and the key's chunks follow it.
-            Effect::Submit(submission) => match submission.transaction {
-                Transaction::MarkFailed
-                | Transaction::SettleFailure
-                | Transaction::ProposeSlash { .. } => Scope::Held,
+            Effect::Submit(submission) => match &submission.transaction {
+                Transaction::MarkFailed | Transaction::SettleFailure => Scope::Held,
+                // A slash's votes all sign one window.
+                Transaction::ProposeSlash { votes, .. } => votes
+                    .first()
+                    .map_or(Scope::Held, |vote| Scope::Ballot(Ballot::of(&vote.vote))),
                 Transaction::PublishPlaintext(_) => Scope::Decryption,
                 _ => Scope::Live,
             },
@@ -860,7 +863,8 @@ impl Owing {
 /// How long an effect is owed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// While the DKG runs: until the chain publishes the key, or the DKG fails here.
+    /// While the DKG runs: until the chain publishes the key, or the DKG fails here, at the latest
+    /// at the DKG deadline.
     Dkg,
     /// While decryption runs: until it ends here, at the latest at the decryption deadline. A
     /// share must not go out after the window, when the E3 fails for want of the plaintext.
@@ -869,6 +873,9 @@ pub enum Scope {
     Live,
     /// While the node holds the E3: accusations and failure settlement go on after it fails.
     Held,
+    /// While the node holds the E3, until the accusation window closes: a vote, and a slash that
+    /// carries it, count for nothing after.
+    Ballot(Ballot),
     /// Always: a note records what happened, whatever became of its E3 since.
     Record,
 }
@@ -1020,7 +1027,7 @@ impl Node {
             return owing.scope == Scope::Record;
         };
         let scope = match owing.scope {
-            Scope::Held | Scope::Record => true,
+            Scope::Held | Scope::Record | Scope::Ballot(_) => true,
             Scope::Live => state.running(),
             Scope::Dkg => state.running() && state.dkg_running(),
             Scope::Decryption => state.running() && state.decryption_running(),
@@ -1032,21 +1039,11 @@ impl Node {
                 .is_none_or(|check| state.waits_for(check))
     }
 
-    /// The time from which an effect is no longer owed, whatever the machine has seen: the
-    /// decryption deadline for a decryption effect, and a check's own deadline. The runtime checks
-    /// it as the effect leaves the node, since the step that made the effect can commit just
-    /// before its window ends.
+    /// The time from which an effect is no longer owed, whatever the machine has seen since. The
+    /// runtime holds every effect to it, since the step that made the effect can commit just
+    /// before its window ends, and the step that ends the window comes after it.
     pub fn owed_until(&self, owing: &Owing) -> Option<UnixSecs> {
-        let state = self.e3s.get(&owing.e3)?;
-        let scope = match owing.scope {
-            Scope::Decryption => state.decryption_window_end(),
-            Scope::Dkg | Scope::Live | Scope::Held | Scope::Record => None,
-        };
-        let check = owing
-            .check
-            .as_ref()
-            .and_then(|check| state.check_until(check));
-        scope.into_iter().chain(check).min()
+        self.e3s.get(&owing.e3)?.owed_until(owing)
     }
 
     /// The position of the last fact this node applied from chain `chain_id`.
@@ -3096,6 +3093,20 @@ mod tests {
         );
         assert_eq!(node.owed_until(&Owing::new(e3(1), Scope::Live)), None);
         assert_eq!(node.owed_until(&Owing::new(e3(2), Scope::Decryption)), None);
+    }
+
+    /// A DKG effect leaves the node only before the DKG deadline: a step can commit one just before
+    /// it, and the step that fails the DKG comes after.
+    #[test]
+    fn dkg_effects_are_owed_until_the_dkg_deadline() {
+        let mut node = node();
+        node.step(0, requested(10, e3(1)));
+        assert_eq!(node.owed_until(&Owing::new(e3(1), Scope::Dkg)), None);
+        node.step(0, finalized(11, e3(1), members([1, 2])));
+        assert_eq!(
+            node.owed_until(&Owing::new(e3(1), Scope::Dkg)),
+            Some(TIMING.deadline)
+        );
     }
 
     /// The contracts route each request to one protocol; a key of the other starts no decryption.

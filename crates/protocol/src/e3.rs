@@ -15,8 +15,8 @@ use crate::{
     dkg::{AttestationContext, Dkg, DkgTiming, DkgWorkResult, KeyAnchors},
     node::{
         BlobFetch, Body, Check, Classified, CommitteeRequest, CommitteeSeed, CryptoParams, DataRef,
-        Effect, FetchFailed, Kind, Note, Noted, PeerMessage, Protocol, Purpose, Stage, Submission,
-        Transaction, WorkResult,
+        Effect, FetchFailed, Kind, Note, Noted, Owing, PeerMessage, Protocol, Purpose, Scope,
+        Stage, Submission, Transaction, WorkResult,
     },
     resend::Resend,
     BlobRef, E3Id, UnixSecs,
@@ -72,6 +72,9 @@ struct Fetching {
     id: B256,
     attempt: u32,
     running: bool,
+    /// The time from which the fetch is no longer owed: the message counts for nothing then,
+    /// and the slot frees for the sender's next message.
+    until: Option<UnixSecs>,
 }
 
 /// Where this node is in the selection of the request's committee.
@@ -104,7 +107,7 @@ enum Keep {
     Live,
     /// An accusation window is open until then.
     Accusations(UnixSecs),
-    /// Evidence still on its way can end in an accusation until the manager stops taking slashes.
+    /// Evidence still on its way can end in an accusation until it stops counting.
     Evidence(UnixSecs),
     /// This node settles the failed E3 in its turn, until the chain has settled it.
     Settlement,
@@ -295,7 +298,7 @@ impl E3 {
             Some(End::Completed) => {
                 let accusations = self.accusations.as_ref().and_then(Accusations::closes_at);
                 keeps.extend(accusations.map(Keep::Accusations));
-                let evidence = self.reporting_ends().filter(|_| self.evidence_pending());
+                let evidence = self.reporting_ends().and(self.evidence_until());
                 keeps.extend(evidence.map(Keep::Evidence));
             }
             Some(End::Failed(failure)) => {
@@ -530,16 +533,14 @@ impl E3 {
 
     /// The time from which this E3 no longer waits for `check`. A check whose verdict can accuse
     /// lives until the slashing manager stops taking slashes about the E3, however the E3 ends; a
-    /// check of an accused proof, also only until the last ballot that waits for it closes. A check
-    /// whose verdict cannot accuse lives until the verdict stops counting.
+    /// check of an accused proof, until the last window that waits for it closes, which is no
+    /// later. A check whose verdict cannot accuse lives until the verdict stops counting.
     pub(crate) fn check_until(&self, check: &Check) -> Option<UnixSecs> {
         let accusations = self.accusations.as_ref().filter(|open| open.enabled());
         match (check, accusations) {
-            (Check::Accused(proof_type, proof), Some(accusations)) => Some(
-                accusations
-                    .waits_until(*proof_type, proof)
-                    .min(accusations.reporting_ends()),
-            ),
+            (Check::Accused(proof_type, proof), Some(accusations)) => {
+                Some(accusations.waits_until(*proof_type, proof))
+            }
             (_, Some(accusations)) => Some(accusations.reporting_ends()),
             (
                 Check::Key(_) | Check::Shares(_) | Check::DecryptionKey(_) | Check::Keyshare(_),
@@ -570,14 +571,37 @@ impl E3 {
         }
     }
 
-    /// Whether something that can end in an accusation is still on its way: a check of a member's
-    /// proof, or the proof of an accusation, also one whose fetch failed and waits for its re-send.
-    fn evidence_pending(&self) -> bool {
-        !self.checks.is_empty()
-            || self
-                .fetching
-                .keys()
-                .any(|(_, kind)| *kind == Kind::Accusation)
+    /// When the last evidence still on its way stops counting: a check of a member's proof, or the
+    /// proof of an accusation, also one whose fetch failed and waits for its re-send.
+    fn evidence_until(&self) -> Option<UnixSecs> {
+        let checks = self
+            .checks
+            .iter()
+            .filter_map(|check| self.check_until(check));
+        let fetches = self
+            .fetching
+            .iter()
+            .filter(|((_, kind), _)| *kind == Kind::Accusation)
+            .filter_map(|(_, fetching)| fetching.until);
+        checks.chain(fetches).max()
+    }
+
+    /// The time from which `owing` is no longer owed, whatever this node has seen since.
+    pub(crate) fn owed_until(&self, owing: &Owing) -> Option<UnixSecs> {
+        let scope = match owing.scope {
+            Scope::Dkg => self.dkg.as_ref().map(Dkg::deadline),
+            Scope::Decryption => self.decryption_window_end(),
+            Scope::Ballot(ballot) => self
+                .accusations
+                .as_ref()
+                .map(|accusations| accusations.closes(&ballot)),
+            Scope::Live | Scope::Held | Scope::Record => None,
+        };
+        let check = owing
+            .check
+            .as_ref()
+            .and_then(|check| self.check_until(check));
+        scope.into_iter().chain(check).min()
     }
 
     pub(crate) fn submit_ticket(
@@ -641,7 +665,8 @@ impl E3 {
             return Classified::Deliver;
         }
         let slot = (message.sender, message.body.kind());
-        match self.fetching.get(&slot) {
+        let taken = self.fetching.get(&slot);
+        match taken.filter(|fetching| fetching.until.is_none_or(|until| now < until)) {
             None => Classified::Fetch,
             Some(fetching) if fetching.id == message.id() && !fetching.running => Classified::Fetch,
             Some(_) => Classified::Drop,
@@ -657,13 +682,15 @@ impl E3 {
             .get(&slot)
             .filter(|fetching| fetching.id == id)
             .map_or(0, |fetching| fetching.attempt.saturating_add(1));
+        let fetch = Effect::FetchBlobs(BlobFetch { message, attempt });
         let fetching = Fetching {
             id,
             attempt,
             running: true,
+            until: self.owed_until(&fetch.owing()),
         };
         self.fetching.insert(slot, fetching);
-        Effect::FetchBlobs(BlobFetch { message, attempt })
+        fetch
     }
 
     /// The try `failed` names is over; the sender's re-send of the message starts the next.
@@ -820,6 +847,9 @@ impl E3 {
     pub(crate) fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {
         self.note_turns_long_past(now);
         self.pass_check_deadlines(now);
+        // A reply to a fetch no longer owed finds the message past its window, and drops it.
+        self.fetching
+            .retain(|_, fetching| fetching.until.is_none_or(|until| now < until));
         let mut effects = Vec::new();
         for duty in Duty::ALL {
             let Some((stage, deadline, _)) = self.owed(duty) else {
@@ -881,6 +911,7 @@ impl E3 {
             .checks
             .iter()
             .filter_map(|check| self.check_until(check));
+        let fetches = self.fetching.values().filter_map(|fetching| fetching.until);
         [
             self.ends_at(),
             work.flatten(),
@@ -888,6 +919,7 @@ impl E3 {
             accusation_due,
             self.due(Duty::Settle),
             checks.min(),
+            fetches.min(),
         ]
         .into_iter()
         .flatten()

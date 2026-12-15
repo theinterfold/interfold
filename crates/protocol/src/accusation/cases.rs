@@ -163,6 +163,12 @@ impl Accusations {
         self.verdicts
             .insert((proof_type, proof.proof.clone()), checked);
         let id = accusation_id(self.e3, accused, proof_type);
+        let ballot = Ballot {
+            accusation_id: id,
+            data_hash,
+            issued_at: now,
+            deadline: now.saturating_add(self.validity),
+        };
         if self.validity == 0
             || accused == self.me
             || !self.is_member(accused)
@@ -170,12 +176,6 @@ impl Accusations {
         {
             return Vec::new();
         }
-        let ballot = Ballot {
-            accusation_id: id,
-            data_hash,
-            issued_at: now,
-            deadline: now.saturating_add(self.validity),
-        };
         self.cases
             .entry(ballot)
             .or_insert_with(|| Case::new(accused, proof_type));
@@ -273,7 +273,7 @@ impl Accusations {
     }
 
     /// A vote counts from a live member that signed it, for this E3, in a window that is no longer
-    /// than the vote validity and has not passed. Without a validity accusations are off.
+    /// than the vote validity and has not closed. Without a validity accusations are off.
     fn counts(&self, now: UnixSecs, voter: Address, signed: &SignedVote) -> bool {
         let vote = &signed.vote;
         self.validity != 0
@@ -283,7 +283,7 @@ impl Accusations {
             && vote.issued_at <= now.saturating_add(CLOCK_SKEW)
             && vote.issued_at <= vote.deadline
             && vote.deadline - vote.issued_at <= self.validity
-            && now <= vote.deadline
+            && now < self.closes(&Ballot::of(vote))
             && Signature::try_from(signed.signature.as_ref())
                 .ok()
                 .and_then(|signature| {
@@ -477,13 +477,13 @@ impl Accusations {
     }
 
     pub(crate) fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {
-        let (e3, manager) = (self.e3, self.manager);
+        let (e3, manager, last) = (self.e3, self.manager, self.deadline);
         let mut effects = Vec::new();
         for (ballot, case) in &mut self.cases {
             let Evidence::Found { proof, slash } = &mut case.evidence else {
                 continue;
             };
-            let due = matches!(*slash, Slash::Due(at) if at <= now) && now <= ballot.deadline;
+            let due = matches!(*slash, Slash::Due(at) if at <= now) && now < closes(ballot, last);
             if !due {
                 continue;
             }
@@ -499,8 +499,8 @@ impl Accusations {
                 },
             }));
         }
-        self.cases.retain(|ballot, _| now <= ballot.deadline);
-        self.early.retain(|ballot, _| now <= ballot.deadline);
+        self.cases.retain(|ballot, _| now < closes(ballot, last));
+        self.early.retain(|ballot, _| now < closes(ballot, last));
         effects
     }
 
@@ -516,7 +516,7 @@ impl Accusations {
             .cases
             .keys()
             .chain(self.early.keys())
-            .map(|ballot| ballot.deadline.saturating_add(1));
+            .map(|ballot| self.closes(ballot));
         submissions.chain(windows).min()
     }
 
@@ -548,10 +548,7 @@ impl Accusations {
 
     /// Whether the window `message` belongs to is still open, so sending it again can help.
     pub(crate) fn open(&self, message: &AccusationMessage) -> bool {
-        let vote = match message {
-            AccusationMessage::Accuse { vote, .. } | AccusationMessage::Vote(vote) => vote,
-        };
-        self.cases.contains_key(&Ballot::of(&vote.vote))
+        self.cases.contains_key(&message.ballot())
     }
 
     /// The members that H members found sending a failing proof.
@@ -567,7 +564,14 @@ impl Accusations {
 
     /// When the last open window closes.
     pub(crate) fn closes_at(&self) -> Option<UnixSecs> {
-        self.cases.keys().map(|ballot| ballot.deadline + 1).max()
+        self.cases.keys().map(|ballot| self.closes(ballot)).max()
+    }
+
+    /// The time from which `ballot`'s window takes nothing: its votes stop counting and its slash
+    /// stops going out. The contract takes a slash up to the votes' deadline and up to its own
+    /// last second for the E3, both inclusive, and the window ends with the first of the two.
+    pub(crate) fn closes(&self, ballot: &Ballot) -> UnixSecs {
+        closes(ballot, self.deadline)
     }
 
     /// Whether a failing proof can end in an accusation: the request snapshotted a vote validity.
@@ -580,15 +584,15 @@ impl Accusations {
         self.deadline.saturating_add(1)
     }
 
-    /// The time from which no ballot waits for this node's check of `proof`: a vote counts up to
-    /// its deadline, inclusive. A check no ballot waits for ends at once.
+    /// The time from which no ballot waits for this node's check of `proof`: the last window that
+    /// names it as a candidate closes. A check no ballot waits for ends at once.
     pub(crate) fn waits_until(&self, proof_type: ProofType, proof: &ZkProof) -> UnixSecs {
         self.cases
             .iter()
             .filter(|(_, case)| {
                 case.proof_type == proof_type && case.candidates.contains_key(proof)
             })
-            .map(|(ballot, _)| ballot.deadline.saturating_add(1))
+            .map(|(ballot, _)| self.closes(ballot))
             .max()
             .unwrap_or(0)
     }
@@ -605,4 +609,9 @@ impl Accusations {
             work: Work::Accusation(AccusationWork::Verify { proof_type, proof }),
         })
     }
+}
+
+/// When `ballot`'s window closes, given the last second the manager takes a slash.
+fn closes(ballot: &Ballot, last: UnixSecs) -> UnixSecs {
+    ballot.deadline.min(last).saturating_add(1)
 }

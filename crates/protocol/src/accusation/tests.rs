@@ -760,6 +760,95 @@ mod cases {
         );
     }
 
+    /// The manager takes no slash past its deadline for the E3, so a window that would outlast it
+    /// closes then: a submitter whose turn comes later sends nothing, a completed E3 goes, and no
+    /// effect of the window leaves the node from then on.
+    #[test]
+    fn a_window_closes_with_the_manager_s_deadline() {
+        let start = SLASH_DEADLINE - 10;
+        // This node's turn comes second: its accuser's address is lower.
+        let (me, accuser) = (2..10)
+            .flat_map(|me| (2..10).map(move |accuser| (me, accuser)))
+            .find(|(me, accuser)| address(*accuser) < address(*me))
+            .expect("two operators in address order");
+        let other = (2..10)
+            .find(|n| ![me, accuser].contains(n))
+            .expect("a third voter");
+        let late_vote = peer_message(from(other, AccusationMessage::Vote(vote(other, start))));
+        let complete = chain(
+            20,
+            ChainFact::StageChanged {
+                e3: e3(1),
+                stage: Stage::Complete,
+            },
+        );
+        for completed in [false, true] {
+            let mut node = member_of(me, &[1, accuser, other]);
+            let effects = node.step(start, accusation(accuser, start, 1));
+            let recheck = effects
+                .iter()
+                .find(|effect| matches!(effect, Effect::Run(_)))
+                .expect("a check of the accused proof");
+            assert_eq!(node.owed_until(&recheck.owing()), Some(SLASH_DEADLINE + 1));
+            if completed {
+                node.step(start, complete.clone());
+            }
+            let effects = node.step(start, verified(true));
+            let vote_signing = effects
+                .iter()
+                .find(|effect| matches!(effect, Effect::Sign(_)))
+                .expect("this node votes");
+            assert_eq!(
+                node.owed_until(&vote_signing.owing()),
+                Some(SLASH_DEADLINE + 1)
+            );
+            let effects = node.step(start, sign(me, signing(&effects)));
+            let gossip = effects
+                .iter()
+                .find(|effect| matches!(effect, Effect::Gossip(_)))
+                .expect("the vote goes out");
+            assert_eq!(node.owed_until(&gossip.owing()), Some(SLASH_DEADLINE + 1));
+            let proposal = Effect::Submit(Submission {
+                e3: e3(1),
+                transaction: Transaction::ProposeSlash {
+                    manager: MANAGER,
+                    accused: address(1),
+                    proof_type: ProofType::C0PkBfv,
+                    proof: proof(1),
+                    votes: vec![vote(accuser, start)],
+                },
+            });
+            assert_eq!(node.owed_until(&proposal.owing()), Some(SLASH_DEADLINE + 1));
+            assert!(
+                slashes(&effects).is_empty(),
+                "this node's turn comes second"
+            );
+
+            node.step(SLASH_DEADLINE, Input::Tick);
+            assert!(node.e3(&e3(1)).is_some());
+            assert_eq!(
+                node.classify(SLASH_DEADLINE, &late_vote),
+                Classified::Deliver
+            );
+            assert_eq!(
+                node.classify(SLASH_DEADLINE + 1, &late_vote),
+                Classified::Drop
+            );
+            if completed {
+                node.step(SLASH_DEADLINE + 1, Input::Tick);
+                assert!(node.e3(&e3(1)).is_none());
+            } else {
+                // The node wakes past the window's close, at its turn.
+                let effects = node.step(start + 30, Input::Tick);
+                assert!(
+                    slashes(&effects).is_empty(),
+                    "the window closed before the turn"
+                );
+                assert!(!accuses(&node));
+            }
+        }
+    }
+
     /// A vote for an accusation that never comes must not keep the E3.
     #[test]
     fn votes_waiting_for_an_accusation_keep_nothing() {
@@ -818,9 +907,9 @@ mod cases {
         assert!(checks(accuse(3)));
     }
 
-    /// An accusation on its way here can still be real evidence.
+    /// An accusation on its way here can still be real evidence, until its window closes.
     #[test]
-    fn an_accusation_being_fetched_keeps_a_completed_e3() {
+    fn an_accusation_being_fetched_keeps_a_completed_e3_while_its_window_is_open() {
         let mut node = member(ME);
         node.step(NOW, key_checked(e3(1), 1, true));
         let announced = peer_message(accusation(2, NOW, 1));
@@ -834,13 +923,14 @@ mod cases {
         );
         node.step(NOW + 1, complete);
         assert!(node.e3(&e3(1)).is_some());
-        node.step(SLASH_DEADLINE, Input::Tick);
+        node.step(NOW + VALIDITY, Input::Tick);
         assert!(node.e3(&e3(1)).is_some());
-        node.step(SLASH_DEADLINE + 1, Input::Tick);
+        node.step(NOW + VALIDITY + 1, Input::Tick);
         assert!(node.e3(&e3(1)).is_none());
     }
 
-    /// A fetch that failed waits for the sender's re-send, so the evidence is still on its way.
+    /// A fetch that failed waits for the sender's re-send, so the evidence is still on its way
+    /// while its window is open.
     #[test]
     fn a_failed_fetch_of_an_accusation_keeps_a_completed_e3_for_its_re_send() {
         let mut node = member(ME);
@@ -866,14 +956,63 @@ mod cases {
         node.step(NOW + 3, Input::Tick);
         assert!(node.e3(&e3(1)).is_some(), "its re-send can still bring it");
 
-        let effects = node.step(NOW + 4, Input::Announced(announced));
+        let effects = node.step(NOW + VALIDITY, Input::Announced(announced));
         assert!(effects
             .iter()
             .any(|effect| matches!(effect, Effect::FetchBlobs(_))));
-        node.step(SLASH_DEADLINE, Input::Tick);
-        assert!(node.e3(&e3(1)).is_some());
-        node.step(SLASH_DEADLINE + 1, Input::Tick);
+        node.step(NOW + VALIDITY + 1, Input::Tick);
         assert!(node.e3(&e3(1)).is_none());
+    }
+
+    /// A fetch whose window closed frees its sender's slot: the sender's next accusation is
+    /// fetched, and the old fetch's late answer counts for nothing.
+    #[test]
+    fn a_failed_fetch_frees_its_slot_when_its_window_closes() {
+        let mut node = member_of(ME, &[1, 2, 3]);
+        let first = peer_message(accusation(2, NOW, 1));
+        node.step(NOW, Input::Announced(first.clone()));
+        let failed = crate::node::FetchFailed {
+            e3: e3(1),
+            sender: first.sender,
+            kind: first.body.kind(),
+            id: first.id(),
+            attempt: 0,
+        };
+        node.step(NOW, Input::FetchFailed(failed));
+        assert_eq!(node.next_deadline(), Some(NOW + VALIDITY + 1));
+        let next = |at: u64| {
+            let vote = Vote {
+                e3: e3(1),
+                accusation_id: accusation_id(e3(1), address(3), ProofType::C0PkBfv),
+                voter: address(2),
+                data_hash: data_hash(3),
+                issued_at: at,
+                deadline: at + VALIDITY,
+            };
+            peer_message(from(
+                2,
+                AccusationMessage::Accuse {
+                    accused: address(3),
+                    proof_type: ProofType::C0PkBfv,
+                    proof: signed_key(3),
+                    vote: signed_vote(2, vote),
+                },
+            ))
+        };
+        let open = NOW + VALIDITY;
+        assert_eq!(node.classify(open, &next(open)), Classified::Drop);
+        assert_eq!(node.classify(open, &first), Classified::Fetch);
+
+        let closed = open + 1;
+        assert_eq!(node.classify(closed, &next(closed)), Classified::Fetch);
+        node.step(closed, Input::Tick);
+        assert!(
+            node.next_deadline() > Some(closed),
+            "the closed fetch is gone"
+        );
+        node.step(closed, Input::Announced(next(closed)));
+        assert!(node.step(closed, Input::Peer(first)).is_empty());
+        assert!(!accuses(&node));
     }
 
     /// A check still running can end in an accusation, so a completion waits for it: until the
