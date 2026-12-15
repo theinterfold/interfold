@@ -834,7 +834,9 @@ mod cases {
         );
         node.step(NOW + 1, complete);
         assert!(node.e3(&e3(1)).is_some());
-        node.step(NOW + 1 + VALIDITY, Input::Tick);
+        node.step(SLASH_DEADLINE, Input::Tick);
+        assert!(node.e3(&e3(1)).is_some());
+        node.step(SLASH_DEADLINE + 1, Input::Tick);
         assert!(node.e3(&e3(1)).is_none());
     }
 
@@ -868,14 +870,16 @@ mod cases {
         assert!(effects
             .iter()
             .any(|effect| matches!(effect, Effect::FetchBlobs(_))));
-        node.step(NOW + 1 + VALIDITY, Input::Tick);
+        node.step(SLASH_DEADLINE, Input::Tick);
+        assert!(node.e3(&e3(1)).is_some());
+        node.step(SLASH_DEADLINE + 1, Input::Tick);
         assert!(node.e3(&e3(1)).is_none());
     }
 
-    /// A check still running can end in an accusation, so a completion waits for it: as long as
-    /// a vote window at most.
+    /// A check still running can end in an accusation, so a completion waits for it: until the
+    /// manager stops taking slashes about the E3 at most.
     #[test]
-    fn a_check_still_running_keeps_a_completed_e3_for_one_window() {
+    fn a_check_still_running_keeps_a_completed_e3_while_the_manager_takes_slashes() {
         let complete = |at: u64| {
             chain(
                 at,
@@ -894,7 +898,9 @@ mod cases {
 
         let mut node = member(ME);
         node.step(NOW + 1, complete(20));
-        node.step(NOW + 1 + VALIDITY, Input::Tick);
+        node.step(SLASH_DEADLINE, Input::Tick);
+        assert!(node.e3(&e3(1)).is_some());
+        node.step(SLASH_DEADLINE + 1, Input::Tick);
         assert!(node.e3(&e3(1)).is_none());
     }
 

@@ -162,6 +162,7 @@ fn small_roster_member(sent: usize, valid: usize) -> (Node, Vec<u64>) {
         request: REQUEST,
         committee_deadline: COMMITTEE_DEADLINE,
         seed: None,
+        lifecycle_deadline: LIFECYCLE_DEADLINE,
     };
     node.step(0, chain(10, request));
     node.step(NOW, finalized(11, e3(1), members(&operators)));

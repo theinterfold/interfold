@@ -45,6 +45,8 @@ pub struct Accusations {
     manager: Address,
     /// The longest window a vote may sign; zero turns accusations off.
     validity: UnixSecs,
+    /// The last time the manager takes a slash about the E3, inclusive.
+    deadline: UnixSecs,
     cases: BTreeMap<Ballot, Case>,
     /// Votes that arrived before their accusation, which waits for its proof's blob.
     early: BTreeMap<Ballot, BTreeMap<Address, SignedVote>>,
@@ -133,6 +135,7 @@ impl Accusations {
             quorum: params.committee_size.values().h,
             manager: slashing.manager,
             validity: slashing.validity,
+            deadline: slashing.deadline,
             cases: BTreeMap::new(),
             early: BTreeMap::new(),
             verdicts: BTreeMap::new(),
@@ -567,14 +570,14 @@ impl Accusations {
         self.cases.keys().map(|ballot| ballot.deadline + 1).max()
     }
 
-    /// The longest window a vote may sign; zero turns accusations off.
-    pub(crate) fn validity(&self) -> UnixSecs {
-        self.validity
-    }
-
     /// Whether a failing proof can end in an accusation: the request snapshotted a vote validity.
     pub(crate) fn enabled(&self) -> bool {
         self.validity != 0
+    }
+
+    /// The time from which the manager takes no slash about the E3, however the E3 ended.
+    pub(crate) fn reporting_ends(&self) -> UnixSecs {
+        self.deadline.saturating_add(1)
     }
 
     /// The time from which no ballot waits for this node's check of `proof`: a vote counts up to

@@ -92,11 +92,7 @@ enum Selection {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum End {
-    /// With accusations on, evidence still on its way keeps the completed E3 until then: one
-    /// vote window after the completion.
-    Completed {
-        evidence_until: Option<UnixSecs>,
-    },
+    Completed,
     Failed(Failure),
 }
 
@@ -108,7 +104,7 @@ enum Keep {
     Live,
     /// An accusation window is open until then.
     Accusations(UnixSecs),
-    /// Evidence still on its way can end in an accusation until then.
+    /// Evidence still on its way can end in an accusation until the manager stops taking slashes.
     Evidence(UnixSecs),
     /// This node settles the failed E3 in its turn, until the chain has settled it.
     Settlement,
@@ -116,7 +112,7 @@ enum Keep {
     /// governance releases the failed E3's slashing dependencies. They can need the committee's
     /// work and its blobs.
     Release,
-    /// Accusations against the failed E3 can come until then.
+    /// Accusations about the failed E3 can come until the manager stops taking slashes.
     Accusable(UnixSecs),
 }
 
@@ -134,8 +130,6 @@ impl Keep {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Failure {
     at: UnixSecs,
-    /// Accusations can still need the E3's work until then.
-    accusable_until: UnixSecs,
     settled: bool,
     released: bool,
 }
@@ -262,12 +256,11 @@ impl E3 {
         self.deadlines.insert(stage, deadline);
     }
 
-    pub(crate) fn failed(&mut self, at: UnixSecs, accusable_until: UnixSecs) {
+    pub(crate) fn failed(&mut self, at: UnixSecs) {
         self.advance(Stage::Failed);
         if !matches!(self.end, Some(End::Failed(_))) {
             self.end = Some(End::Failed(Failure {
                 at,
-                accusable_until,
                 settled: false,
                 released: false,
             }));
@@ -287,11 +280,9 @@ impl E3 {
     }
 
     /// The chain completed the E3. Whether the node keeps it for accusation work: open windows,
-    /// or evidence still on its way, which it waits for one vote window at most.
-    pub(crate) fn complete(&mut self, now: UnixSecs) -> bool {
-        let validity = self.accusations.as_ref().map_or(0, Accusations::validity);
-        let evidence_until = (validity > 0).then(|| now.saturating_add(validity));
-        self.end = Some(End::Completed { evidence_until });
+    /// or evidence still on its way.
+    pub(crate) fn complete(&mut self) -> bool {
+        self.end = Some(End::Completed);
         self.advance(Stage::Complete);
         !self.keeps().is_empty()
     }
@@ -301,10 +292,10 @@ impl E3 {
         let mut keeps = Vec::new();
         match self.end {
             None => keeps.push(Keep::Live),
-            Some(End::Completed { evidence_until }) => {
+            Some(End::Completed) => {
                 let accusations = self.accusations.as_ref().and_then(Accusations::closes_at);
                 keeps.extend(accusations.map(Keep::Accusations));
-                let evidence = evidence_until.filter(|_| self.evidence_pending());
+                let evidence = self.reporting_ends().filter(|_| self.evidence_pending());
                 keeps.extend(evidence.map(Keep::Evidence));
             }
             Some(End::Failed(failure)) => {
@@ -314,7 +305,8 @@ impl E3 {
                 if self.has_work() && !failure.released {
                     keeps.push(Keep::Release);
                 }
-                keeps.push(Keep::Accusable(failure.accusable_until.max(failure.at)));
+                let accusable = self.reporting_ends().unwrap_or(failure.at);
+                keeps.push(Keep::Accusable(accusable.max(failure.at)));
             }
         }
         keeps
@@ -536,17 +528,19 @@ impl E3 {
         self.checks.contains(check)
     }
 
-    /// The time from which this E3 no longer waits for `check`; none while it holds the E3. A
-    /// check of an accused proof lives until the last ballot that waits for it closes. Any other
-    /// check whose verdict can accuse lives while this node accuses for the E3; one whose verdict
-    /// cannot, until the verdict stops counting.
+    /// The time from which this E3 no longer waits for `check`. A check whose verdict can accuse
+    /// lives until the slashing manager stops taking slashes about the E3, however the E3 ends; a
+    /// check of an accused proof, also only until the last ballot that waits for it closes. A check
+    /// whose verdict cannot accuse lives until the verdict stops counting.
     pub(crate) fn check_until(&self, check: &Check) -> Option<UnixSecs> {
         let accusations = self.accusations.as_ref().filter(|open| open.enabled());
         match (check, accusations) {
-            (Check::Accused(proof_type, proof), Some(accusations)) => {
-                Some(accusations.waits_until(*proof_type, proof))
-            }
-            (_, Some(_)) => self.accuses_until(),
+            (Check::Accused(proof_type, proof), Some(accusations)) => Some(
+                accusations
+                    .waits_until(*proof_type, proof)
+                    .min(accusations.reporting_ends()),
+            ),
+            (_, Some(accusations)) => Some(accusations.reporting_ends()),
             (
                 Check::Key(_) | Check::Shares(_) | Check::DecryptionKey(_) | Check::Keyshare(_),
                 None,
@@ -556,13 +550,11 @@ impl E3 {
         }
     }
 
-    /// The time from which this node no longer accuses for the E3, once the chain ended it: what
-    /// its retention for accusations allows, though governance can keep a failed E3 longer.
-    fn accuses_until(&self) -> Option<UnixSecs> {
-        match self.end.as_ref()? {
-            End::Completed { evidence_until } => *evidence_until,
-            End::Failed(failure) => Some(failure.accusable_until.max(failure.at)),
-        }
+    /// The time from which the slashing manager takes no slash about the E3, if this node accuses
+    /// for it.
+    fn reporting_ends(&self) -> Option<UnixSecs> {
+        let accusations = self.accusations.as_ref().filter(|open| open.enabled());
+        accusations.map(Accusations::reporting_ends)
     }
 
     /// The checks whose deadline passed end unanswered.

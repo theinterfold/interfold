@@ -30,6 +30,7 @@ const TIMING: DkgTiming = DkgTiming {
 };
 const COMPUTE_DEADLINE: UnixSecs = 1_500;
 const DECRYPTION_DEADLINE: UnixSecs = 2_000;
+const LIFECYCLE_DEADLINE: UnixSecs = 2_500;
 const RANDOMNESS_DEADLINE: UnixSecs = 60;
 const TICKET_PRICE: U256 = U256::from_limbs([5, 0, 0, 0]);
 const KEY_COMMITMENT: B256 = B256::repeat_byte(0x99);
@@ -191,6 +192,10 @@ impl Rpc for FakeNode {
 
     async fn dkg_window(&self, _: U256, block: u64) -> Result<UnixSecs, RpcError> {
         self.read(block, |_| TIMING.window).await
+    }
+
+    async fn lifecycle_deadline(&self, _: U256, block: u64) -> Result<UnixSecs, RpcError> {
+        self.read(block, |_| LIFECYCLE_DEADLINE).await
     }
 
     async fn listed(&self, _: u64) -> Result<u64, RpcError> {
@@ -576,6 +581,7 @@ async fn a_request_carries_the_seed_its_own_transaction_fulfilled() {
         },
         committee_deadline: SEED.deadline,
         seed: Some(SEED.seed),
+        lifecycle_deadline: LIFECYCLE_DEADLINE,
     };
     let seed = ChainFact::SeedReady {
         e3: e3(),

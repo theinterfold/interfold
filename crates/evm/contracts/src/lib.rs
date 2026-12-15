@@ -126,6 +126,8 @@ sol! {
             uint256 e3Id
         ) external view returns (E3TimeoutConfig memory config);
 
+        function getE3LifecycleDeadline(uint256 e3Id) external view returns (uint256 deadline);
+
         function checkFailureCondition(
             uint256 e3Id
         ) external view returns (bool canFail, uint8 reason);

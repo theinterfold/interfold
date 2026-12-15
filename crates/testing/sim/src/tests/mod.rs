@@ -20,7 +20,10 @@ use e3_fhe_params::BfvProfile;
 use e3_protocol::{
     node::CryptoParams,
     node::{ChainFact, CommitteeSeed},
-    testing::{address, e3, ATTESTATION, COMMITTEE_DEADLINE, INTERFOLD, REQUEST, TIMING},
+    testing::{
+        address, e3, ATTESTATION, COMMITTEE_DEADLINE, INTERFOLD, LIFECYCLE_DEADLINE, REQUEST,
+        TIMING,
+    },
 };
 
 const FAULTS: Faults = Faults {
@@ -87,6 +90,7 @@ fn committee_for<J: Jobs>(params: CryptoParams, seed: u64, jobs: J) -> Sim<J> {
             request: REQUEST,
             committee_deadline: COMMITTEE_DEADLINE,
             seed: None,
+            lifecycle_deadline: LIFECYCLE_DEADLINE,
         },
     );
     sim.chain(

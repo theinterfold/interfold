@@ -93,6 +93,13 @@ pub trait Rpc {
         block: u64,
     ) -> impl Future<Output = Result<UnixSecs, RpcError>> + Send;
 
+    /// The lifecycle deadline `e3`'s request fixed.
+    fn lifecycle_deadline(
+        &self,
+        e3: U256,
+        block: u64,
+    ) -> impl Future<Output = Result<UnixSecs, RpcError>> + Send;
+
     /// How many operators the ciphernode registry lists at `block`.
     fn listed(&self, block: u64) -> impl Future<Output = Result<u64, RpcError>> + Send;
 
@@ -403,6 +410,7 @@ impl<R: Rpc> Reader<R> {
                     request,
                     committee_deadline: sortition.committee_deadline,
                     seed: sortition.seed,
+                    lifecycle_deadline: answer(rpc.lifecycle_deadline(e3.number, block)).await?,
                 };
                 (at, time, fact)
             }

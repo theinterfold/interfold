@@ -566,9 +566,16 @@ pub fn requested(block: u64, e3: E3Id) -> Input {
             request: REQUEST,
             committee_deadline: COMMITTEE_DEADLINE,
             seed: None,
+            lifecycle_deadline: LIFECYCLE_DEADLINE,
         },
     )
 }
+
+/// The request's lifecycle deadline: its decryption deadline.
+pub const LIFECYCLE_DEADLINE: UnixSecs = DECRYPTION_DEADLINE;
+
+/// The last time the slashing manager takes a slash about a requested E3.
+pub const SLASH_DEADLINE: UnixSecs = LIFECYCLE_DEADLINE + crate::accusation::REPORTING_WINDOW;
 
 pub const INTERFOLD: Address = Address::repeat_byte(0x1f);
 

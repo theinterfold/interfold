@@ -12,6 +12,7 @@ pub use crate::e3::E3;
 use crate::{
     accusation::{
         AccusationMessage, AccusationWork, AccusationWorkResult, Ballot, SignedVote, Slashing,
+        REPORTING_WINDOW,
     },
     decryption::{
         DecryptionMessage, DecryptionSignature, DecryptionWork, DecryptionWorkResult,
@@ -30,11 +31,6 @@ use alloy_primitives::{keccak256, Address, Bytes, B256, U256};
 use e3_committee::CiphernodesCommitteeSize;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-
-/// A failed E3 that may still see accusations keeps its work for this long after the failure,
-/// plus the chain's maximum vote validity: longer than the DKG and decryption windows in which
-/// peers can still accuse, plus five minutes for votes.
-const SLASHABLE_FAILURE_GRACE: UnixSecs = 24 * 60 * 60 + 5 * 60;
 
 /// How many ended E3s the node remembers, to drop late peer messages for them.
 const ENDED_MEMORY: usize = 1_024;
@@ -73,24 +69,6 @@ pub enum FailureReason {
     DecryptionTimeout,
     DecryptionInvalidShares,
     VerificationFailed,
-}
-
-impl FailureReason {
-    /// A deadline passed or the request was withdrawn; no peer acted against the protocol, so no
-    /// accusation can follow.
-    fn ends_without_slashing(self) -> bool {
-        matches!(
-            self,
-            Self::CommitteeFormationTimeout
-                | Self::DkgTimeout
-                | Self::ComputeTimeout
-                | Self::DecryptionTimeout
-                | Self::NoInputsReceived
-                | Self::ComputeProviderExpired
-                | Self::ComputeProviderFailed
-                | Self::RequesterCancelled
-        )
-    }
 }
 
 /// What a request fixed for its E3's cryptography. Every job gets it: the job runner finds the
@@ -195,7 +173,8 @@ pub enum ChainFact {
     /// whose crypto configuration this node does not support. `committee_deadline` is the
     /// registry's: the randomness deadline until it accepts randomness. `seed` is set when the
     /// registry already accepted it: a provider can fulfill inside the request's own transaction,
-    /// before `E3Requested`.
+    /// before `E3Requested`. `lifecycle_deadline` is the Interfold's for the E3, fixed by the
+    /// request, from which the slashing manager's deadline for it follows.
     E3Requested {
         e3: E3Id,
         params: CryptoParams,
@@ -204,6 +183,7 @@ pub enum ChainFact {
         request: CommitteeRequest,
         committee_deadline: UnixSecs,
         seed: Option<U256>,
+        lifecycle_deadline: UnixSecs,
     },
     /// The registry accepted the request's randomness.
     SeedReady {
@@ -1093,11 +1073,12 @@ impl Node {
                 request,
                 committee_deadline,
                 seed,
+                lifecycle_deadline,
             } => {
                 if !self.e3s.contains_key(&e3) && !self.ended.contains(&e3) {
                     let slot = request_slot(registry, self.me, &request);
-                    // The request snapshots the Interfold's slashing manager and the registry's
-                    // vote validity of now.
+                    // The request snapshots the Interfold's slashing manager, the registry's vote
+                    // validity of now, and the manager's deadline for the E3.
                     let slashing = self.slashing.get(&chain_id).map(|manager| Slashing {
                         manager: *manager,
                         validity: self
@@ -1105,6 +1086,7 @@ impl Node {
                             .get(&chain_id)
                             .copied()
                             .unwrap_or_default(),
+                        deadline: lifecycle_deadline.saturating_add(REPORTING_WINDOW),
                     });
                     let state = E3::new(
                         e3,
@@ -1195,7 +1177,7 @@ impl Node {
             ChainFact::StageChanged { e3, stage } => {
                 match (stage, self.e3s.get_mut(&e3)) {
                     (Stage::Complete, Some(state)) => {
-                        if !state.complete(now) {
+                        if !state.complete() {
                             self.end(e3);
                         }
                     }
@@ -1205,18 +1187,11 @@ impl Node {
                 }
                 Vec::new()
             }
-            ChainFact::Failed { e3, reason } => {
-                let vote_validity = self
-                    .vote_validity
-                    .get(&event.at.chain_id)
-                    .copied()
-                    .unwrap_or_default();
-                let accusable = match reason.ends_without_slashing() {
-                    true => 0,
-                    false => SLASHABLE_FAILURE_GRACE + vote_validity,
-                };
+            // The slashing manager takes slashes about the E3 until its own deadline, whatever the
+            // reason it failed.
+            ChainFact::Failed { e3, .. } => {
                 if let Some(state) = self.e3s.get_mut(&e3) {
-                    state.failed(event.time, event.time + accusable);
+                    state.failed(event.time);
                 }
                 Vec::new()
             }
@@ -1706,6 +1681,7 @@ mod tests {
                 request: CommitteeRequest { time, ..REQUEST },
                 committee_deadline: COMMITTEE_DEADLINE,
                 seed: None,
+                lifecycle_deadline: LIFECYCLE_DEADLINE,
             },
         )
     }
@@ -1726,6 +1702,7 @@ mod tests {
                 },
                 committee_deadline: COMMITTEE_DEADLINE,
                 seed: None,
+                lifecycle_deadline: LIFECYCLE_DEADLINE,
             },
         )
     }
@@ -2166,7 +2143,8 @@ mod tests {
         ));
     }
 
-    /// A check of what a member signed outlives the DKG where a bad proof is still an accusation.
+    /// A check of what a member signed outlives the DKG where a bad proof is still an accusation:
+    /// until the manager stops taking slashes about the E3.
     #[test]
     fn a_check_of_a_member_s_proof_is_owed_after_the_key_is_published() {
         let mut node = node();
@@ -2185,7 +2163,7 @@ mod tests {
         let check = member_check(node.step(0, key_from(e3(1), 1)));
         node.step(100, key_published(12, e3(1), members([1]), members([1])));
         assert!(owes(&node, &check));
-        assert_eq!(node.owed_until(&check.owing()), None);
+        assert_eq!(node.owed_until(&check.owing()), Some(SLASH_DEADLINE + 1));
     }
 
     /// Where no proof can be accused, a check ends when its verdict stops counting, answered or
@@ -2719,7 +2697,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "a125588874b9ff3a198416619b030108bbd3c1c63230e5f8ab3dd52e2f12201a"
+                    "e56ce661d341ab1f67d99fb9148ed377ba504eee60eb10e8c2db29c12112ce47"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \
@@ -2903,51 +2881,82 @@ mod tests {
         assert!(submissions(&effects).iter().any(ticket));
     }
 
-    /// Governance can keep a failed E3 for its work without end, but a check whose verdict could
-    /// accuse ends when this node stops accusing for the E3.
-    #[test]
-    fn a_check_ends_when_the_failed_e3_s_accusations_do() {
-        let mut node = node();
-        node.step(
-            0,
-            chain(
-                1,
-                ChainFact::SlashingManager {
-                    manager: address(9),
-                },
-            ),
-        );
+    /// The node accuses under the slashing manager on whose deadline the request fixed.
+    fn slashing_on(node: &mut Node) {
+        let manager = ChainFact::SlashingManager {
+            manager: address(9),
+        };
+        node.step(0, chain(1, manager));
         node.step(0, chain(2, ChainFact::VoteValidity { secs: 600 }));
-        node.step(0, requested(10, e3(1)));
-        node.step(0, finalized(11, e3(1), members([1])));
-        let check = member_check(node.step(0, key_from(e3(1), 1))).owing();
-        node.step(
-            1_000,
-            failure(1_000, e3(1), FailureReason::DkgInvalidShares),
-        );
-        let accusable_until = 1_000 + SLASHABLE_FAILURE_GRACE + 600;
-        assert_eq!(node.owed_until(&check), Some(accusable_until));
-        node.step(accusable_until, Input::Tick);
-        assert!(node.e3(&e3(1)).is_some(), "kept for governance's release");
-        assert!(!node.owes(&check));
     }
 
+    /// Governance can keep a failed E3 for its work without end, but a check whose verdict could
+    /// accuse ends when the slashing manager stops taking slashes about the E3, whatever ended it:
+    /// a member that timed the DKG out can still be accused for a proof it sent.
     #[test]
-    fn a_slashable_failure_keeps_the_e3_until_the_grace_and_vote_validity_pass() {
+    fn a_check_ends_when_the_manager_stops_taking_slashes() {
+        for reason in [FailureReason::DkgInvalidShares, FailureReason::DkgTimeout] {
+            let mut node = node();
+            slashing_on(&mut node);
+            node.step(0, requested(10, e3(1)));
+            node.step(0, finalized(11, e3(1), members([1])));
+            let check = member_check(node.step(0, key_from(e3(1), 1))).owing();
+            node.step(1_000, failure(1_000, e3(1), reason));
+            assert_eq!(
+                node.owed_until(&check),
+                Some(SLASH_DEADLINE + 1),
+                "{reason:?}"
+            );
+            node.step(SLASH_DEADLINE, Input::Tick);
+            assert!(node.owes(&check), "{reason:?}");
+            node.step(SLASH_DEADLINE + 1, Input::Tick);
+            assert!(node.e3(&e3(1)).is_some(), "kept for governance's release");
+            assert!(!node.owes(&check), "{reason:?}");
+        }
+    }
+
+    /// A failing verdict accuses up to the check's deadline, and one that arrives at it is
+    /// dropped though no tick passed the deadline first.
+    #[test]
+    fn a_failing_verdict_at_its_check_s_deadline_accuses_no_one() {
         let mut node = node();
-        node.step(0, chain(9, ChainFact::VoteValidity { secs: 600 }));
+        slashing_on(&mut node);
         node.step(0, requested(10, e3(1)));
-        node.step(
-            1_000,
-            failure(1_000, e3(1), FailureReason::DkgInvalidShares),
-        );
-        let deadline = 1_000 + SLASHABLE_FAILURE_GRACE + 600;
-        assert_eq!(node.next_deadline(), Some(deadline));
-        node.step(deadline - 1, Input::Tick);
-        assert!(node.e3(&e3(1)).is_some());
-        node.step(deadline, Input::Tick);
+        node.step(0, finalized(11, e3(1), members([1])));
+        node.step(0, key_from(e3(1), 1));
+        let signs = |effects: &[Effect]| effects.iter().any(|e| matches!(e, Effect::Sign(_)));
+        let failed = || key_failed(e3(1), 1, B256::repeat_byte(0xd1));
+        assert!(signs(&node.clone().step(SLASH_DEADLINE, failed())));
+        let effects = node.step(SLASH_DEADLINE + 1, failed());
+        assert!(!signs(&effects), "{effects:?}");
+    }
+
+    /// A failed E3 whose committee the node accuses for stays, settled and released, until the
+    /// manager stops taking slashes about it, whatever ended it. One that failed before its
+    /// committee formed has no proof to accuse and ends with the failure.
+    #[test]
+    fn a_failed_e3_stays_while_the_manager_takes_slashes() {
+        for reason in [FailureReason::DkgInvalidShares, FailureReason::DkgTimeout] {
+            let mut node = node();
+            slashing_on(&mut node);
+            node.step(0, requested(10, e3(1)));
+            node.step(0, finalized(11, e3(1), members([1])));
+            node.step(1_000, failure(20, e3(1), reason));
+            node.step(1_000, chain(30, ChainFact::FailureSettled { e3: e3(1) }));
+            node.step(1_000, chain(31, released(e3(1))));
+            assert_eq!(node.next_deadline(), Some(SLASH_DEADLINE + 1), "{reason:?}");
+            node.step(SLASH_DEADLINE, Input::Tick);
+            assert!(node.e3(&e3(1)).is_some(), "{reason:?}");
+            node.step(SLASH_DEADLINE + 1, Input::Tick);
+            assert!(node.e3(&e3(1)).is_none(), "{reason:?}");
+            assert_eq!(node.next_deadline(), None);
+        }
+        let mut node = node();
+        slashing_on(&mut node);
+        node.step(0, requested(10, e3(1)));
+        node.step(1_000, failure(20, e3(1), FailureReason::DkgInvalidShares));
+        node.step(1_000, Input::Tick);
         assert!(node.e3(&e3(1)).is_none());
-        assert_eq!(node.next_deadline(), None);
     }
 
     #[test]

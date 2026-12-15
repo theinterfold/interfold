@@ -71,8 +71,9 @@ pub(crate) enum Decoded {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PendingRead {
     /// `E3Requested`, with the parts its transaction logged: the ticket price the registry froze,
-    /// and the committee seed if the registry already accepted it. `CommitteeRequested`, which
-    /// would carry the price, is declared but never emitted.
+    /// the lifecycle deadline the Interfold fixed, and the committee seed if the registry already
+    /// accepted it. `CommitteeRequested`, which would carry the price, is declared but never
+    /// emitted.
     Request {
         at: LogPosition,
         time: UnixSecs,

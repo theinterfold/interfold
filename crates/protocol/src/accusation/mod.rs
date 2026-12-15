@@ -20,12 +20,18 @@ use alloy_primitives::{keccak256, Address, Bytes, B256, U256};
 use alloy_sol_types::{SolStruct, SolValue};
 use serde::{Deserialize, Serialize};
 
-/// What an E3's request snapshotted for slashing: the manager whose domain votes sign under, and
-/// the longest window a vote may sign, zero when accusations are off.
+/// The slashing manager's `ACCUSATION_REPORTING_WINDOW`: it takes slashes about an E3 until this
+/// long after the E3's lifecycle deadline, whatever ended the E3.
+pub const REPORTING_WINDOW: UnixSecs = 24 * 60 * 60;
+
+/// What an E3's request snapshotted for slashing: the manager whose domain votes sign under, the
+/// longest window a vote may sign, zero when accusations are off, and the manager's
+/// `slashSubmissionDeadline`, the last time it takes a slash about the E3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slashing {
     pub manager: Address,
     pub validity: UnixSecs,
+    pub deadline: UnixSecs,
 }
 
 /// What a check of a member's message found.

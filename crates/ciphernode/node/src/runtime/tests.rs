@@ -85,6 +85,10 @@ impl Rpc for Chain {
         unreachable!("no log asks for it")
     }
 
+    async fn lifecycle_deadline(&self, _: U256, _: u64) -> Result<UnixSecs, RpcError> {
+        unreachable!("no log asks for it")
+    }
+
     async fn listed(&self, _: u64) -> Result<u64, RpcError> {
         if self.listed_asked.fetch_add(1, Ordering::SeqCst) < self.listed_failures {
             return Err(RpcError("the count is not served".into()));
