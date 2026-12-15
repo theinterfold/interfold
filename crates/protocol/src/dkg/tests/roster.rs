@@ -6,7 +6,10 @@
 
 use super::*;
 use crate::{
-    accusation::{accusation_id, AccusationMessage, AccusationWorkResult, SignedVote, Vote},
+    accusation::{
+        accusation_id, AccusationMessage, AccusationWorkResult, Fault, SignedVote, Verdict, Vote,
+    },
+    dkg::DkgWorkResult,
     node::{ChainFact, JobDone, Note, Noted, WorkResult},
     proof::{ProofType, SignedProof},
 };
@@ -506,9 +509,8 @@ fn an_expelled_aggregator_hands_over_at_once() {
     assert_eq!(accepted(&node), Some(members(&[second, third])));
 }
 
-/// Operator `me` after it dealt and verified every other member's shares, on a chain that takes
-/// accusations.
-fn accusing(me: u64) -> Node {
+/// Operator `me` after it dealt its shares, on a chain that takes accusations.
+fn dealt_accusing(me: u64) -> Node {
     let mut node = Node::new(address(me));
     node.step(0, chain(2, ChainFact::SlashingManager { manager: MANAGER }));
     node.step(0, chain(3, ChainFact::VoteValidity { secs: 600 }));
@@ -521,6 +523,13 @@ fn accusing(me: u64) -> Node {
     }
     let effects = node.step(NOW, shares_made(e3(1), own_shares(&others(me))));
     node.step(NOW, sign(me, signing(&effects)));
+    node
+}
+
+/// Operator `me` after it dealt and verified every other member's shares, on a chain that takes
+/// accusations.
+fn accusing(me: u64) -> Node {
+    let mut node = dealt_accusing(me);
     for n in others(me) {
         node.step(NOW, shares_from(e3(1), n, me));
         node.step(NOW, shares_checked(e3(1), n, true));
@@ -644,4 +653,72 @@ fn a_roster_needs_every_pair_of_its_dealers_to_name_each_other() {
     assert!(rosters_sent(&effects).is_empty());
     let effects = node.step(NOW, ready(third, &[first, second, third], first));
     assert_eq!(rosters_sent(&effects), vec![members(&[first, third])]);
+}
+
+/// A shares check still out when the node restarts, and answered only after the roster formed
+/// without its dealer and the key is out, accuses the dealer once, with the C1 the dealer signed.
+/// The roster stays as it was.
+#[test]
+fn a_failing_c1_found_after_a_restart_and_the_key_accuses_once_with_the_dealer_s_proof() {
+    let [first, second, third] = ordered();
+    let mut node = dealt_accusing(second);
+    node.step(NOW, shares_from(e3(1), first, second));
+    node.step(NOW, shares_checked(e3(1), first, true));
+    let shares = shares_from(e3(1), third, second);
+    let Input::Peer(PeerMessage {
+        body: Body::Dkg(DkgMessage::Shares(sent)),
+        ..
+    }) = &shares
+    else {
+        unreachable!("shares_from builds shares");
+    };
+    let c1 = sent.c1.clone();
+    node.step(NOW, shares);
+
+    let mut node: Node = bincode::deserialize(&bincode::serialize(&node).unwrap()).unwrap();
+    let later = SHARE_CHECKPOINT;
+    node.step(later, Input::Tick);
+    node.step(later, ready(first, &[first, second], second));
+    node.step(later, roster(first, &[first, second], second));
+    assert_eq!(accepted(&node), Some(members(&[first, second])));
+    node.step(
+        later,
+        key_published(20, e3(1), committee(), members(&[first, second])),
+    );
+
+    let failed = Input::Job(JobDone {
+        e3: e3(1),
+        result: WorkResult::Dkg(DkgWorkResult::SharesChecked {
+            dealer: address(third),
+            verdict: Verdict::Fails(Fault {
+                proof_type: ProofType::C1PkGeneration,
+                proof: c1.proof.clone(),
+                data_hash: B256::repeat_byte(0xd3),
+            }),
+        }),
+    });
+    let effects = node.step(later, failed.clone());
+    let effects = node.step(later, sign(second, signing(&effects)));
+    let accusations: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Gossip(PeerMessage {
+                body:
+                    Body::Accusation(AccusationMessage::Accuse {
+                        accused,
+                        proof_type,
+                        proof,
+                        ..
+                    }),
+                ..
+            }) => Some((*accused, *proof_type, proof.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        accusations,
+        [(address(third), ProofType::C1PkGeneration, c1)]
+    );
+    assert_eq!(accepted(&node), Some(members(&[first, second])));
+    assert!(node.step(later, failed).is_empty());
 }
