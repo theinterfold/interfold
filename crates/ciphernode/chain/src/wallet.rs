@@ -85,6 +85,9 @@ struct Pending {
     /// The hash of the call's target and data; none for the empty transaction that frees the
     /// nonce.
     call: Option<B256>,
+    /// The highest fees of the sends at this nonce that a chain node may still hold, which a
+    /// replacement must beat; a later send at lower fees, as one capped by the balance, does not
+    /// lower them.
     #[serde(with = "fees")]
     fees: Eip1559Estimation,
     /// When it was sent last, in Unix seconds.
@@ -122,9 +125,22 @@ impl Unmined {
     }
 
     /// Keeps a send before its broadcast. It counts only once the file holds it for good, so a
-    /// broadcast is never made that a restart would not know.
-    fn insert(&mut self, nonce: u64, pending: Pending) -> io::Result<()> {
-        if self.sends.get(&nonce) == Some(&pending) {
+    /// broadcast is never made that a restart would not know. A send at a kept nonce replaces the
+    /// earlier one, which a chain node may still hold, so the record keeps the higher of each fee.
+    fn insert(&mut self, nonce: u64, mut pending: Pending) -> io::Result<()> {
+        if let Some(earlier) = self.sends.get(&nonce) {
+            pending.fees = Eip1559Estimation {
+                max_fee_per_gas: pending
+                    .fees
+                    .max_fee_per_gas
+                    .max(earlier.fees.max_fee_per_gas),
+                max_priority_fee_per_gas: pending
+                    .fees
+                    .max_priority_fee_per_gas
+                    .max(earlier.fees.max_priority_fee_per_gas),
+            };
+        }
+        if self.sends.get(&nonce) == Some(&pending) && !self.behind {
             return Ok(());
         }
         let mut sends = self.sends.clone();
@@ -324,15 +340,24 @@ impl<P: Provider + WalletProvider> Wallet<P> {
             self.provider.estimate_gas(request.clone()).into_future(),
         )
         .map_err(RpcError::new)?;
+        let ceiling = ceiling(balance, gas);
         let fees = replacement(
             Sent {
                 nonce,
                 fees: earlier.fees,
             },
             estimate,
-            ceiling(balance, gas),
+            ceiling,
         )
         .fees;
+        // Decided before the send is kept, as for any send.
+        if fees.max_fee_per_gas > ceiling {
+            warn!(
+                nonce,
+                "the balance cannot pay to free a nonce; the next pass tries again"
+            );
+            return Ok(());
+        }
         let request = request
             .with_max_fee_per_gas(fees.max_fee_per_gas)
             .with_max_priority_fee_per_gas(fees.max_priority_fee_per_gas);
@@ -856,6 +881,21 @@ mod tests {
             replacement(earlier, fees(500, 50), u128::MAX).fees,
             fees(500, 50)
         );
+    }
+
+    /// A replacement capped below the transaction a chain node may still hold, whose refusal never
+    /// reached this process, must not lower the fees the next replacement has to beat.
+    #[test]
+    fn a_capped_replacement_keeps_the_fees_it_must_beat() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unmined.json");
+        let mut unmined = Unmined::open(path.clone()).unwrap();
+        unmined.insert(7, stuck(100)).unwrap();
+        unmined.insert(7, stuck(70)).unwrap();
+        let call = B256::repeat_byte(1);
+        assert_eq!(unmined.of(&call).unwrap().1.fees.max_fee_per_gas, 100);
+        let reopened = Unmined::open(path).unwrap();
+        assert_eq!(reopened.of(&call).unwrap().1.fees.max_fee_per_gas, 100);
     }
 
     /// The raise stops at what the balance pays, and never goes below the market.
