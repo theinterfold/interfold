@@ -348,3 +348,97 @@ fn keys(prover: &ZkProver, config: &Configs) -> Result<[VkArtifacts; 2]> {
         child_key(prover, config, CircuitName::DecryptedSharesAggregation)?,
     ])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use e3_committee::CiphernodesCommitteeSize;
+    use e3_fhe_params::BfvProfile;
+
+    fn field(value: u8) -> Field {
+        let mut field = [0; 32];
+        field[31] = value;
+        field
+    }
+
+    /// A Minimum C6 row by `owner` with roster H = [0, 2], each value distinct so a row
+    /// read from the wrong column cannot match by chance.
+    fn row(owner: u8) -> Vec<Field> {
+        let row = usize::from(owner == 2);
+        vec![
+            field(11),
+            field(12),
+            field(owner),
+            field(0),
+            field(2),
+            field(15),
+            field(16),
+            field(20 + row as u8),
+            field(30 + row as u8),
+            field(40),
+            field(50),
+            field(60),
+        ]
+    }
+
+    fn signals(config: &Configs, row: &[Field]) -> Option<PublicSignals> {
+        let bytes = row.concat();
+        PublicSignals::decode(config, CircuitName::ThresholdShareDecryption, &bytes).ok()
+    }
+
+    /// Each value the plan names, in its own position; the share's own commitment is not one.
+    #[test]
+    fn a_c6_row_matches_only_the_plan_it_was_made_for() {
+        let config = Configs::for_profile(
+            BfvProfile::SyncDecInsecure64,
+            CiphernodesCommitteeSize::Minimum,
+        )
+        .unwrap();
+        let roster = [0, 2];
+        let sk_commitments = [field(20), field(21)];
+        let key_bundles = [field(30), field(31)];
+        let plan = DecryptionPlan {
+            binding: [11, 12],
+            domain: [15, 16],
+            roster: &roster,
+            sk_commitments: &sk_commitments,
+            key_bundles: &key_bundles,
+            ciphertext_commitment: field(40),
+            c0_commitment: field(60),
+        };
+        let mut changed_fields = std::collections::BTreeSet::new();
+        for owner in [0, 2] {
+            let row = row(owner);
+            let owner = u32::from(owner);
+            let signals_of = |row: &[Field]| signals(&config, row).unwrap();
+            assert!(plan.matches_c6(&config, owner, &signals_of(&row)));
+            assert!(!plan.matches_c6(&config, 2 - owner, &signals_of(&row)));
+            for index in 0..row.len() {
+                // Committee IDs keep to the committee; a row the decoder refuses never gets here.
+                let values: Vec<u8> = match index {
+                    2..=4 => (0..3).collect(),
+                    _ => vec![row[index][31] + 100],
+                };
+                let changed = values
+                    .into_iter()
+                    .map(field)
+                    .filter(|value| *value != row[index])
+                    .find_map(|value| {
+                        let mut changed = row.clone();
+                        changed[index] = value;
+                        signals(&config, &changed)
+                    });
+                let Some(changed) = changed else { continue };
+                changed_fields.insert(index);
+                let names_the_plan = index != 10;
+                assert_eq!(
+                    plan.matches_c6(&config, owner, &changed),
+                    !names_the_plan,
+                    "owner {owner}, field {index}"
+                );
+            }
+        }
+        assert_eq!(changed_fields.len(), row(0).len());
+        assert!(!plan.matches_c6(&config, 1, &signals(&config, &row(0)).unwrap()));
+    }
+}
