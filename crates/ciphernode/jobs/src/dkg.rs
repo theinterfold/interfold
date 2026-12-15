@@ -41,7 +41,7 @@ use e3_trbfv::{
         SharedSecret,
     },
 };
-use e3_zk_config::{CircuitName, CircuitVariant, DkgInputType};
+use e3_zk_config::{CircuitName, DkgInputType};
 use e3_zk_prover::{
     extract_node_fold_agg_commits, generate_nodes_fold_step, nodes_fold_step_len,
     prove_dkg_aggregation, prove_node_dkg_fold, DkgAggregationInput, DkgShareDecryptionCircuit,
@@ -823,7 +823,9 @@ impl<B: Blobs> Jobs<'_, B> {
         };
         let (work, artifacts) = (self.work("fold"), self.artifacts(params)?);
         let fold = prover
-            .proving(|zk| prove_node_dkg_fold(zk, &input, &work, &artifacts))?
+            .proving(params, CircuitName::NodeFold, |zk| {
+                prove_node_dkg_fold(zk, &input, &work, &artifacts)
+            })?
             .proof;
         let (_, commits) =
             extract_node_fold_agg_commits(&fold, size.n, size.h, rows).map_err(JobError::crypto)?;
@@ -944,7 +946,7 @@ impl<B: Blobs> Jobs<'_, B> {
             self.work(&format!("roster-fold-{first}")),
             self.artifacts(params)?,
         );
-        let folded = prover.proving(|zk| {
+        let folded = prover.proving(params, CircuitName::NodesFold, |zk| {
             generate_nodes_fold_step(
                 zk,
                 &folds,
@@ -1002,10 +1004,9 @@ impl<B: Blobs> Jobs<'_, B> {
             public_key: key,
             pk0_shares,
         };
-        // C5 takes the variant the DKG aggregation verifies inside it.
-        let work = self.work("c5");
-        let c5 = prover.proving(|zk| {
-            let variant = CircuitVariant::Default;
+        let (work, circuit) = (self.work("c5"), CircuitName::PkAggregation);
+        let c5 = prover.proving(params, circuit, |zk| {
+            let variant = proofs::variant(circuit);
             PkAggregationCircuit.prove_with_variant(zk, &c5_config, &c5, &work, variant, &artifacts)
         })?;
         let folds = folds
@@ -1025,7 +1026,7 @@ impl<B: Blobs> Jobs<'_, B> {
             committee_addresses: committee,
         };
         let (work, artifacts) = (self.work("dkg"), self.artifacts(params)?);
-        let proof = prover.proving(|zk| {
+        let proof = prover.proving(params, CircuitName::DkgAggregator, |zk| {
             prove_dkg_aggregation(zk, &input, &work, &artifacts, params.committee_size)
         })?;
         let proof = proofs::store(&self.blobs, &proof)?;

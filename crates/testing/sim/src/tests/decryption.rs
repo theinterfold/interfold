@@ -43,34 +43,44 @@ fn a_stalled_e3_is_failed_and_settled_and_every_node_lets_it_go() {
     }
 }
 
-#[test]
-fn the_committee_decrypts_one_plaintext_and_every_node_sees_the_e3_complete() {
-    for size in [
-        CiphernodesCommitteeSize::Minimum,
-        CiphernodesCommitteeSize::Micro,
-    ] {
-        for seed in 0..16 {
-            let mut sim = committee(size, seed);
-            sim.run_until(DECRYPTION_DEADLINE);
-            let case = format!("{size:?} seed {seed}");
-            let plaintexts: BTreeSet<_> = sim
-                .submissions()
-                .iter()
-                .filter_map(|submission| match &submission.transaction {
-                    Transaction::PublishPlaintext(publication) => Some(publication.plaintext),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(plaintexts.len(), 1, "{case}: one plaintext");
-            for (index, node) in sim.nodes().iter().enumerate() {
-                assert_eq!(node.node(), node.shadow(), "{case} node {index}");
-                assert!(
-                    node.node().e3(&e3(1)).is_none(),
-                    "{case} node {index}: ended"
-                );
-            }
+/// Each committee publishes one plaintext over `seeds` runs, and every node ends the E3 as its
+/// shadow does.
+fn decrypts_once(size: CiphernodesCommitteeSize, seeds: u64) {
+    for seed in 0..seeds {
+        let mut sim = committee(size, seed);
+        sim.run_until(DECRYPTION_DEADLINE);
+        let case = format!("{size:?} seed {seed}");
+        let plaintexts: BTreeSet<_> = sim
+            .submissions()
+            .iter()
+            .filter_map(|submission| match &submission.transaction {
+                Transaction::PublishPlaintext(publication) => Some(publication.plaintext),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plaintexts.len(), 1, "{case}: one plaintext");
+        for (index, node) in sim.nodes().iter().enumerate() {
+            assert_eq!(node.node(), node.shadow(), "{case} node {index}");
+            assert!(
+                node.node().e3(&e3(1)).is_none(),
+                "{case} node {index}: ended"
+            );
         }
     }
+}
+
+#[test]
+fn the_committee_decrypts_one_plaintext_and_every_node_sees_the_e3_complete() {
+    decrypts_once(CiphernodesCommitteeSize::Minimum, 16);
+    decrypts_once(CiphernodesCommitteeSize::Micro, 16);
+    decrypts_once(CiphernodesCommitteeSize::Small, 4);
+}
+
+/// A Medium committee of 45 takes minutes to simulate in a debug build.
+#[test]
+#[ignore = "slow: run with --ignored"]
+fn a_medium_committee_decrypts_one_plaintext() {
+    decrypts_once(CiphernodesCommitteeSize::Medium, 2);
 }
 
 /// The same run with the real job runners: the committee's key, shares, and decryption are real

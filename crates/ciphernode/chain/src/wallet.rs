@@ -56,6 +56,21 @@ struct Nonces {
     suspects: BTreeSet<u64>,
 }
 
+impl Nonces {
+    /// Undoes a send the chain node refused, which never ran: a new send frees its nonce, and a
+    /// replacement leaves the transaction it was to replace as it was, fees included, so the next
+    /// replacement raises them from what the chain has.
+    fn refused(&mut self, nonce: u64, call: &B256, replaced: Option<Pending>) -> io::Result<()> {
+        match replaced {
+            Some(earlier) => self.unmined.insert(nonce, earlier),
+            None => {
+                self.sent.remove(&nonce);
+                self.unmined.landed(nonce, call)
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Sent {
     nonce: u64,
@@ -439,6 +454,12 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
                     Sent { nonce, fees }
                 }
             };
+            // Decided before the send is kept: a call the chain would refuse leaves no trace.
+            let affordable = balance / U256::from(send.fees.max_fee_per_gas.max(1));
+            let affordable = u64::try_from(affordable).unwrap_or(u64::MAX);
+            let gas = call
+                .gas_limit(estimate, affordable)
+                .map_err(RpcError::new)?;
             nonces.sent.insert(send.nonce, Instant::now());
             let unmined = Pending {
                 call: Some(key),
@@ -451,11 +472,9 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
                 .unmined
                 .insert(send.nonce, unmined)
                 .map_err(RpcError::new)?;
-            let affordable = balance / U256::from(send.fees.max_fee_per_gas.max(1));
-            let affordable = u64::try_from(affordable).unwrap_or(u64::MAX);
             let request = self
                 .request(call)
-                .with_gas_limit(call.gas_limit(estimate, affordable))
+                .with_gas_limit(gas)
                 .with_max_fee_per_gas(send.fees.max_fee_per_gas)
                 .with_max_priority_fee_per_gas(send.fees.max_priority_fee_per_gas)
                 .with_chain_id(self.chain_id)
@@ -464,11 +483,10 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
                 Ok(pending) => (send.nonce, pending),
                 Err(error) => {
                     let error = alloy::contract::Error::TransportError(error);
-                    if broadcast_refused(&error) && replaced.is_none() {
-                        nonces.sent.remove(&send.nonce);
+                    if broadcast_refused(&error) {
+                        let earlier = replaced.map(|(_, earlier)| earlier);
                         nonces
-                            .unmined
-                            .landed(send.nonce, &key)
+                            .refused(send.nonce, &key, earlier)
                             .map_err(RpcError::new)?;
                     }
                     return Err(RpcError::new(error));
@@ -687,6 +705,39 @@ mod tests {
         assert_eq!(reopened.of(&call), Some((7, sent)));
         reopened.forget_mined(8).unwrap();
         assert_eq!(Unmined::open(path).unwrap().of(&call), None);
+    }
+
+    /// A refused send never ran. A new one frees its nonce; a refused replacement keeps the fees
+    /// of the transaction still waiting, so the next one does not raise them twice.
+    #[test]
+    fn a_refused_send_leaves_the_kept_sends_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut nonces = Nonces {
+            sent: BTreeMap::new(),
+            unmined: Unmined::open(dir.path().join("unmined.json")).unwrap(),
+            suspects: BTreeSet::new(),
+        };
+        let call = B256::repeat_byte(1);
+        let pending = |fee| Pending {
+            call: Some(call),
+            fees: fees(fee, 10),
+            at: 1_000,
+        };
+        nonces.unmined.insert(7, pending(100)).unwrap();
+        nonces.unmined.insert(7, pending(126)).unwrap();
+        nonces.refused(7, &call, Some(pending(100))).unwrap();
+        assert_eq!(nonces.unmined.of(&call), Some((7, pending(100))));
+
+        let other = B256::repeat_byte(2);
+        nonces.sent.insert(8, Instant::now());
+        let new = Pending {
+            call: Some(other),
+            ..pending(100)
+        };
+        nonces.unmined.insert(8, new).unwrap();
+        nonces.refused(8, &other, None).unwrap();
+        assert!(!nonces.sent.contains_key(&8));
+        assert!(!nonces.unmined.sends.contains_key(&8));
     }
 
     /// Nodes refuse a replacement that raises either fee by less than a tenth.

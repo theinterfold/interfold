@@ -221,3 +221,60 @@ async fn a_kept_abandoned_transaction_is_replaced_by_the_empty_one() {
         .collect();
     assert_eq!(mined, [(0, Some(account))]);
 }
+
+/// The gas limit of the last transaction the chain node mined.
+async fn mined_gas_limit(provider: &impl Provider) -> u64 {
+    use alloy::{consensus::Transaction as _, eips::BlockNumberOrTag};
+    let block = provider
+        .get_block_by_number(BlockNumberOrTag::Latest)
+        .full()
+        .await
+        .unwrap()
+        .unwrap();
+    let transactions = block.transactions.as_transactions().unwrap();
+    transactions.last().unwrap().gas_limit()
+}
+
+/// A call goes out with its headroom over the estimate.
+#[tokio::test]
+async fn a_call_is_sent_with_its_headroom() {
+    let anvil = Anvil::new().spawn();
+    let signer: PrivateKeySigner = anvil.keys()[0].clone().into();
+    let provider = ProviderBuilder::new()
+        .wallet(EthereumWallet::from(signer))
+        .connect_http(anvil.endpoint_url());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unmined.json");
+    let wallet = Wallet::new(provider.clone(), anvil.chain_id(), 0, path).unwrap();
+    let call = Call {
+        headroom: 25,
+        ..call(1)
+    };
+    assert!(wallet.send(&call, 100_000).await.unwrap());
+    assert_eq!(mined_gas_limit(&provider).await, 125_000);
+}
+
+/// An account that pays the estimate but not all of the headroom still sends, with what it pays.
+#[tokio::test]
+async fn a_call_s_headroom_stays_within_the_balance() {
+    let anvil = Anvil::new().spawn();
+    let signer: PrivateKeySigner = anvil.keys()[0].clone().into();
+    let account = signer.address();
+    let provider = ProviderBuilder::new()
+        .wallet(EthereumWallet::from(signer))
+        .connect_http(anvil.endpoint_url());
+    let fees = provider.estimate_eip1559_fees().await.unwrap();
+    provider
+        .anvil_set_balance(account, U256::from(fees.max_fee_per_gas * 110_000))
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unmined.json");
+    let wallet = Wallet::new(provider.clone(), anvil.chain_id(), 0, path).unwrap();
+    let call = Call {
+        headroom: 25,
+        ..call(1)
+    };
+    assert!(wallet.send(&call, 100_000).await.unwrap());
+    assert_eq!(mined_gas_limit(&provider).await, 110_000);
+}

@@ -7,7 +7,7 @@
 //! The DKG at the node boundary: inputs in, effects and DKG state out. The committee is
 //! Minimum: operators 1, 2, and ME, with H = 2.
 
-mod aggregation;
+pub(crate) mod aggregation;
 mod decryption_key;
 mod keys;
 mod roster;

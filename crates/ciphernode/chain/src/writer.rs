@@ -84,14 +84,34 @@ pub struct Call {
     pub headroom: u64,
 }
 
+/// Why the chain would refuse a call at its estimate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum GasError {
+    #[error("the call needs {0} gas, over the {MAX_TRANSACTION_GAS} one transaction may use")]
+    OverCap(u64),
+    #[error("the call needs {needed} gas, and the account's balance pays for {affordable}")]
+    Unaffordable { needed: u64, affordable: u64 },
+}
+
 impl Call {
     /// The gas limit for the call at `estimate`: the estimate and its headroom, but no more than one
-    /// transaction may use or the account can pay (`affordable`). It is never below the estimate,
-    /// so a call that fits its estimate still goes out.
-    pub fn gas_limit(&self, estimate: u64, affordable: u64) -> u64 {
+    /// transaction may use or the account can pay for (`affordable`). A call whose estimate alone
+    /// passes either is not sent, as the chain would refuse it.
+    pub fn gas_limit(&self, estimate: u64, affordable: u64) -> Result<u64, GasError> {
+        if estimate > MAX_TRANSACTION_GAS {
+            return Err(GasError::OverCap(estimate));
+        }
+        if estimate > affordable {
+            return Err(GasError::Unaffordable {
+                needed: estimate,
+                affordable,
+            });
+        }
         let headroom = estimate.saturating_mul(self.headroom) / 100;
-        let cap = MAX_TRANSACTION_GAS.min(affordable);
-        estimate.saturating_add(headroom).min(cap).max(estimate)
+        Ok(estimate
+            .saturating_add(headroom)
+            .min(MAX_TRANSACTION_GAS)
+            .min(affordable))
     }
 }
 

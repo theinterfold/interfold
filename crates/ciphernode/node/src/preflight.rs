@@ -18,7 +18,7 @@ use alloy::providers::{Provider, RootProvider};
 use alloy_primitives::Address;
 use e3_chain::{standing, Contracts, Release, Standing};
 use e3_evm_contracts::{ICiphernodeRegistry, IInterfold};
-use e3_jobs::{Circuits, Proofs};
+use e3_jobs::{Circuits, ProofLimits, Proofs};
 use e3_zk_prover::{SetupStatus, ZkBackend, ZkProver};
 use std::{collections::BTreeSet, fmt::Display, future::Future, time::Duration};
 use tokio::time::Instant;
@@ -245,11 +245,12 @@ async fn proofs(config: &Config, deadline: Instant) -> anyhow::Result<(Proofs, u
             status => return Err(Refused::ProverNotReady(format!("{status:?}")).into()),
         }
     }
-    let circuits = Circuits::new(
-        ZkProver::new(&backend),
-        capacity.proofs,
-        capacity.bb_threads,
-    )?;
+    let limits = ProofLimits {
+        places: capacity.proofs,
+        threads: capacity.bb_threads,
+        memory: capacity.proof_memory,
+    };
+    let circuits = Circuits::new(ZkProver::new(&backend), limits)?;
     Ok((
         Proofs::Circuits(Box::new(circuits)),
         capacity.threads,

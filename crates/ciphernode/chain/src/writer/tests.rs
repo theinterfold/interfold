@@ -85,7 +85,7 @@ impl Account for FakeAccount {
         let mut script = self.0.lock().unwrap();
         script
             .sent
-            .push((call.clone(), call.gas_limit(estimate, u64::MAX)));
+            .push((call.clone(), call.gas_limit(estimate, u64::MAX).unwrap()));
         Ok(script.sends.pop_front().unwrap_or(true))
     }
 
@@ -193,32 +193,42 @@ fn a_gas_limit_adds_the_call_s_headroom_without_overflow() {
         headroom,
         ..acknowledgement()
     };
-    assert_eq!(call(25).gas_limit(329_878, u64::MAX), 412_347);
-    assert_eq!(call(100).gas_limit(329_878, u64::MAX), 659_756);
-    assert_eq!(call(25).gas_limit(u64::MAX, u64::MAX), u64::MAX);
+    assert_eq!(call(25).gas_limit(329_878, u64::MAX), Ok(412_347));
+    assert_eq!(call(100).gas_limit(329_878, u64::MAX), Ok(659_756));
+    assert_eq!(call(100).gas_limit(1 << 23, u64::MAX), Ok(1 << 24));
 }
 
 /// EIP-7825: 14M and its quarter would pass the 2^24 cap, so the headroom stops there. An
-/// estimate above the cap still goes out as it is: the chain decides.
+/// estimate above the cap is not sent, as the chain would refuse it.
 #[test]
 fn a_gas_limit_stays_under_the_transaction_cap() {
     let call = Call {
         headroom: 25,
         ..acknowledgement()
     };
-    assert_eq!(call.gas_limit(14_000_000, u64::MAX), 1 << 24);
-    assert_eq!(call.gas_limit(17_000_000, u64::MAX), 17_000_000);
+    assert_eq!(call.gas_limit(14_000_000, u64::MAX), Ok(1 << 24));
+    assert_eq!(
+        call.gas_limit(17_000_000, u64::MAX),
+        Err(GasError::OverCap(17_000_000))
+    );
 }
 
-/// An account that pays the estimate but not all of the headroom still sends, with what it pays.
+/// An account that pays the estimate but not all of the headroom still sends, with what it pays;
+/// one that cannot pay the estimate does not send.
 #[test]
 fn a_gas_limit_stays_within_what_the_account_pays() {
     let call = Call {
         headroom: 25,
         ..acknowledgement()
     };
-    assert_eq!(call.gas_limit(100_000, 110_000), 110_000);
-    assert_eq!(call.gas_limit(100_000, 90_000), 100_000);
+    assert_eq!(call.gas_limit(100_000, 110_000), Ok(110_000));
+    assert_eq!(
+        call.gas_limit(100_000, 90_000),
+        Err(GasError::Unaffordable {
+            needed: 100_000,
+            affordable: 90_000
+        })
+    );
 }
 
 #[tokio::test]

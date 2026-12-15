@@ -28,6 +28,8 @@ pub(crate) struct Capacity {
     pub(crate) threads: usize,
     /// Threads each `bb` may use, so running proofs together stay within the threads.
     pub(crate) bb_threads: usize,
+    /// Memory for proofs: the machine's less what the node keeps, where its limit is known.
+    pub(crate) proof_memory: Option<u64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -84,6 +86,7 @@ fn capacity_of(
         proofs,
         threads,
         bb_threads: (threads / proofs).max(1),
+        proof_memory: memory.map(|bytes| bytes.saturating_sub(RESERVE_BYTES)),
     })
 }
 
@@ -176,6 +179,15 @@ mod tests {
         assert_eq!(capacity.threads, 10);
         assert_eq!(capacity.bb_threads, 5);
         assert_eq!(capacity_of(1, 8, 4, None).unwrap().threads, 1);
+    }
+
+    /// Proofs may use the memory the node does not keep, which decides whether a proof larger
+    /// than a place fits.
+    #[test]
+    fn proofs_get_the_memory_the_node_does_not_keep() {
+        let memory = |limit| capacity_of(1, 2, 12, limit).unwrap().proof_memory;
+        assert_eq!(memory(Some(20 * GIB)), Some(16 * GIB));
+        assert_eq!(memory(None), None);
     }
 
     /// A container's limit lives in its own cgroup's folder, under cgroup v2 or v1.

@@ -21,7 +21,7 @@ mod trbfv;
 
 pub use e3_blobs::{BlobStore, Blobs, E3Blobs, MemoryBlobs};
 pub use e3_zk_prover::Cancel;
-pub use proofs::{Circuits, Proofs};
+pub use proofs::{Circuits, Hold, ProofLimits, Proofs};
 #[cfg(any(test, feature = "testing"))]
 pub use requester::encrypt;
 pub use trbfv::{crypto_configs, profile};
@@ -140,6 +140,15 @@ impl<S: BlobStore> JobRunner<S> {
             Proofs::Circuits(circuits) => circuits.close(e3),
             #[cfg(any(test, feature = "testing"))]
             Proofs::Placeholder => Ok(()),
+        }
+    }
+
+    /// What `job` holds of the node's proof places while it runs, if it makes proofs.
+    pub fn hold(&self, job: &Job) -> Hold {
+        match &self.proofs {
+            Proofs::Circuits(_) => Circuits::hold(job),
+            #[cfg(any(test, feature = "testing"))]
+            Proofs::Placeholder => Hold::Place,
         }
     }
 

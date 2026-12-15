@@ -34,7 +34,7 @@ use e3_trbfv::{
     helpers::try_poly_pb_from_bytes,
 };
 use e3_utils::utility_types::ArcBytes;
-use e3_zk_config::{CircuitName, CircuitVariant, MAX_MSG_NON_ZERO_COEFFS, MESSAGE_COEFF_BYTE_LEN};
+use e3_zk_config::{CircuitName, MAX_MSG_NON_ZERO_COEFFS, MESSAGE_COEFF_BYTE_LEN};
 use e3_zk_prover::{
     prove_decryption_aggregation_jobs, DecryptedSharesAggregationCircuit, DecryptionAggregationJob,
     Provable, ThresholdShareDecryptionCircuit,
@@ -378,11 +378,16 @@ impl<B: Blobs> Jobs<'_, B> {
         )
         .map_err(JobError::crypto)?;
         let (work, artifacts) = (self.work("c7"), self.artifacts(params)?);
-        // C7 takes the variant the decryption aggregation verifies inside it.
-        let c7 = prover.proving(|zk| {
-            let variant = CircuitVariant::Default;
-            DecryptedSharesAggregationCircuit
-                .prove_with_variant(zk, &config, &c7, &work, variant, &artifacts)
+        let circuit = CircuitName::DecryptedSharesAggregation;
+        let c7 = prover.proving(params, circuit, |zk| {
+            DecryptedSharesAggregationCircuit.prove_with_variant(
+                zk,
+                &config,
+                &c7,
+                &work,
+                proofs::variant(circuit),
+                &artifacts,
+            )
         })?;
         let slots: Vec<u32> = (0..c6.len() as u32).collect();
         let job = DecryptionAggregationJob {
@@ -391,7 +396,7 @@ impl<B: Blobs> Jobs<'_, B> {
             c7_proof: &c7,
         };
         let (work, artifacts) = (self.work("decryption"), self.artifacts(params)?);
-        let proofs = prover.proving(|zk| {
+        let proofs = prover.proving(params, CircuitName::DecryptionAggregator, |zk| {
             let slots = c6.len();
             prove_decryption_aggregation_jobs(zk, slots, &[job], committee, &work, &artifacts)
         })?;

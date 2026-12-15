@@ -9,14 +9,17 @@
 
 use crate::{trbfv, Attempt, Blobs, JobError, Jobs};
 use alloy_primitives::{keccak256, B256};
+use e3_committee::CiphernodesCommitteeSize;
+use e3_fhe_params::BfvProfile;
 use e3_protocol::{
     accusation::{disputed_proof, Fault, Verdict},
-    node::CryptoParams,
+    dkg::DkgWork,
+    node::{CryptoParams, Job, Work},
     proof::{ProofType, ZkProof},
     E3Id,
 };
 use e3_utils::utility_types::ArcBytes;
-use e3_zk_config::CircuitName;
+use e3_zk_config::{CircuitName, CircuitVariant};
 use e3_zk_prover::{
     Cancel, DecryptedSharesAggregationCircuit, DkgShareDecryptionCircuit, PkAggregationCircuit,
     PkCircuit, PkGenerationCircuit, Proof, Provable, ShareComputationCircuit,
@@ -33,37 +36,97 @@ pub enum Proofs {
     Circuits(Box<Circuits>),
 }
 
+/// What the node's proofs may use.
+#[derive(Clone, Copy, Debug)]
+pub struct ProofLimits {
+    /// Proofs at once: each place holds one prover's memory.
+    pub places: usize,
+    /// Threads each place's `bb` may use.
+    pub threads: usize,
+    /// Bytes all proofs together may hold, where the machine's limit is known.
+    pub memory: Option<u64>,
+}
+
+/// What a proving job holds of the node's proof places while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    Place,
+    /// Every place: the job makes a proof larger than a place, so it runs alone.
+    Pool,
+}
+
 /// Small proofs that share one place in the proof pool. The C3 encryption proofs are small:
 /// four at once, each `bb` on a quarter of the place's threads, prove faster than one at a time on
-/// all of them, in no more memory than one large proof.
-pub(crate) const SMALL_PROOFS_AT_ONCE: usize = 4;
+/// all of them, in no more memory than one proof of a place. A place with fewer threads holds one
+/// for each of them.
+const SMALL_PROOFS_AT_ONCE: usize = 4;
+
+/// The memory of the one proof larger than a place: a secure-8192 public-key aggregation (C5) of a
+/// Medium committee. Its `bb prove` peaked at 14.3 GiB on Linux, and its retry, which saves memory
+/// elsewhere, at 15.3 GiB.
+const LARGE_PROOF_BYTES: u64 = 16 << 30;
+
+/// Fewest threads for that proof's `bb`: bb 6.0.0 aborts on an allocator assertion with four
+/// threads or fewer on that circuit. On fewer cores `bb` time-slices, slower but correct.
+const LARGE_PROOF_THREADS: usize = 8;
+
+/// Whether a proof of `circuit` for `params` is larger than a place.
+fn is_large(params: &CryptoParams, circuit: CircuitName) -> bool {
+    circuit == CircuitName::PkAggregation
+        && params.committee_size == CiphernodesCommitteeSize::Medium
+        && trbfv::profile(params).is_ok_and(|profile| profile == BfvProfile::SsSecure8192)
+}
+
+/// The variant each circuit is proved in, and so verified in: C5 and C7 for the aggregation
+/// circuits that verify them inside, every other circuit for its peers and the folds.
+pub(crate) fn variant(circuit: CircuitName) -> CircuitVariant {
+    match circuit {
+        CircuitName::PkAggregation | CircuitName::DecryptedSharesAggregation => {
+            CircuitVariant::Default
+        }
+        _ => CircuitVariant::Recursive,
+    }
+}
 
 /// The compiled circuits and `bb`. A proof and its witness can hold gigabytes under the secure
-/// parameters, so proofs run on their own pool of `limit` threads: at most `limit` places, each
-/// for one proof or [`SMALL_PROOFS_AT_ONCE`] small ones. A thread that waits for the pool keeps
-/// working for its own, and a proof's inner joins run on this pool, so no proof waits for a thread
-/// that waits for it.
+/// parameters, so proofs run on their own pool, one thread for each place: a place runs one proof
+/// or a group of small ones, and a thread runs one `bb` at a time. A proof larger than a place
+/// runs alone, as its job holds the whole pool ([`Hold::Pool`]).
 pub struct Circuits {
+    /// The prover of a proof of a place, with the place's threads.
     prover: ZkProver,
     /// The prover of a small proof, with its share of a place's threads.
     small: ZkProver,
+    /// The prover of a proof larger than a place, with every place's threads.
+    large: ZkProver,
+    /// Small proofs a place holds.
+    width: usize,
+    memory: Option<u64>,
     pool: ThreadPool,
+    /// Small proofs run here, a thread each, so their witnesses' parallel work stays within the
+    /// node's threads.
+    small_pool: ThreadPool,
 }
 
 impl Circuits {
-    /// `threads` is how many threads each place's `bb` may use.
-    pub fn new(prover: ZkProver, limit: usize, threads: usize) -> Result<Self, JobError> {
-        let pool = ThreadPoolBuilder::new()
-            .num_threads(limit.max(1))
-            .thread_name(|index| format!("proof-{index}"))
-            .build()
-            .map_err(JobError::crypto)?;
-        let small = prover.with_threads(threads / SMALL_PROOFS_AT_ONCE);
-        let prover = prover.with_threads(threads);
+    pub fn new(prover: ZkProver, limits: ProofLimits) -> Result<Self, JobError> {
+        let (places, threads) = (limits.places.max(1), limits.threads.max(1));
+        let width = SMALL_PROOFS_AT_ONCE.min(threads);
+        let pool = |threads: usize, name: &'static str| {
+            ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .thread_name(move |index| format!("{name}-{index}"))
+                .build()
+                .map_err(JobError::crypto)
+        };
         Ok(Self {
-            prover,
-            small,
-            pool,
+            small: prover.with_threads(threads / width),
+            large: prover.with_threads(LARGE_PROOF_THREADS.max(threads * places)),
+            prover: prover.with_threads(threads),
+            width,
+            memory: limits.memory,
+            pool: pool(places, "proof")?,
+            small_pool: pool(places * width, "small-proof")?,
         })
     }
 
@@ -78,10 +141,23 @@ impl Circuits {
             }
         };
         Prover {
+            circuits: self,
             zk: for_attempt(&self.prover),
             small: for_attempt(&self.small),
-            pool: &self.pool,
+            large: for_attempt(&self.large),
             cancel: &attempt.cancel,
+        }
+    }
+
+    /// What `job` holds of the proof places while it runs.
+    pub(crate) fn hold(job: &Job) -> Hold {
+        match &job.work {
+            Work::Dkg(DkgWork::AggregateKey { .. })
+                if is_large(&job.params, CircuitName::PkAggregation) =>
+            {
+                Hold::Pool
+            }
+            _ => Hold::Place,
         }
     }
 
@@ -95,9 +171,10 @@ impl Circuits {
 
 /// One attempt's view of the circuits.
 pub(crate) struct Prover<'a> {
+    circuits: &'a Circuits,
     zk: ZkProver,
     small: ZkProver,
-    pool: &'a ThreadPool,
+    large: ZkProver,
     cancel: &'a Cancel,
 }
 
@@ -115,36 +192,56 @@ impl Prover<'_> {
         result.map_err(JobError::crypto)
     }
 
-    /// Runs `prove` on the proof pool, once one of its threads is free.
+    /// Runs `prove`, which proves `circuit` for `params`, on the proof pool once one of its
+    /// places is free. A proof larger than a place that the machine's memory cannot hold is
+    /// refused, so another aggregator takes the work over.
     pub(crate) fn proving<T: Send, E: Display + Send>(
         &self,
+        params: &CryptoParams,
+        circuit: CircuitName,
         prove: impl FnOnce(&ZkProver) -> Result<T, E> + Send,
     ) -> Result<T, JobError> {
         self.stop_if_cancelled()?;
-        self.pool.install(|| {
+        let zk = match is_large(params, circuit) {
+            false => &self.zk,
+            true => match self.circuits.memory {
+                Some(memory) if memory < LARGE_PROOF_BYTES => {
+                    return Err(JobError::crypto(format!(
+                        "a {circuit} proof needs {} GiB, and this machine has {} GiB for proofs",
+                        LARGE_PROOF_BYTES >> 30,
+                        memory >> 30
+                    )))
+                }
+                _ => &self.large,
+            },
+        };
+        self.circuits.pool.install(|| {
             self.stop_if_cancelled()?;
-            self.outcome(prove(&self.zk))
+            self.outcome(prove(zk))
         })
     }
 
     /// Runs the `small` proofs together on one place in the proof pool, once one is free: at most
-    /// [`SMALL_PROOFS_AT_ONCE`] of them.
+    /// as many as a place holds.
     pub(crate) fn proving_small<T: Send>(
         &self,
         small: Vec<impl FnOnce(&ZkProver) -> Result<T, JobError> + Send>,
     ) -> Result<Vec<T>, JobError> {
         assert!(
-            small.len() <= SMALL_PROOFS_AT_ONCE,
-            "a place holds four small proofs"
+            small.len() <= self.circuits.width,
+            "more small proofs than a place holds"
         );
         self.stop_if_cancelled()?;
-        self.pool.install(|| {
+        self.circuits.pool.install(|| {
             self.stop_if_cancelled()?;
-            // A thread per proof builds its witness and waits for its own `bb` process.
+            // The place is held while a thread per proof waits for it on the small pool, where its
+            // witness and its own `bb` run.
             let results: Vec<Result<T, JobError>> = std::thread::scope(|scope| {
                 let running: Vec<_> = small
                     .into_iter()
-                    .map(|prove| scope.spawn(|| prove(&self.small)))
+                    .map(|prove| {
+                        scope.spawn(|| self.circuits.small_pool.install(|| prove(&self.small)))
+                    })
                     .collect();
                 running
                     .into_iter()
@@ -160,6 +257,11 @@ impl Prover<'_> {
         })
     }
 
+    /// Small proofs a place holds.
+    pub(crate) fn width(&self) -> usize {
+        self.circuits.width
+    }
+
     /// Verify `proof` as its circuit does: a chained proof also checks the keys of its chunks,
     /// which the proof itself only carries as a hash.
     fn verify(
@@ -170,28 +272,31 @@ impl Prover<'_> {
         artifacts: &str,
     ) -> Result<bool, JobError> {
         self.stop_if_cancelled()?;
-        let zk = &self.zk;
+        let (zk, variant) = (&self.zk, variant(circuit(proof_type)));
         let valid = match proof_type {
-            ProofType::C0PkBfv => PkCircuit.verify(zk, proof, work, 0, artifacts),
-            ProofType::C1PkGeneration => PkGenerationCircuit.verify(zk, proof, work, 0, artifacts),
+            ProofType::C0PkBfv => {
+                PkCircuit.verify_with_variant(zk, proof, work, 0, variant, artifacts)
+            }
+            ProofType::C1PkGeneration => {
+                PkGenerationCircuit.verify_with_variant(zk, proof, work, 0, variant, artifacts)
+            }
             ProofType::C2aSkShareComputation | ProofType::C2bESmShareComputation => {
-                ShareComputationCircuit.verify(zk, proof, work, 0, artifacts)
+                ShareComputationCircuit.verify_with_variant(zk, proof, work, 0, variant, artifacts)
             }
             ProofType::C3aSkShareEncryption | ProofType::C3bESmShareEncryption => {
-                ShareEncryptionCircuit.verify(zk, proof, work, 0, artifacts)
+                ShareEncryptionCircuit.verify_with_variant(zk, proof, work, 0, variant, artifacts)
             }
             ProofType::C4aSkShareDecryption | ProofType::C4bESmShareDecryption => {
-                DkgShareDecryptionCircuit.verify(zk, proof, work, 0, artifacts)
+                DkgShareDecryptionCircuit
+                    .verify_with_variant(zk, proof, work, 0, variant, artifacts)
             }
             ProofType::C5PkAggregation => {
-                PkAggregationCircuit.verify(zk, proof, work, 0, artifacts)
+                PkAggregationCircuit.verify_with_variant(zk, proof, work, 0, variant, artifacts)
             }
-            ProofType::C6ThresholdShareDecryption => {
-                ThresholdShareDecryptionCircuit.verify(zk, proof, work, 0, artifacts)
-            }
-            ProofType::C7DecryptedSharesAggregation => {
-                DecryptedSharesAggregationCircuit.verify(zk, proof, work, 0, artifacts)
-            }
+            ProofType::C6ThresholdShareDecryption => ThresholdShareDecryptionCircuit
+                .verify_with_variant(zk, proof, work, 0, variant, artifacts),
+            ProofType::C7DecryptedSharesAggregation => DecryptedSharesAggregationCircuit
+                .verify_with_variant(zk, proof, work, 0, variant, artifacts),
         };
         self.outcome(valid)
     }
@@ -236,14 +341,16 @@ impl<B: Blobs> Jobs<'_, B> {
             return Ok(kept);
         }
         let (directory, artifacts) = (self.work(work), self.artifacts(params)?);
-        let proof =
-            prover.proving(|zk| circuit.prove(zk, config, input, &directory, &artifacts))?;
+        let proof = prover.proving(params, circuit.circuit(), |zk| {
+            circuit.prove(zk, config, input, &directory, &artifacts)
+        })?;
         self.keep_proof(work, &proof)
     }
 
     /// Prove a statement of `circuit` for each of `items` as small proofs, which share places in
     /// the proof pool. `work` names an item's proof among the job's, as for [`Self::prove`], and
-    /// `input` builds its statement only when it is proved.
+    /// `input` builds its statement only when it is proved. Each proof is kept as it is made, so
+    /// an attempt after a failure makes only the rest.
     pub(crate) fn prove_small<C: Provable, T: Sync>(
         &self,
         prover: &Prover<'_>,
@@ -261,27 +368,23 @@ impl<B: Blobs> Jobs<'_, B> {
             .collect::<Result<Vec<_>, _>>()?;
         let missing: Vec<usize> = (0..items.len()).filter(|i| proofs[*i].is_none()).collect();
         let made = missing
-            .par_chunks(SMALL_PROOFS_AT_ONCE)
-            .map(|places| {
-                let small = places
+            .par_chunks(prover.width())
+            .map(|place| {
+                let small = place
                     .iter()
                     .map(|&i| {
-                        let (item, directory) = (&items[i], self.work(&work(&items[i])));
                         let (circuit, input, artifacts) = (&circuit, &input, &artifacts);
+                        let name = work(&items[i]);
                         move |zk: &ZkProver| {
-                            let statement = input(item)?;
-                            circuit
-                                .prove(zk, config, &statement, &directory, artifacts)
-                                .map_err(JobError::crypto)
+                            let statement = input(&items[i])?;
+                            let proof = circuit
+                                .prove(zk, config, &statement, &self.work(&name), artifacts)
+                                .map_err(JobError::crypto)?;
+                            Ok((i, self.keep_proof(&name, &proof)?))
                         }
                     })
                     .collect();
-                let made = prover.proving_small(small)?;
-                places
-                    .iter()
-                    .zip(&made)
-                    .map(|(&i, proof)| Ok((i, self.keep_proof(&work(&items[i]), proof)?)))
-                    .collect::<Result<Vec<_>, JobError>>()
+                prover.proving_small(small)
             })
             .collect::<Result<Vec<_>, JobError>>()?;
         for (i, proof) in made.into_iter().flatten() {

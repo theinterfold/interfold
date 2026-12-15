@@ -19,7 +19,7 @@ use e3_blobs::BlobStore;
 use e3_chain::{Account, Rpc, Writer};
 use e3_data_availability::{DataAvailabilityReader, DataReference};
 use e3_engine::{EffectKey, Pending};
-use e3_jobs::{Attempt, Cancel, JobError, JobRunner};
+use e3_jobs::{Attempt, Cancel, Hold, JobError, JobRunner};
 use e3_p2p::Network;
 use e3_protocol::{
     node::{
@@ -130,6 +130,7 @@ pub(crate) struct Effects<R, A, N, B> {
     /// Places for jobs that check or compute: one waiting beyond them holds no blocking thread.
     job_slots: Slots,
     /// Places for jobs that make proofs, apart, so a check never waits behind an hour-long proof.
+    /// These are the proof pool's places: a job whose proof is larger than one holds them all.
     proof_slots: Slots,
     job_failures: Arc<Limited>,
     tasks: BTreeMap<E3Id, Vec<Task>>,
@@ -274,16 +275,18 @@ where
     /// A job that fails, as for a full disk, runs again until it succeeds or the node no longer
     /// owes it. Its attempts after the first use less memory.
     fn run(&self, key: EffectKey, job: Job, cancel: Cancel) -> JoinHandle<()> {
-        let slots = match job.work.proves() {
-            true => self.proof_slots.places.clone(),
-            false => self.job_slots.places.clone(),
+        let (slots, places) = match (job.work.proves(), self.jobs.hold(&job)) {
+            (false, _) => (&self.job_slots, 1),
+            (true, Hold::Place) => (&self.proof_slots, 1),
+            (true, Hold::Pool) => (&self.proof_slots, self.proof_slots.total),
         };
+        let slots = slots.places.clone();
         let (jobs, events) = (self.jobs.clone(), self.events.clone());
         let failures = self.job_failures.clone();
         tokio::spawn(async move {
             let mut backoff = Backoff::JOB;
             for number in 0.. {
-                let Ok(slot) = slots.clone().acquire_owned().await else {
+                let Ok(slot) = slots.clone().acquire_many_owned(places).await else {
                     return;
                 };
                 let attempt = Attempt {

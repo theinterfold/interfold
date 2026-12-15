@@ -438,22 +438,41 @@ async fn a_secret_is_stored_sealed_and_a_key_that_does_not_decode_fails_its_chec
     );
 }
 
+fn circuits(places: usize, threads: usize, memory: Option<u64>) -> crate::Circuits {
+    use e3_zk_prover::{BBPath, ZkBackend, ZkProver};
+    let backend = ZkBackend::new(
+        BBPath::Custom("bb".into()),
+        "circuits".into(),
+        "work".into(),
+    );
+    let limits = crate::ProofLimits {
+        places,
+        threads,
+        memory,
+    };
+    crate::Circuits::new(ZkProver::new(&backend), limits).unwrap()
+}
+
+fn secure_medium() -> CryptoParams {
+    let (profile, size) = (BfvProfile::SsSecure8192, CiphernodesCommitteeSize::Medium);
+    CryptoParams {
+        param_set: profile.param_set(),
+        committee_size: size,
+        seed: B256::ZERO,
+        config: profile.crypto_config_id(size).unwrap(),
+    }
+}
+
 #[test]
 fn a_node_runs_at_most_its_limit_of_proofs_at_once() {
-    use crate::Circuits;
-    use e3_zk_prover::{BBPath, ZkBackend, ZkProver};
+    use e3_zk_config::CircuitName;
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
         thread,
         time::Duration,
     };
 
-    let backend = ZkBackend::new(
-        BBPath::Custom("bb".into()),
-        "circuits".into(),
-        "work".into(),
-    );
-    let circuits = Circuits::new(ZkProver::new(&backend), 2, 1).unwrap();
+    let circuits = circuits(2, 1, None);
     let attempt = crate::Attempt::default();
     let prover = circuits.for_attempt(&attempt);
     let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -461,7 +480,7 @@ fn a_node_runs_at_most_its_limit_of_proofs_at_once() {
         for _ in 0..6 {
             scope.spawn(|| {
                 prover
-                    .proving(|_| {
+                    .proving(&params(), CircuitName::PkBfv, |_| {
                         let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                         most.fetch_max(now, Ordering::SeqCst);
                         thread::sleep(Duration::from_millis(50));
@@ -473,6 +492,61 @@ fn a_node_runs_at_most_its_limit_of_proofs_at_once() {
         }
     });
     assert_eq!(most.load(Ordering::SeqCst), 2);
+}
+
+/// A place holds four small proofs, or one for each of its threads where it has fewer, so their
+/// `bb` runs never take more threads than the place has.
+#[test]
+fn a_place_holds_no_more_small_proofs_than_its_threads() {
+    let attempt = crate::Attempt::default();
+    for (threads, width) in [(1, 1), (3, 3), (4, 4), (16, 4)] {
+        assert_eq!(
+            circuits(1, threads, None).for_attempt(&attempt).width(),
+            width
+        );
+    }
+}
+
+/// The secure public-key aggregation of a Medium committee is larger than a place: its job holds
+/// every place, and a machine whose memory cannot hold it refuses it, so another aggregator takes
+/// it over.
+#[test]
+fn a_proof_larger_than_a_place_runs_alone_where_the_memory_holds_it() {
+    use crate::Hold;
+    use e3_protocol::proof::ZkProof;
+    use e3_zk_config::CircuitName;
+    let aggregation = |params: CryptoParams| Job {
+        e3: E3,
+        params,
+        work: Work::Dkg(DkgWork::AggregateKey {
+            committee: Vec::new(),
+            roster: Vec::new(),
+            keyshares: Vec::new(),
+            folds: Vec::new(),
+            accumulator: ZkProof {
+                data: BlobRef::of(&[0]),
+                public_inputs: Vec::new(),
+            },
+        }),
+    };
+    assert_eq!(
+        crate::Circuits::hold(&aggregation(secure_medium())),
+        Hold::Pool
+    );
+    assert_eq!(crate::Circuits::hold(&aggregation(params())), Hold::Place);
+
+    let attempt = crate::Attempt::default();
+    let prove = |memory| {
+        circuits(1, 1, memory).for_attempt(&attempt).proving(
+            &secure_medium(),
+            CircuitName::PkAggregation,
+            |_| Ok::<_, JobError>(()),
+        )
+    };
+    const GIB: u64 = 1 << 30;
+    assert!(prove(Some(15 * GIB)).is_err());
+    assert!(prove(Some(16 * GIB)).is_ok());
+    assert!(prove(None).is_ok());
 }
 
 /// A dealer's C3 proofs count only when each names this node's key and the row the dealer's C2
