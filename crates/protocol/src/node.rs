@@ -801,6 +801,12 @@ impl Effect {
                 id: fetch.message.id(),
                 attempt: fetch.attempt,
             }),
+            Effect::Submit(Submission {
+                transaction: Transaction::ProposeSlash { votes, .. },
+                ..
+            }) => Some(Serves::Slash {
+                voters: votes.iter().map(|vote| vote.vote.voter).collect(),
+            }),
             _ => None,
         };
         Owing {
@@ -887,6 +893,9 @@ pub enum Serves {
         id: B256,
         attempt: u32,
     },
+    /// A slash, while every voter it names can still vote: the contract rejects a slash that names
+    /// a member it expelled.
+    Slash { voters: Vec<Address> },
 }
 
 /// How long an effect is owed.

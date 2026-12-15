@@ -637,6 +637,10 @@ impl E3 {
                     .fetching
                     .get(&(*sender, *kind))
                     .is_some_and(|fetching| fetching.id == *id && fetching.attempt == *attempt),
+                Some(Serves::Slash { voters }) => self
+                    .accusations
+                    .as_ref()
+                    .is_some_and(|cases| voters.iter().all(|voter| cases.is_member(*voter))),
             }
     }
 
@@ -644,7 +648,7 @@ impl E3 {
     pub(crate) fn owed_until(&self, owing: &Owing) -> Option<UnixSecs> {
         let check = match &owing.serves {
             Some(Serves::Check(check)) => self.check_until(check),
-            Some(Serves::Fetch { .. }) | None => None,
+            Some(Serves::Fetch { .. } | Serves::Slash { .. }) | None => None,
         };
         self.scope_until(owing.scope).into_iter().chain(check).min()
     }
@@ -960,7 +964,7 @@ impl E3 {
                 Body::Accusation(message) => self
                     .accusations
                     .as_ref()
-                    .is_some_and(|open| open.open(message)),
+                    .is_some_and(|accusations| accusations.still_counts(message)),
                 Body::Dkg(_) | Body::Decryption(_) => true,
             }
     }

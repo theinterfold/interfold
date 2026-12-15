@@ -565,9 +565,12 @@ impl Accusations {
         effects
     }
 
-    /// Whether the window `message` belongs to is still open, so sending it again can help.
-    pub(crate) fn open(&self, message: &AccusationMessage) -> bool {
-        self.cases.contains_key(&message.ballot())
+    /// Whether `message` still counts, so sending it again can help: its window is open and its
+    /// vote is in it. The chain expelling the voter takes the vote out.
+    pub(crate) fn still_counts(&self, message: &AccusationMessage) -> bool {
+        self.cases
+            .get(&message.ballot())
+            .is_some_and(|case| case.votes.contains_key(&message.voter()))
     }
 
     /// The members that H members found sending a failing proof.
@@ -616,7 +619,8 @@ impl Accusations {
             .unwrap_or(0)
     }
 
-    fn is_member(&self, member: Address) -> bool {
+    /// Whether `member` can vote: it is on the committee, and the chain has not expelled it.
+    pub(crate) fn is_member(&self, member: Address) -> bool {
         self.members.contains(&member) && !self.expelled.contains(&member)
     }
 

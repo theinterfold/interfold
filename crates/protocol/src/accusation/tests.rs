@@ -343,6 +343,27 @@ mod cases {
         );
     }
 
+    /// This node's vote goes again only while it counts: the chain expelling this node takes the
+    /// vote out of its window, and the node stops sending it.
+    #[test]
+    fn this_node_s_vote_goes_again_only_while_it_counts() {
+        for expelled in [false, true] {
+            let mut node = member(ME);
+            node.step(NOW, accusation(2, NOW, 1));
+            let effects = node.step(NOW, verified(true));
+            node.step(NOW, sign(ME, signing(&effects)));
+            if expelled {
+                let fact = ChainFact::MemberExpelled {
+                    e3: e3(1),
+                    member: address(ME),
+                };
+                node.step(NOW + 10, chain(20, fact));
+            }
+            let again = gossiped(&node.step(NOW + 30, Input::Tick)).len();
+            assert_eq!(again, usize::from(!expelled), "expelled: {expelled}");
+        }
+    }
+
     /// A check answers once: a second verdict on it, as from a job that ran twice, neither counts
     /// nor accuses.
     #[test]
@@ -1257,15 +1278,20 @@ mod cases {
         node.step(NOW, accusation(33, NOW, 1));
         let effects = node.step(NOW, verified(true));
         node.step(NOW, sign(ME, signing(&effects)));
-        assert_eq!(
-            slashes(&node.step(NOW + 30, Input::Tick)),
-            [(address(1), 2)]
-        );
+        let effects = node.step(NOW + 30, Input::Tick);
+        assert_eq!(slashes(&effects), [(address(1), 2)]);
+        let sent = effects
+            .iter()
+            .find(|effect| matches!(effect, Effect::Submit(_)))
+            .unwrap()
+            .owing();
+        assert!(node.owes(&sent));
         let expelled = ChainFact::MemberExpelled {
             e3: e3(1),
             member: address(33),
         };
         node.step(NOW + 35, chain(20, expelled));
+        assert!(!node.owes(&sent), "the sent slash names an expelled voter");
         assert!(slashes(&node.step(NOW + 60, Input::Tick)).is_empty());
         let effects = node.step(NOW + 70, from(2, AccusationMessage::Vote(vote(2, NOW))));
         assert_eq!(slashes(&effects), [(address(1), 2)]);
