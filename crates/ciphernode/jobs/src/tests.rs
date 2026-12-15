@@ -152,70 +152,57 @@ async fn a_cancelled_job_does_not_run() {
     assert!(matches!(result, Err(JobError::Cancelled)));
 }
 
-/// A job waits for a worker of the runner's pool and asks whether it is still owed only once one
-/// is free, on it: a job whose time passes while it waits does not begin.
+/// A job asks whether it is still owed on the pool worker that would run it, right before its
+/// work: whatever it waited for, a place or a worker, the time it reads is the time it would begin.
+/// One no longer owed does not begin. Its work here fails at once if it begins, so only an answer
+/// before the work is `NotOwed`.
 #[tokio::test]
-async fn a_job_whose_time_passes_while_it_waits_for_a_worker_does_not_begin() {
-    use std::sync::{
-        atomic::{AtomicBool, Ordering},
-        mpsc, Arc, Mutex,
-    };
+async fn a_job_no_longer_owed_when_its_worker_takes_it_does_not_begin() {
+    use std::sync::{Arc, Mutex};
     let cipher = Cipher::from_password("node").await.unwrap();
     let limits = JobLimits {
         threads: 1,
         scope: B256::repeat_byte(1),
     };
-    let configs = crate::crypto_configs();
     let runner = JobRunner::new(
         MemoryBlobs::default(),
         cipher,
         Proofs::Placeholder,
         limits,
-        configs,
+        crate::crypto_configs(),
     )
     .unwrap();
-    let job = job(Work::Dkg(DkgWork::MakeEncryptionKey));
-    // The first job holds the one worker while it asks.
-    let (busy, worker_busy) = mpsc::channel();
-    let (release, released) = mpsc::channel::<()>();
-    let released = Mutex::new(released);
-    let holding = Attempt {
-        owed: crate::Owed::new(move || {
-            busy.send(()).unwrap();
-            released.lock().unwrap().recv().unwrap();
-            true
-        }),
-        ..Attempt::default()
-    };
-    let (owed, on_worker) = (
-        Arc::new(AtomicBool::new(true)),
-        Arc::new(Mutex::new(Vec::new())),
+    let job = job(Work::Dkg(DkgWork::MakeShares {
+        dealer: Address::repeat_byte(9),
+        committee: Vec::new(),
+        own_key: BlobRef {
+            hash: B256::repeat_byte(7),
+            len: 1,
+        },
+        keys: BTreeMap::new(),
+    }));
+    let begun = runner.run(&job, &Attempt::default());
+    assert!(
+        matches!(&begun, Err(error) if !matches!(error, JobError::NotOwed)),
+        "{begun:?}"
     );
-    let waiting = Attempt {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let attempt = Attempt {
         owed: crate::Owed::new({
-            let (owed, on_worker) = (owed.clone(), on_worker.clone());
+            let asked = asked.clone();
             move || {
-                let asked_on = rayon::current_thread_index().is_some();
-                on_worker.lock().unwrap().push(asked_on);
-                owed.load(Ordering::SeqCst)
+                asked
+                    .lock()
+                    .unwrap()
+                    .push(rayon::current_thread_index().is_some());
+                false
             }
         }),
         ..Attempt::default()
     };
-    std::thread::scope(|scope| {
-        let first = scope.spawn(|| runner.run(&job, &holding));
-        worker_busy.recv().unwrap();
-        let second = scope.spawn(|| runner.run(&job, &waiting));
-        owed.store(false, Ordering::SeqCst);
-        release.send(()).unwrap();
-        assert!(first.join().unwrap().is_ok());
-        assert!(matches!(second.join().unwrap(), Err(JobError::NotOwed)));
-    });
-    assert_eq!(
-        *on_worker.lock().unwrap(),
-        [true],
-        "asked once, on the worker"
-    );
+    let result = runner.run(&job, &attempt);
+    assert!(matches!(result, Err(JobError::NotOwed)), "{result:?}");
+    assert_eq!(*asked.lock().unwrap(), [true], "asked once, on the worker");
 }
 
 #[tokio::test]
