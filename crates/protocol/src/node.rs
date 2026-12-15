@@ -703,8 +703,8 @@ pub enum Noted {
         member: Address,
         proof_type: ProofType,
     },
-    /// This node sent its keyshare at the C4 cutoff without the verdicts on these roster members'
-    /// decryption keys: their C4 never came, or its check had not finished.
+    /// This node sent its keyshare at or after the C4 cutoff without the verdicts on these roster
+    /// members' decryption keys: their C4 never came, or its check had not finished.
     KeyshareAtC4Cutoff {
         missing: Vec<Address>,
         unfinished: Vec<Address>,
@@ -761,7 +761,8 @@ impl std::fmt::Display for Noted {
                 };
                 write!(
                     f,
-                    "keyshare sent at the C4 cutoff; no C4 from [{}], C4 check unfinished for [{}]",
+                    "keyshare sent at or after the C4 cutoff; no C4 from [{}], C4 check unfinished \
+                     for [{}]",
                     list(missing),
                     list(unfinished)
                 )

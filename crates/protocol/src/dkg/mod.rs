@@ -865,6 +865,16 @@ impl Dkg {
         if !self.running() {
             return Vec::new();
         }
+        // A node that wakes past the deadline does nothing that was due before it.
+        if now >= self.timing.deadline {
+            let unready: Vec<Address> = self
+                .members
+                .iter()
+                .filter(|member| self.is_live(member) && !self.ready.contains_key(*member))
+                .copied()
+                .collect();
+            return vec![self.fail(DkgFailure::DeadlinePassed, unready)];
+        }
         let mut effects = Vec::new();
         if self.collecting_keys() && now >= self.timing.key_cutoff() {
             effects.extend(self.close_keys_at_cutoff());
@@ -876,15 +886,6 @@ impl Dkg {
         effects.extend(self.pass_roster_deadlines(now));
         effects.extend(self.pass_c4_cutoff(now));
         effects.extend(self.pass_aggregation_deadlines(now));
-        if self.running() && now >= self.timing.deadline {
-            let unready: Vec<Address> = self
-                .members
-                .iter()
-                .filter(|member| self.is_live(member) && !self.ready.contains_key(*member))
-                .copied()
-                .collect();
-            effects.push(self.fail(DkgFailure::DeadlinePassed, unready));
-        }
         effects
     }
 

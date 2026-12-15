@@ -232,3 +232,15 @@ fn at_the_c4_cutoff_t_valid_keys_still_wait() {
     let effects = node.step(cutoff, decryption_key_checked(e3(1), roster[8], true));
     assert_eq!(keyshares_sent(&effects).len(), 1);
 }
+
+/// A node that wakes past the DKG deadline does nothing that was due before it: one tick across
+/// the C4 cutoff and the deadline fails the DKG and sends no keyshare.
+#[test]
+fn a_wake_past_the_deadline_fails_the_dkg_without_the_keyshare_due_at_the_c4_cutoff() {
+    let (mut node, _) = small_roster_member(12, 10);
+    let deadline = TIMING.deadline;
+    assert!(dkg(&node).c4_cutoff() < deadline);
+    let effects = node.step(deadline, Input::Tick);
+    assert!(keyshares_sent(&effects).is_empty(), "{effects:?}");
+    assert_eq!(dkg(&node).failure(), Some(DkgFailure::DeadlinePassed));
+}
