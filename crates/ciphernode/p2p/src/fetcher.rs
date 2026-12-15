@@ -13,7 +13,7 @@ use crate::{NetworkError, Until};
 use alloy_primitives::{Address, B256};
 use e3_protocol::{
     node::{PeerMessage, MAX_MESSAGE_BLOBS},
-    BlobRef, E3Id,
+    BlobRef, E3Id, UnixSecs,
 };
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -30,18 +30,28 @@ pub(crate) struct Waiter {
     pub(crate) until: Until,
 }
 
+/// Whether a window that ends at `until` has closed by `now`.
+fn closed(until: &Option<UnixSecs>, now: SystemTime) -> bool {
+    until.is_some_and(|until| now >= UNIX_EPOCH + Duration::from_secs(until))
+}
+
 impl Waiter {
     /// Whether the caller's time has come by `now`, as its window stands now.
     fn late(&self, now: SystemTime) -> bool {
-        self.until
-            .borrow()
-            .is_some_and(|until| now >= UNIX_EPOCH + Duration::from_secs(until))
+        closed(&self.until.borrow(), now)
     }
 
-    /// Answers how the fetch ended, or that its end came too late for the caller.
+    /// Whether the caller still waits at `now`: it is there, and its window is open.
+    fn waits(&self, now: SystemTime) -> bool {
+        !self.done.is_closed() && !self.late(now)
+    }
+
+    /// Answers how the fetch ended, or that its end came too late for the caller. The window is
+    /// held while the answer goes, so one that closes meanwhile closes after the answer.
     pub(crate) fn answer(self, now: SystemTime, outcome: Result<(), NetworkError>) {
-        let late = self.late(now);
-        let _ = self.done.send(if late {
+        let Waiter { done, until } = self;
+        let window = until.borrow();
+        let _ = done.send(if closed(&window, now) {
             Err(NetworkError::Late)
         } else {
             outcome
@@ -138,7 +148,13 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
     }
 
     /// Takes on `wanted`, or answers `waiter` that the node cannot now.
-    pub(crate) fn add(&mut self, wanted: Wanted<P>, waiter: Waiter, now: Instant) {
+    pub(crate) fn add(
+        &mut self,
+        wanted: Wanted<P>,
+        waiter: Waiter,
+        now: Instant,
+        wall: SystemTime,
+    ) {
         let bytes = wanted
             .missing
             .iter()
@@ -147,7 +163,7 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
             || wanted.missing.len() > MAX_BLOBS
             || bytes > MAX_MESSAGE_BYTES
         {
-            let _ = waiter.done.send(Err(NetworkError::Busy));
+            waiter.answer(wall, Err(NetworkError::Busy));
             return;
         }
         let fetch = self.next_fetch;
@@ -203,6 +219,31 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
             });
         }
         reads
+    }
+
+    /// Starts `ticket`'s read with `send` while a caller of its fetch still waits. That caller's
+    /// window is held until `send` returns, so a window that closes meanwhile closes after the read
+    /// started. A read no caller waits for any more ends its fetch as late and starts nothing.
+    pub(crate) fn start<R>(
+        &mut self,
+        ticket: u64,
+        now: SystemTime,
+        send: impl FnOnce() -> R,
+    ) -> Option<R> {
+        let number = self.tickets.get(&ticket)?.fetch;
+        let started = self.fetches.get(&number).and_then(|fetch| {
+            let waiting = fetch.waiters.iter().find_map(|waiter| {
+                let window = waiter.until.borrow();
+                (!waiter.done.is_closed() && !closed(&window, now)).then_some(window)
+            });
+            waiting.map(|_window| send())
+        });
+        // Also a read whose fetch ended before it started: no answer will free its place.
+        if started.is_none() {
+            self.release(ticket);
+            self.settle(number, Err(NetworkError::Late), now);
+        }
+        started
     }
 
     /// The fetch whose next blob can run, of the sender with the fewest reads running.
@@ -291,10 +332,10 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
         let mut unwanted = Vec::new();
         for (number, fetch) in &mut self.fetches {
             for waiter in std::mem::take(&mut fetch.waiters) {
-                if waiter.late(now) {
-                    waiter.answer(now, Err(NetworkError::Late));
-                } else if !waiter.done.is_closed() {
+                if waiter.waits(now) {
                     fetch.waiters.push(waiter);
+                } else {
+                    waiter.answer(now, Err(NetworkError::Late));
                 }
             }
             if fetch.waiters.is_empty() {
@@ -398,7 +439,7 @@ mod tests {
             missing: blobs,
             peers,
         };
-        fetcher.add(wanted, Waiter { done, until }, Instant::now());
+        fetcher.add(wanted, Waiter { done, until }, Instant::now(), at(NOW));
         result
     }
 
@@ -548,6 +589,7 @@ mod tests {
                     until: open(),
                 },
                 Instant::now(),
+                at(NOW),
             );
             assert!(matches!(result.await.unwrap(), Err(NetworkError::Busy)));
         }
@@ -634,6 +676,45 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A window can close between choosing a read and starting it. That read does not start, its
+    /// caller hears it is late, and its place is free again; a caller still waiting has its read
+    /// started.
+    #[tokio::test]
+    async fn a_read_whose_window_closed_before_it_started_does_not_start() {
+        let mut fetcher = Fetcher::default();
+        let (window, until) = watch::channel(Some(NOW + 60));
+        let closing = add_until(&mut fetcher, 1, 1, blobs(0, 1), vec![1], until);
+        let waiting = add(&mut fetcher, 2, 2, blobs(10, 1), vec![2]);
+        let reads = fetcher.next_reads(at(NOW));
+        assert_eq!(reads.len(), 2);
+        window.send_replace(Some(NOW));
+        let mut sent = Vec::new();
+        for read in &reads {
+            fetcher.start(read.ticket, at(NOW), || sent.push(read.peer));
+        }
+        assert_eq!(sent, [2]);
+        assert!(matches!(closing.await.unwrap(), Err(NetworkError::Late)));
+        assert_eq!(fetcher.tickets.len(), 1, "the late read's place is free");
+        drop(waiting);
+    }
+
+    /// The node refusing a fetch reaches a caller whose window already closed as late, as every
+    /// other answer does.
+    #[tokio::test]
+    async fn a_refusal_is_late_for_a_caller_whose_window_closed() {
+        let mut fetcher = Fetcher::default();
+        let (done, result) = oneshot::channel();
+        let wanted = Wanted {
+            message: message(1, 1),
+            missing: vec![blob(1, MAX_MESSAGE_BYTES + 1)],
+            peers: vec![1u8],
+        };
+        let until = watch::channel(Some(NOW)).1;
+        fetcher.add(wanted, Waiter { done, until }, Instant::now(), at(NOW));
+        let result = result.await.unwrap();
+        assert!(matches!(result, Err(NetworkError::Late)), "{result:?}");
     }
 
     /// A caller that went away, as when the node stopped owing the fetch, wants nothing.

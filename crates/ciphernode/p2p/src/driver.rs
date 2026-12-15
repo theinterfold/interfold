@@ -131,8 +131,7 @@ enum Command {
     },
     Fetch {
         message: PeerMessage,
-        until: Until,
-        done: Done,
+        waiter: Waiter,
     },
     Close {
         done: oneshot::Sender<()>,
@@ -304,11 +303,17 @@ impl Network for P2p {
 
     async fn fetch(&self, message: PeerMessage, until: Until) -> Result<(), NetworkError> {
         let (done, result) = oneshot::channel();
-        self.send(Command::Fetch {
-            message,
-            until,
-            done,
-        })?;
+        let waiter = Waiter { done, until };
+        // A refusal reaches the caller as every answer does: as late once its window has closed.
+        if let Err(error) = self.commands.try_send(Command::Fetch { message, waiter }) {
+            let (failure, command) = match error {
+                mpsc::error::TrySendError::Full(command) => (NetworkError::Busy, command),
+                mpsc::error::TrySendError::Closed(command) => (NetworkError::Stopped, command),
+            };
+            if let Command::Fetch { waiter, .. } = command {
+                waiter.answer(SystemTime::now(), Err(failure));
+            }
+        }
         result.await.map_err(|_| NetworkError::Stopped)?
     }
 
@@ -435,11 +440,7 @@ impl<S: BlobStore> Driver<S> {
                         until,
                         done,
                     }) => self.publish(envelope, until, done),
-                    Some(Command::Fetch {
-                        message,
-                        until,
-                        done,
-                    }) => self.fetch(message, Waiter { done, until }),
+                    Some(Command::Fetch { message, waiter }) => self.fetch(message, waiter),
                     Some(Command::Close { done }) => {
                         self.drain().await;
                         let _ = done.send(());
@@ -745,21 +746,28 @@ impl<S: BlobStore> Driver<S> {
             missing,
             peers,
         };
-        self.fetcher.add(wanted, waiter, Instant::now());
+        self.fetcher
+            .add(wanted, waiter, Instant::now(), SystemTime::now());
         self.start_reads();
     }
 
     fn start_reads(&mut self) {
-        for read in self.fetcher.next_reads(SystemTime::now()) {
-            let request = self.swarm.behaviour_mut().blobs.send_request(
-                &read.peer,
-                BlobRequest {
-                    e3: read.e3,
-                    hash: read.hash,
-                    requester: self.proof.clone(),
-                },
-            );
-            self.requests.insert(request, read.ticket);
+        let now = SystemTime::now();
+        for read in self.fetcher.next_reads(now) {
+            let (swarm, proof) = (&mut self.swarm, &self.proof);
+            let request = self.fetcher.start(read.ticket, now, || {
+                swarm.behaviour_mut().blobs.send_request(
+                    &read.peer,
+                    BlobRequest {
+                        e3: read.e3,
+                        hash: read.hash,
+                        requester: proof.clone(),
+                    },
+                )
+            });
+            if let Some(request) = request {
+                self.requests.insert(request, read.ticket);
+            }
         }
     }
 

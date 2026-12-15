@@ -45,7 +45,7 @@ pub trait Network: Send + Sync + 'static {
 
     /// Brings the blobs `message` names into the node's store, from the peers that sent it. From
     /// `until` on, as it stands then, it starts no read and the fetch ends as `Late`, also when the
-    /// last blob comes after.
+    /// last blob comes after or the network refuses the fetch.
     fn fetch(
         &self,
         message: PeerMessage,
