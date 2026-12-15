@@ -15,16 +15,16 @@ use e3_protocol::{
     accusation::{disputed_proof, Fault, Verdict},
     decryption::DecryptionWork,
     dkg::DkgWork,
-    node::{CryptoParams, Job, Work},
+    node::{CryptoParams, Job, Protocol, Work},
     proof::{ProofType, ZkProof},
     E3Id,
 };
 use e3_utils::utility_types::ArcBytes;
 use e3_zk_config::{CircuitName, CircuitVariant};
 use e3_zk_prover::{
-    Cancel, DecryptedSharesAggregationCircuit, DkgShareDecryptionCircuit, PkAggregationCircuit,
-    PkCircuit, PkGenerationCircuit, Proof, Provable, ShareComputationCircuit,
-    ShareEncryptionCircuit, ThresholdShareDecryptionCircuit, ZkProver,
+    synchronized, Cancel, DecryptedSharesAggregationCircuit, DkgShareDecryptionCircuit,
+    PkAggregationCircuit, PkCircuit, PkGenerationCircuit, Proof, Provable, ShareComputationCircuit,
+    ShareEncryptionCircuit, ThresholdShareDecryptionCircuit, ZkError, ZkProver,
 };
 use num_bigint::BigInt;
 use rayon::{prelude::*, ThreadPool, ThreadPoolBuilder};
@@ -298,10 +298,12 @@ impl Prover<'_> {
         self.circuits.width
     }
 
-    /// Verify `proof` as its circuit does: a chained proof also checks the keys of its chunks,
-    /// which the proof itself only carries as a hash.
+    /// Verify `proof` as its circuit under `protocol` does: a secret-shared chained proof also
+    /// checks the keys of its chunks, which the proof itself only carries as a hash. The
+    /// synchronized C1, C2 and C4 are circuits of their own, without chunks.
     fn verify(
         &self,
+        protocol: Protocol,
         proof_type: ProofType,
         proof: &Proof,
         work: &str,
@@ -309,7 +311,35 @@ impl Prover<'_> {
     ) -> Result<bool, JobError> {
         self.stop_if_cancelled()?;
         let (zk, variant) = (&self.zk, variant(circuit(proof_type)));
-        let valid = match proof_type {
+        let valid = match (protocol, proof_type) {
+            (Protocol::Synchronized, ProofType::C1PkGeneration) => {
+                synchronized::PkGenerationCircuit
+                    .verify_with_variant(zk, proof, work, 0, variant, artifacts)
+            }
+            (Protocol::Synchronized, ProofType::C2aSkShareComputation) => {
+                synchronized::ShareComputationCircuit
+                    .verify_with_variant(zk, proof, work, 0, variant, artifacts)
+            }
+            (Protocol::Synchronized, ProofType::C4aSkShareDecryption) => {
+                synchronized::ShareDecryptionCircuit
+                    .verify_with_variant(zk, proof, work, 0, variant, artifacts)
+            }
+            (_, proof_type) => self.verify_secret_shared(proof_type, proof, work, artifacts),
+        };
+        self.outcome(valid)
+    }
+
+    /// Verify `proof` as its circuit of the secret-shared protocol does; the circuits the two
+    /// protocols share are the same.
+    fn verify_secret_shared(
+        &self,
+        proof_type: ProofType,
+        proof: &Proof,
+        work: &str,
+        artifacts: &str,
+    ) -> Result<bool, ZkError> {
+        let (zk, variant) = (&self.zk, variant(circuit(proof_type)));
+        match proof_type {
             ProofType::C0PkBfv => {
                 PkCircuit.verify_with_variant(zk, proof, work, 0, variant, artifacts)
             }
@@ -333,8 +363,7 @@ impl Prover<'_> {
                 .verify_with_variant(zk, proof, work, 0, variant, artifacts),
             ProofType::C7DecryptedSharesAggregation => DecryptedSharesAggregationCircuit
                 .verify_with_variant(zk, proof, work, 0, variant, artifacts),
-        };
-        self.outcome(valid)
+        }
     }
 }
 
@@ -480,7 +509,8 @@ impl<B: Blobs> Jobs<'_, B> {
                 continue;
             }
             let loaded = load(&self.blobs, proof, circuit(proof_type))?;
-            let valid = prover.verify(proof_type, &loaded, &self.work("verify"), &artifacts)?;
+            let work = self.work("verify");
+            let valid = prover.verify(params.protocol, proof_type, &loaded, &work, &artifacts)?;
             if !valid {
                 return Ok(Verdict::Fails(Fault {
                     proof_type,
