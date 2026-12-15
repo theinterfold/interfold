@@ -55,6 +55,9 @@ pub enum JobError {
     Crypto(String),
     #[error("the node no longer needs this job")]
     Cancelled,
+    /// The machine cannot run the job as it is; a restart with more capacity can.
+    #[error("this machine cannot run the job: {0}")]
+    Unfit(String),
 }
 
 impl JobError {
@@ -143,12 +146,13 @@ impl<S: BlobStore> JobRunner<S> {
         }
     }
 
-    /// What `job` holds of the node's proof places while it runs, if it makes proofs.
-    pub fn hold(&self, job: &Job) -> Hold {
+    /// What `job` holds of the node's proof places while it runs, if it makes proofs, or why this
+    /// machine cannot run it.
+    pub fn hold(&self, job: &Job) -> Result<Hold, JobError> {
         match &self.proofs {
-            Proofs::Circuits(_) => Circuits::hold(job),
+            Proofs::Circuits(circuits) => circuits.hold(job),
             #[cfg(any(test, feature = "testing"))]
-            Proofs::Placeholder => Hold::Place,
+            Proofs::Placeholder => Ok(Hold::Place),
         }
     }
 

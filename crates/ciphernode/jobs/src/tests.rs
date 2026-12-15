@@ -508,13 +508,12 @@ fn a_place_holds_no_more_small_proofs_than_its_threads() {
 }
 
 /// The secure public-key aggregation of a Medium committee is larger than a place: its job holds
-/// every place, and a machine whose memory cannot hold it refuses it, so another aggregator takes
-/// it over.
+/// every place, and a machine whose memory cannot hold it, or does not know its memory, leaves it
+/// to another aggregator.
 #[test]
 fn a_proof_larger_than_a_place_runs_alone_where_the_memory_holds_it() {
     use crate::Hold;
     use e3_protocol::proof::ZkProof;
-    use e3_zk_config::CircuitName;
     let aggregation = |params: CryptoParams| Job {
         e3: E3,
         params,
@@ -529,24 +528,21 @@ fn a_proof_larger_than_a_place_runs_alone_where_the_memory_holds_it() {
             },
         }),
     };
-    assert_eq!(
-        crate::Circuits::hold(&aggregation(secure_medium())),
-        Hold::Pool
-    );
-    assert_eq!(crate::Circuits::hold(&aggregation(params())), Hold::Place);
-
-    let attempt = crate::Attempt::default();
-    let prove = |memory| {
-        circuits(1, 1, memory).for_attempt(&attempt).proving(
-            &secure_medium(),
-            CircuitName::PkAggregation,
-            |_| Ok::<_, JobError>(()),
-        )
-    };
     const GIB: u64 = 1 << 30;
-    assert!(prove(Some(15 * GIB)).is_err());
-    assert!(prove(Some(16 * GIB)).is_ok());
-    assert!(prove(None).is_ok());
+    let hold = |memory, params| circuits(1, 1, memory).hold(&aggregation(params));
+    assert!(matches!(
+        hold(Some(16 * GIB), secure_medium()),
+        Ok(Hold::Pool)
+    ));
+    assert!(matches!(
+        hold(Some(15 * GIB), secure_medium()),
+        Err(JobError::Unfit(_))
+    ));
+    assert!(matches!(
+        hold(None, secure_medium()),
+        Err(JobError::Unfit(_))
+    ));
+    assert!(matches!(hold(None, params()), Ok(Hold::Place)));
 }
 
 /// A dealer's C3 proofs count only when each names this node's key and the row the dealer's C2

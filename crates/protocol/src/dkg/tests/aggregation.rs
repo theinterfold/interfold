@@ -222,8 +222,8 @@ fn the_roster_is_folded_a_step_at_a_time_as_its_folds_arrive() {
 }
 
 /// The key aggregator mid-fold, with every keyshare checked: the step from slot 0 is done and the
-/// step from slot 1 runs.
-pub(crate) fn folding_aggregator() -> Node {
+/// step from slot 1 runs. With the effects that started that step.
+pub(crate) fn folding_aggregator() -> (Node, Vec<Effect>) {
     let [first, second, _] = ordered();
     let (mut node, _) = first_with_keyshare();
     node.step(NOW, keyshare(e3(1), second, second));
@@ -234,13 +234,13 @@ pub(crate) fn folding_aggregator() -> Node {
     node.step(NOW, fold(e3(1), second, 1, second));
     let effects = node.step(NOW, roster_folded(e3(1), 0, 0xa0));
     assert_eq!(fold_steps(&effects).len(), 1, "the step from slot 1");
-    node
+    (node, effects)
 }
 
 /// A step's result that comes again, as after a restart, moves the fold on once.
 #[test]
 fn a_fold_step_that_finishes_again_counts_once() {
-    let mut node = folding_aggregator();
+    let (mut node, _) = folding_aggregator();
     let again = node.step(NOW, roster_folded(e3(1), 0, 0xa0));
     assert!(fold_steps(&again).is_empty() && aggregations(&again) == 0);
     let effects = node.step(NOW, roster_folded(e3(1), 1, 0xa1));

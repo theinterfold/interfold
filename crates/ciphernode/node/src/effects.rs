@@ -36,7 +36,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{mpsc, Semaphore},
+    sync::{mpsc, AcquireError, OwnedSemaphorePermit, Semaphore},
     task::{AbortHandle, JoinHandle},
 };
 use tracing::{debug, error, warn};
@@ -79,6 +79,7 @@ const FAILURE_LOG: Duration = Duration::from_secs(30);
 
 /// Places for one kind of job. A job holds its place until its blocking work has ended, so what
 /// a cancelled job still runs counts, and a stop can wait for it.
+#[derive(Clone)]
 struct Slots {
     places: Arc<Semaphore>,
     total: u32,
@@ -96,6 +97,16 @@ impl Slots {
     /// Completes once no job holds a place.
     async fn idle(&self) {
         let _ = self.places.acquire_many(self.total).await;
+    }
+
+    /// The places a job of `hold` takes: one, or every one. Jobs take them in the order they ask,
+    /// so one that needs every place is not passed over.
+    async fn take(&self, hold: Hold) -> Result<OwnedSemaphorePermit, AcquireError> {
+        let places = match hold {
+            Hold::Place => 1,
+            Hold::Pool => self.total,
+        };
+        self.places.clone().acquire_many_owned(places).await
     }
 }
 
@@ -275,18 +286,25 @@ where
     /// A job that fails, as for a full disk, runs again until it succeeds or the node no longer
     /// owes it. Its attempts after the first use less memory.
     fn run(&self, key: EffectKey, job: Job, cancel: Cancel) -> JoinHandle<()> {
-        let (slots, places) = match (job.work.proves(), self.jobs.hold(&job)) {
-            (false, _) => (&self.job_slots, 1),
-            (true, Hold::Place) => (&self.proof_slots, 1),
-            (true, Hold::Pool) => (&self.proof_slots, self.proof_slots.total),
+        let slots = match job.work.proves() {
+            true => self.proof_slots.clone(),
+            false => self.job_slots.clone(),
         };
-        let slots = slots.places.clone();
+        let hold = self.jobs.hold(&job);
         let (jobs, events) = (self.jobs.clone(), self.events.clone());
         let failures = self.job_failures.clone();
         tokio::spawn(async move {
+            let hold = match hold {
+                Ok(hold) => hold,
+                // It waits, without a place, until the node no longer owes it or restarts.
+                Err(unfit) => {
+                    error!(e3 = %job.e3, %unfit, "a job waits for more capacity");
+                    return;
+                }
+            };
             let mut backoff = Backoff::JOB;
             for number in 0.. {
-                let Ok(slot) = slots.clone().acquire_many_owned(places).await else {
+                let Ok(slot) = slots.take(hold).await else {
                     return;
                 };
                 let attempt = Attempt {
@@ -472,6 +490,28 @@ mod slot_tests {
         assert!(waited.is_err());
         drop(held);
         slots.idle().await;
+    }
+
+    /// A job whose proof is larger than a place runs alone: it waits for every place, and a job
+    /// that asks after it waits behind it.
+    #[tokio::test]
+    async fn a_job_that_holds_the_pool_runs_alone() {
+        let wait = Duration::from_millis(20);
+        let slots = Slots::new(2);
+        let first = slots.take(Hold::Place).await.unwrap();
+        let pool = tokio::spawn({
+            let slots = slots.clone();
+            async move { slots.take(Hold::Pool).await.unwrap() }
+        });
+        tokio::time::sleep(wait).await;
+        assert!(!pool.is_finished(), "a place is still held");
+        let later = tokio::time::timeout(wait, slots.take(Hold::Place)).await;
+        assert!(later.is_err(), "a later job waits behind the pool");
+        drop(first);
+        let pool = pool.await.unwrap();
+        assert_eq!(slots.places.available_permits(), 0);
+        drop(pool);
+        let _place = slots.take(Hold::Place).await.unwrap();
     }
 }
 

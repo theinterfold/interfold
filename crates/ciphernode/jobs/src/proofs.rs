@@ -70,6 +70,12 @@ const LARGE_PROOF_BYTES: u64 = 16 << 30;
 /// threads or fewer on that circuit. On fewer cores `bb` time-slices, slower but correct.
 const LARGE_PROOF_THREADS: usize = 8;
 
+/// Threads for the `bb` of a proof larger than a place, which runs alone: every place's, and never
+/// fewer than it needs.
+fn large_threads(places: usize, threads: usize) -> usize {
+    LARGE_PROOF_THREADS.max(threads * places)
+}
+
 /// Whether a proof of `circuit` for `params` is larger than a place.
 fn is_large(params: &CryptoParams, circuit: CircuitName) -> bool {
     circuit == CircuitName::PkAggregation
@@ -103,9 +109,9 @@ pub struct Circuits {
     width: usize,
     memory: Option<u64>,
     pool: ThreadPool,
-    /// Small proofs run here, a thread each, so their witnesses' parallel work stays within the
-    /// node's threads.
-    small_pool: ThreadPool,
+    /// Each place's small proofs run on its own pool, a thread each, so their witnesses' parallel
+    /// work stays within the place's threads.
+    small_pools: Vec<ThreadPool>,
 }
 
 impl Circuits {
@@ -121,12 +127,14 @@ impl Circuits {
         };
         Ok(Self {
             small: prover.with_threads(threads / width),
-            large: prover.with_threads(LARGE_PROOF_THREADS.max(threads * places)),
+            large: prover.with_threads(large_threads(places, threads)),
             prover: prover.with_threads(threads),
             width,
             memory: limits.memory,
             pool: pool(places, "proof")?,
-            small_pool: pool(places * width, "small-proof")?,
+            small_pools: (0..places)
+                .map(|_| pool(width, "small-proof"))
+                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -149,15 +157,25 @@ impl Circuits {
         }
     }
 
-    /// What `job` holds of the proof places while it runs.
-    pub(crate) fn hold(job: &Job) -> Hold {
-        match &job.work {
-            Work::Dkg(DkgWork::AggregateKey { .. })
-                if is_large(&job.params, CircuitName::PkAggregation) =>
-            {
-                Hold::Pool
-            }
-            _ => Hold::Place,
+    /// What `job` holds of the proof places while it runs. A job whose proof is larger than a
+    /// place is unfit where the memory cannot hold that proof, or where the machine's memory is not
+    /// known, so another aggregator takes the work over.
+    pub(crate) fn hold(&self, job: &Job) -> Result<Hold, JobError> {
+        // Key aggregation proves C5.
+        let large = matches!(job.work, Work::Dkg(DkgWork::AggregateKey { .. }))
+            && is_large(&job.params, CircuitName::PkAggregation);
+        match (large, self.memory) {
+            (false, _) => Ok(Hold::Place),
+            (true, Some(memory)) if memory >= LARGE_PROOF_BYTES => Ok(Hold::Pool),
+            (true, memory) => Err(JobError::Unfit(format!(
+                "its {} proof needs {} GiB, and this machine has {} for proofs",
+                CircuitName::PkAggregation,
+                LARGE_PROOF_BYTES >> 30,
+                memory.map_or("an unknown amount".into(), |memory| format!(
+                    "{} GiB",
+                    memory >> 30
+                )),
+            ))),
         }
     }
 
@@ -193,8 +211,8 @@ impl Prover<'_> {
     }
 
     /// Runs `prove`, which proves `circuit` for `params`, on the proof pool once one of its
-    /// places is free. A proof larger than a place that the machine's memory cannot hold is
-    /// refused, so another aggregator takes the work over.
+    /// places is free. A proof larger than a place runs alone, as its job holds every place
+    /// ([`Circuits::hold`]).
     pub(crate) fn proving<T: Send, E: Display + Send>(
         &self,
         params: &CryptoParams,
@@ -204,16 +222,7 @@ impl Prover<'_> {
         self.stop_if_cancelled()?;
         let zk = match is_large(params, circuit) {
             false => &self.zk,
-            true => match self.circuits.memory {
-                Some(memory) if memory < LARGE_PROOF_BYTES => {
-                    return Err(JobError::crypto(format!(
-                        "a {circuit} proof needs {} GiB, and this machine has {} GiB for proofs",
-                        LARGE_PROOF_BYTES >> 30,
-                        memory >> 30
-                    )))
-                }
-                _ => &self.large,
-            },
+            true => &self.large,
         };
         self.circuits.pool.install(|| {
             self.stop_if_cancelled()?;
@@ -234,14 +243,14 @@ impl Prover<'_> {
         self.stop_if_cancelled()?;
         self.circuits.pool.install(|| {
             self.stop_if_cancelled()?;
-            // The place is held while a thread per proof waits for it on the small pool, where its
-            // witness and its own `bb` run.
+            // The place is held while a thread per proof waits for it on the place's small pool,
+            // where its witness and its own `bb` run.
+            let place = rayon::current_thread_index().unwrap_or_default();
+            let small_pool = &self.circuits.small_pools[place];
             let results: Vec<Result<T, JobError>> = std::thread::scope(|scope| {
                 let running: Vec<_> = small
                     .into_iter()
-                    .map(|prove| {
-                        scope.spawn(|| self.circuits.small_pool.install(|| prove(&self.small)))
-                    })
+                    .map(|prove| scope.spawn(|| small_pool.install(|| prove(&self.small))))
                     .collect();
                 running
                     .into_iter()
@@ -555,6 +564,15 @@ mod tests {
             },
             data_hash: B256::ZERO,
         })
+    }
+
+    /// bb 6.0.0 aborts the large proof with four threads or fewer, so it gets eight even where the
+    /// places have fewer, and every place's threads where they have more.
+    #[test]
+    fn a_proof_larger_than_a_place_never_runs_on_too_few_threads() {
+        assert_eq!(large_threads(1, 1), 8);
+        assert_eq!(large_threads(2, 3), 8);
+        assert_eq!(large_threads(2, 8), 16);
     }
 
     /// A signed proof that fails must reach accusation even if the message's bytes are wrong too.

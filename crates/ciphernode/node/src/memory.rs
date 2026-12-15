@@ -4,8 +4,9 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
-//! What the machine can run at once: no more proofs than the operator asked for and its memory
-//! holds, and no more threads than its cores less those kept for the node's own loops. A prover
+//! What the machine can run at once: no more proofs than the operator asked for, its memory holds
+//! and its threads run, and no more threads than its cores less those kept for the node's own
+//! loops. A prover
 //! under the secure parameters can hold 13 GiB, and the node keeps 4 GiB for itself. A container's
 //! memory limit counts as the machine's.
 
@@ -51,7 +52,7 @@ pub(crate) fn capacity(requested: usize, reserved: usize) -> Result<Capacity, Ho
         warn!(
             requested,
             proofs = capacity.proofs,
-            "running fewer proofs at once, to fit the machine's memory"
+            "running fewer proofs at once, to fit the machine's memory and threads"
         );
     }
     Ok(capacity)
@@ -80,8 +81,8 @@ fn capacity_of(
             memory: memory.unwrap_or_default(),
         });
     }
-    let proofs = requested.max(1).min(fit);
     let threads = cores.saturating_sub(reserved).max(1);
+    let proofs = requested.max(1).min(fit).min(threads);
     Ok(Capacity {
         proofs,
         threads,
@@ -179,6 +180,17 @@ mod tests {
         assert_eq!(capacity.threads, 10);
         assert_eq!(capacity.bb_threads, 5);
         assert_eq!(capacity_of(1, 8, 4, None).unwrap().threads, 1);
+    }
+
+    /// Each proof needs a thread of its own, so a machine with fewer threads than the proofs asked
+    /// for runs fewer.
+    #[test]
+    fn a_machine_runs_no_more_proofs_than_its_threads() {
+        let capacity = capacity_of(2, 2, 3, Some(32 * GIB)).unwrap();
+        assert_eq!(
+            (capacity.proofs, capacity.threads, capacity.bb_threads),
+            (1, 1, 1)
+        );
     }
 
     /// Proofs may use the memory the node does not keep, which decides whether a proof larger

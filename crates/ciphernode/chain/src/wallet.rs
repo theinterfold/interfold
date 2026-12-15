@@ -60,12 +60,15 @@ impl Nonces {
     /// Undoes a send the chain node refused, which never ran: a new send frees its nonce, and a
     /// replacement leaves the transaction it was to replace as it was, fees included, so the next
     /// replacement raises them from what the chain has.
-    fn refused(&mut self, nonce: u64, call: &B256, replaced: Option<Pending>) -> io::Result<()> {
+    fn refused(&mut self, nonce: u64, replaced: Option<Pending>) -> io::Result<()> {
         match replaced {
             Some(earlier) => self.unmined.insert(nonce, earlier),
             None => {
+                self.unmined.change(|sends| {
+                    sends.remove(&nonce);
+                })?;
                 self.sent.remove(&nonce);
-                self.unmined.landed(nonce, call)
+                Ok(())
             }
         }
     }
@@ -114,45 +117,50 @@ impl Unmined {
     }
 
     fn insert(&mut self, nonce: u64, pending: Pending) -> io::Result<()> {
-        self.sends.insert(nonce, pending);
-        self.save()
+        self.change(|sends| {
+            sends.insert(nonce, pending);
+        })
     }
 
     /// Forgets the send at `nonce` if it still carries `call`.
     fn landed(&mut self, nonce: u64, call: &B256) -> io::Result<()> {
-        match self
-            .sends
-            .get(&nonce)
-            .is_some_and(|sent| sent.call == Some(*call))
-        {
-            true => {
-                self.sends.remove(&nonce);
-                self.save()
+        self.change(|sends| {
+            if sends
+                .get(&nonce)
+                .is_some_and(|sent| sent.call == Some(*call))
+            {
+                sends.remove(&nonce);
             }
-            false => Ok(()),
-        }
+        })
     }
 
     /// Forgets the sends whose nonces the chain used, `mined` being the account's mined count.
     fn forget_mined(&mut self, mined: u64) -> io::Result<()> {
-        let before = self.sends.len();
-        self.sends.retain(|nonce, _| *nonce >= mined);
-        match self.sends.len() == before {
-            true => Ok(()),
-            false => self.save(),
-        }
+        self.change(|sends| sends.retain(|nonce, _| *nonce >= mined))
     }
 
-    fn save(&self) -> io::Result<()> {
+    /// Applies `change` once the file holds its result, so a send the file does not know is never
+    /// taken for one that went out.
+    fn change(&mut self, change: impl FnOnce(&mut BTreeMap<u64, Pending>)) -> io::Result<()> {
+        let mut sends = self.sends.clone();
+        change(&mut sends);
+        if sends == self.sends {
+            return Ok(());
+        }
         let partial = self.path.with_extension("partial");
         let mut file = fs::File::create(&partial)?;
-        file.write_all(&serde_json::to_vec(&self.sends)?)?;
+        file.write_all(&serde_json::to_vec(&sends)?)?;
         file.sync_all()?;
         fs::rename(&partial, &self.path)?;
-        match self.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            Some(dir) => fs::File::open(dir)?.sync_all(),
-            None => Ok(()),
+        // The file now holds the change, so it counts. A crash before the folder is synced can
+        // lose it, which a restart meets as any send the chain node took and this file missed.
+        if let Some(dir) = self.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            if let Err(error) = fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+                warn!(%error, "the unmined sends were saved, but not yet made durable");
+            }
         }
+        self.sends = sends;
+        Ok(())
     }
 }
 
@@ -324,7 +332,15 @@ impl<P: Provider + WalletProvider> Wallet<P> {
             .await
         {
             Ok(_) => warn!(nonce, "freed a nonce whose call no one sends any more"),
-            Err(error) => warn!(nonce, %error, "freeing a nonce failed; the next pass tries again"),
+            Err(error) => {
+                let error = alloy::contract::Error::TransportError(error);
+                if broadcast_refused(&error) {
+                    nonces
+                        .refused(nonce, Some(earlier))
+                        .map_err(RpcError::new)?;
+                }
+                warn!(nonce, %error, "freeing a nonce failed; the next pass tries again");
+            }
         }
         Ok(())
     }
@@ -460,7 +476,6 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
             let gas = call
                 .gas_limit(estimate, affordable)
                 .map_err(RpcError::new)?;
-            nonces.sent.insert(send.nonce, Instant::now());
             let unmined = Pending {
                 call: Some(key),
                 fees: send.fees,
@@ -472,6 +487,7 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
                 .unmined
                 .insert(send.nonce, unmined)
                 .map_err(RpcError::new)?;
+            nonces.sent.insert(send.nonce, Instant::now());
             let request = self
                 .request(call)
                 .with_gas_limit(gas)
@@ -485,9 +501,7 @@ impl<P: Provider + WalletProvider + Send + Sync> Account for Wallet<P> {
                     let error = alloy::contract::Error::TransportError(error);
                     if broadcast_refused(&error) {
                         let earlier = replaced.map(|(_, earlier)| earlier);
-                        nonces
-                            .refused(send.nonce, &key, earlier)
-                            .map_err(RpcError::new)?;
+                        nonces.refused(send.nonce, earlier).map_err(RpcError::new)?;
                     }
                     return Err(RpcError::new(error));
                 }
@@ -725,7 +739,7 @@ mod tests {
         };
         nonces.unmined.insert(7, pending(100)).unwrap();
         nonces.unmined.insert(7, pending(126)).unwrap();
-        nonces.refused(7, &call, Some(pending(100))).unwrap();
+        nonces.refused(7, Some(pending(100))).unwrap();
         assert_eq!(nonces.unmined.of(&call), Some((7, pending(100))));
 
         let other = B256::repeat_byte(2);
@@ -735,9 +749,34 @@ mod tests {
             ..pending(100)
         };
         nonces.unmined.insert(8, new).unwrap();
-        nonces.refused(8, &other, None).unwrap();
+        nonces.refused(8, None).unwrap();
         assert!(!nonces.sent.contains_key(&8));
         assert!(!nonces.unmined.sends.contains_key(&8));
+    }
+
+    /// A send whose record cannot be saved never goes out, so it must leave no record: a retry
+    /// would take it for a stuck transaction and raise fees that nothing on chain paid.
+    #[cfg(unix)]
+    #[test]
+    fn a_send_the_file_does_not_hold_is_not_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut unmined = Unmined::open(dir.path().join("unmined.json")).unwrap();
+        let call = B256::repeat_byte(1);
+        let pending = |fee| Pending {
+            call: Some(call),
+            fees: fees(fee, 10),
+            at: 1_000,
+        };
+        unmined.insert(7, pending(100)).unwrap();
+        let mode = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode));
+        mode(0o500).unwrap();
+        let failed = unmined.insert(7, pending(126));
+        mode(0o700).unwrap();
+        assert!(failed.is_err());
+        assert_eq!(unmined.of(&call), Some((7, pending(100))));
+        let reopened = Unmined::open(dir.path().join("unmined.json")).unwrap();
+        assert_eq!(reopened.of(&call), Some((7, pending(100))));
     }
 
     /// Nodes refuse a replacement that raises either fee by less than a tenth.

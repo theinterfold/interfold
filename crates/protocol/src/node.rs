@@ -2420,16 +2420,17 @@ mod tests {
         journal.extend(bincode::serialize(&Input::Drain(true)).unwrap());
         // A ciphertext's reference, which this sample's failed E3 never reaches.
         journal.extend(bincode::serialize(&ciphertext_ready(30, e3(1))).unwrap());
-        // A key aggregator mid-fold, with its step's result.
-        let aggregator = crate::dkg::tests::aggregation::folding_aggregator();
+        // A key aggregator mid-fold, the effects that started its step, and the step's result.
+        let (aggregator, effects) = crate::dkg::tests::aggregation::folding_aggregator();
         journal.extend(bincode::serialize(&aggregator).unwrap());
+        journal.extend(bincode::serialize(&effects).unwrap());
         journal.extend(bincode::serialize(&roster_folded(e3(1), 1, 0xa1)).unwrap());
         assert_eq!(
             (crate::ENCODING_VERSION, keccak256(&journal)),
             (
                 1,
                 alloy_primitives::b256!(
-                    "0c6fc29b6f832f52dfd963f985fac935d4b6af6a18d8e2e4e37ada8ebea4f01d"
+                    "f3e7ec087e61ee021d7189348349c25b9293843f2837132e403e62650df3de4b"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \
