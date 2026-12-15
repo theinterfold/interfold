@@ -150,6 +150,14 @@ where
         self.0.kept(e3, key)
     }
 
+    fn record(&self, e3: E3Id, key: &B256, value: &[u8]) -> Result<Vec<u8>, BlobError> {
+        self.0.record(e3, key, value)
+    }
+
+    fn recorded(&self, e3: E3Id, key: &B256) -> Result<Option<Vec<u8>>, BlobError> {
+        self.0.recorded(e3, key)
+    }
+
     fn close(&self, e3: E3Id) -> Result<(), BlobError> {
         self.0.close(e3)
     }

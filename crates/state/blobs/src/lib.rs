@@ -4,11 +4,12 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
-//! What a node stores for each E3, in three spaces. Public blobs are what messages carry, named by
+//! What a node stores for each E3, in four spaces. Public blobs are what messages carry, named by
 //! their Keccak-256 hash: the only space a peer can read. Sealed secrets are encrypted with the
 //! node's cipher, have their own reference type, and no network path reaches them. Kept values are
-//! what a job saved to resume from after a restart. Each E3 keeps its own copy, so an E3's data can
-//! go when it ends even if another E3 has the same bytes.
+//! what a job saved to resume from after a restart. Records are written once and fix what a job
+//! must never do twice. Each E3 keeps its own copy, so an E3's data can go when it ends even if
+//! another E3 has the same bytes.
 
 use alloy_primitives::{keccak256, B256, U256};
 use e3_protocol::{BlobRef, E3Id, SealedRef};
@@ -29,6 +30,8 @@ pub enum BlobError {
     Missing(B256),
     #[error("item {0} no longer held its bytes, so the store removed it")]
     Corrupt(B256),
+    #[error("record {0} no longer holds its bytes")]
+    DamagedRecord(B256),
     #[error("the blobs of E3 {0} were deleted")]
     Deleted(E3Id),
     #[error("blob store: {0}")]
@@ -49,6 +52,12 @@ pub trait BlobStore: Clone + Send + Sync + 'static {
     /// Saves a value a job can resume from under `key`; the value is complete on disk on return.
     fn keep(&self, e3: E3Id, key: &B256, value: &[u8]) -> Result<(), BlobError>;
     fn kept(&self, e3: E3Id, key: &B256) -> Result<Option<Vec<u8>>, BlobError>;
+    /// Saves `value` under `key` unless a record is there, and returns the record there now:
+    /// nothing replaces or removes a record until its E3 closes.
+    fn record(&self, e3: E3Id, key: &B256, value: &[u8]) -> Result<Vec<u8>, BlobError>;
+    /// The record under `key`. One that no longer holds its bytes is an error, never absent: what
+    /// it fixed must not be done again.
+    fn recorded(&self, e3: E3Id, key: &B256) -> Result<Option<Vec<u8>>, BlobError>;
     /// Deletes everything of `e3` and refuses its later writes. A job or fetch can finish after
     /// its E3 ended, so a write under way finishes first and none outlives the deletion.
     fn close(&self, e3: E3Id) -> Result<(), BlobError>;
@@ -72,6 +81,8 @@ pub trait Blobs: Sync {
     fn get_sealed(&self, secret: &SealedRef) -> Result<Vec<u8>, BlobError>;
     fn keep(&self, key: &B256, value: &[u8]) -> Result<(), BlobError>;
     fn kept(&self, key: &B256) -> Result<Option<Vec<u8>>, BlobError>;
+    fn record(&self, key: &B256, value: &[u8]) -> Result<Vec<u8>, BlobError>;
+    fn recorded(&self, key: &B256) -> Result<Option<Vec<u8>>, BlobError>;
 }
 
 #[derive(Clone)]
@@ -107,6 +118,14 @@ impl<S: BlobStore> Blobs for E3Blobs<S> {
 
     fn kept(&self, key: &B256) -> Result<Option<Vec<u8>>, BlobError> {
         self.store.kept(self.e3, key)
+    }
+
+    fn record(&self, key: &B256, value: &[u8]) -> Result<Vec<u8>, BlobError> {
+        self.store.record(self.e3, key, value)
+    }
+
+    fn recorded(&self, key: &B256) -> Result<Option<Vec<u8>>, BlobError> {
+        self.store.recorded(self.e3, key)
     }
 }
 
@@ -176,22 +195,24 @@ impl Drop for Running<'_> {
     }
 }
 
-/// The three spaces of a store.
+/// The four spaces of a store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum Space {
     Public,
     Sealed,
     Kept,
+    Records,
 }
 
 impl Space {
-    const ALL: [Space; 3] = [Space::Public, Space::Sealed, Space::Kept];
+    const ALL: [Space; 4] = [Space::Public, Space::Sealed, Space::Kept, Space::Records];
 
     fn folder(self) -> &'static str {
         match self {
             Space::Public => "public",
             Space::Sealed => "sealed",
             Space::Kept => "kept",
+            Space::Records => "records",
         }
     }
 }
@@ -266,6 +287,16 @@ impl BlobStore for MemoryBlobs {
         Ok(self.read(e3, Space::Kept, key))
     }
 
+    fn record(&self, e3: E3Id, key: &B256, value: &[u8]) -> Result<Vec<u8>, BlobError> {
+        self.insert(e3, Space::Records, *key, value)?;
+        self.read(e3, Space::Records, key)
+            .ok_or(BlobError::Deleted(e3))
+    }
+
+    fn recorded(&self, e3: E3Id, key: &B256) -> Result<Option<Vec<u8>>, BlobError> {
+        Ok(self.read(e3, Space::Records, key))
+    }
+
     fn close(&self, e3: E3Id) -> Result<(), BlobError> {
         self.closing.close(e3);
         self.lock().retain(|(held, _, _), _| *held != e3);
@@ -324,7 +355,35 @@ impl FileBlobs {
         self.e3_dir(e3).join(space.folder()).join(name.to_string())
     }
 
+    /// Writes the item whole, replacing any file of that name.
     fn write(&self, e3: E3Id, space: Space, name: &B256, bytes: &[u8]) -> Result<(), BlobError> {
+        self.place(e3, space, name, bytes, |partial, path| {
+            fs::rename(partial, path)
+        })
+    }
+
+    /// Writes the item whole unless a file of that name is there: the link fails then, and the
+    /// first item stays.
+    fn create(&self, e3: E3Id, space: Space, name: &B256, bytes: &[u8]) -> Result<(), BlobError> {
+        self.place(e3, space, name, bytes, |partial, path| {
+            let linked = match fs::hard_link(partial, path) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                linked => linked,
+            };
+            fs::remove_file(partial)?;
+            linked
+        })
+    }
+
+    /// Writes `bytes` to a partial file, synced, then `place`s it at the item's path.
+    fn place(
+        &self,
+        e3: E3Id,
+        space: Space,
+        name: &B256,
+        bytes: &[u8],
+        place: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    ) -> Result<(), BlobError> {
         let path = self.path(e3, space, name);
         let folder = path.parent().expect("an item's path has a folder");
         if !folder.exists() {
@@ -337,7 +396,7 @@ impl FileBlobs {
         let mut file = File::create(&partial)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        fs::rename(&partial, &path)?;
+        place(&partial, &path)?;
         sync_dir(folder)?;
         Ok(())
     }
@@ -440,6 +499,27 @@ impl BlobStore for FileBlobs {
         }
     }
 
+    fn record(&self, e3: E3Id, key: &B256, value: &[u8]) -> Result<Vec<u8>, BlobError> {
+        let file = [keccak256(value).as_slice(), value].concat();
+        self.closing
+            .write(e3, || self.create(e3, Space::Records, key, &file))?;
+        self.recorded(e3, key)?.ok_or(BlobError::Missing(*key))
+    }
+
+    fn recorded(&self, e3: E3Id, key: &B256) -> Result<Option<Vec<u8>>, BlobError> {
+        let file = match fs::read(self.path(e3, Space::Records, key)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        match file.split_at_checked(KEPT_CHECK) {
+            Some((check, value)) if keccak256(value).as_slice() == check => {
+                Ok(Some(value.to_vec()))
+            }
+            _ => Err(BlobError::DamagedRecord(*key)),
+        }
+    }
+
     fn close(&self, e3: E3Id) -> Result<(), BlobError> {
         self.closing.close(e3);
         match fs::remove_dir_all(self.e3_dir(e3)) {
@@ -521,6 +601,59 @@ mod tests {
         assert_eq!(reopened.serve(e3(1), &blob.hash).unwrap(), b"proof");
         reopened.close(e3(1)).unwrap();
         assert_eq!(reopened.serve(e3(1), &blob.hash), None);
+    }
+
+    /// The first record stays, also after a restart; a damaged one is an error and stays too.
+    #[test]
+    fn a_record_is_written_once_and_a_damaged_one_never_reads_as_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = B256::repeat_byte(9);
+        let blobs = FileBlobs::open(dir.path()).unwrap();
+        assert_eq!(blobs.recorded(e3(1), &key).unwrap(), None);
+        assert_eq!(blobs.record(e3(1), &key, b"first").unwrap(), b"first");
+        assert_eq!(blobs.record(e3(1), &key, b"second").unwrap(), b"first");
+        let reopened = FileBlobs::open(dir.path()).unwrap();
+        assert_eq!(
+            reopened.recorded(e3(1), &key).unwrap().as_deref(),
+            Some(b"first".as_slice())
+        );
+        let path = reopened.path(e3(1), Space::Records, &key);
+        fs::write(&path, b"damaged").unwrap();
+        for _ in 0..2 {
+            assert!(matches!(
+                reopened.recorded(e3(1), &key),
+                Err(BlobError::DamagedRecord(damaged)) if damaged == key
+            ));
+        }
+        assert!(matches!(
+            reopened.record(e3(1), &key, b"third"),
+            Err(BlobError::DamagedRecord(_))
+        ));
+
+        let memory = MemoryBlobs::default();
+        assert_eq!(memory.record(e3(1), &key, b"first").unwrap(), b"first");
+        assert_eq!(memory.record(e3(1), &key, b"second").unwrap(), b"first");
+    }
+
+    /// Writers of one record at once all read the same, single winner.
+    #[test]
+    fn writers_of_one_record_at_once_all_read_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let blobs = FileBlobs::open(dir.path()).unwrap();
+        let key = B256::repeat_byte(3);
+        let read: Vec<Vec<u8>> = std::thread::scope(|scope| {
+            let writers: Vec<_> = (0..8u8)
+                .map(|writer| {
+                    let blobs = &blobs;
+                    scope.spawn(move || blobs.record(e3(1), &key, &[writer; 16]).unwrap())
+                })
+                .collect();
+            writers.into_iter().map(|w| w.join().unwrap()).collect()
+        });
+        assert!(read.windows(2).all(|pair| pair[0] == pair[1]));
+        let folder = blobs.path(e3(1), Space::Records, &key);
+        let folder = folder.parent().unwrap();
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
     }
 
     /// A job resumes from what it kept, and a value a disk fault changed reads as absent.
