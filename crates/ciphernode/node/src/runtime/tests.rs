@@ -307,6 +307,79 @@ async fn recovered_work_waits_for_the_first_catch_up() {
     assert!(stored.outbox.is_empty(), "caught up");
 }
 
+/// What the node makes before the reader first catches up waits too: a re-send that falls due at
+/// the first tick may be for work the chain already ended.
+#[tokio::test]
+async fn nothing_goes_out_before_the_first_catch_up() {
+    use e3_protocol::{
+        dkg::DkgTiming,
+        node::{ChainFact, CryptoConfigs, Protocol},
+        testing::{address, chain, e3, key_made, operator, own_key, requested, sign, ME},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let live = DkgTiming {
+        deadline: now() + 3600,
+        window: 1000,
+        finalized_block: 11,
+    };
+    // The key went out a minute ago, so its first re-send is due at the start.
+    let sent = now() - 60;
+    let configs = {
+        let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
+        let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
+        let finalized = ChainFact::CommitteeFinalized {
+            e3: e3(1),
+            members: vec![address(1), address(2), address(ME)],
+            dkg: live,
+        };
+        let mut inputs = VecDeque::from([
+            (requested(10, e3(1)), None),
+            (chain(11, finalized), None),
+            (key_made(e3(1), own_key(1)), None),
+        ]);
+        while let Some((input, answers)) = inputs.pop_front() {
+            let (next, pending) = match answers {
+                Some(key) => engine.answer(sent, input, key).unwrap(),
+                None => engine.apply(sent, input).unwrap(),
+            };
+            engine = next;
+            for Pending { key, effect } in pending {
+                match effect {
+                    Effect::Sign(signing) => inputs.push_back((sign(ME, &signing), Some(key))),
+                    _ => engine.acknowledge(key).unwrap(),
+                }
+            }
+        }
+        let resend = engine.next_deadline();
+        assert!(
+            resend.is_some_and(|at| at < now()),
+            "the key's re-send is due"
+        );
+        let request = engine.machine().e3(&e3(1)).unwrap().params;
+        CryptoConfigs::new([(
+            request.param_set,
+            request.committee_size,
+            request.config,
+            Protocol::SecretShared,
+        )])
+    };
+    // The journal read up to block 11: the logs after it do not come.
+    let behind = Chain {
+        head: 20,
+        logs_fail: true,
+        ..Chain::default()
+    };
+    let (mut settings, mut waiting, _peers) = parts(dir.path(), behind).await;
+    settings.contracts.crypto_configs = configs;
+    waiting.operator = operator(ME);
+    let published = waiting.network.0.clone();
+    let stop = tokio::time::sleep(Duration::from_millis(300));
+    run(settings, waiting, stop).await.unwrap();
+    assert_eq!(published.load(Ordering::SeqCst), 0, "behind the chain");
+    let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
+    assert!(!stored.outbox.is_empty(), "the re-send waits in the outbox");
+}
+
 /// A release that no longer runs an E3's BFV profile refuses to start while that E3 runs: saved
 /// before its seed, with a ticket, or with a seat on its committee. A failed E3 that waits only
 /// for its settlement on chain needs no profile, so the node starts.

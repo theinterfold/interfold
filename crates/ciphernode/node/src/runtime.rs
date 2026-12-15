@@ -170,7 +170,8 @@ where
     if let Some(e3) = retired_profile(engine.machine(), &settings.contracts.crypto_configs) {
         return Err(NodeError::RetiredProfile { e3 });
     }
-    // What was under way at the last stop waits for the chain: an E3 may have moved on meanwhile.
+    // What was under way at the last stop waits for the chain, and so does what the node makes
+    // until the reader first catches up: an E3 may have moved on meanwhile.
     let mut recovered = Some(recovered);
     sweep(&parts.blobs, engine.machine());
     let mut admitted = engine.machine().admission();
@@ -357,6 +358,15 @@ where
                 None => engine.apply(now(), input)?,
             };
             engine = next;
+            // Until the reader first catches up, what a step makes waits with the recovered work:
+            // the chain may already have ended what it is for, and one dispatch judges both then.
+            let pending = match &mut recovered {
+                Some(held) => {
+                    held.extend(pending);
+                    Vec::new()
+                }
+                None => pending,
+            };
             queue.extend(after_step(
                 &mut engine,
                 &mut effects,
