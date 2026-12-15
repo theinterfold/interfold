@@ -358,6 +358,61 @@ fn decryption_fails_once_t_plus_one_valid_shares_are_impossible() {
     assert_eq!(decryption.failure(), Some(DecryptionFailure::TooFewShares));
 }
 
+/// The chain expelling a contributor leaves its share good for the plaintext: until that share
+/// is judged, it keeps the plaintext possible and is still wanted, also after a restart, and it
+/// can complete the plaintext when it comes.
+#[test]
+fn an_expelled_contributor_s_share_on_its_way_can_still_complete_the_plaintext() {
+    let [a, b, c, _] = ordered();
+    let mut decryption = with_its_share(a, &[a, b, c]);
+    deliver(&mut decryption, NOW, decryption_shares(e3(1), b, b));
+    deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), a, true),
+    );
+    deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), b, false),
+    );
+    decryption.expel(NOW, address(c));
+    assert_eq!(decryption.failure(), None);
+    assert!(decryption.wants(address(c)));
+
+    let mut decryption: Decryption =
+        bincode::deserialize(&bincode::serialize(&decryption).unwrap()).unwrap();
+    let effects = deliver(&mut decryption, NOW, decryption_shares(e3(1), c, c));
+    assert_eq!(checked(&effects), members(&[c]));
+    let effects = deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), c, true),
+    );
+    assert_eq!(combined(&effects), vec![members(&[a, c])]);
+}
+
+/// Once the aggregator combines, no other share can join the plaintext, so it wants none.
+#[test]
+fn the_aggregator_wants_no_share_once_it_combines() {
+    let [a, b, c, _] = ordered();
+    let mut decryption = with_its_share(a, &[a, b, c]);
+    deliver(&mut decryption, NOW, decryption_shares(e3(1), c, c));
+    deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), c, true),
+    );
+    assert!(decryption.wants(address(b)), "still checking");
+    let effects = deliver(
+        &mut decryption,
+        NOW,
+        decryption_shares_checked(e3(1), a, true),
+    );
+    assert_eq!(combined(&effects), vec![members(&[a, c])]);
+    assert!(!decryption.wants(address(b)));
+}
+
 #[test]
 fn the_aggregator_asks_the_chain_writer_to_publish_the_plaintext() {
     let [a, b, ..] = ordered();

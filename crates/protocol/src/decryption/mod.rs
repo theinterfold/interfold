@@ -385,10 +385,14 @@ impl Decryption {
     }
 
     /// Whether shares from `sender` still count here, whatever they carry: a contributor's first,
-    /// until decryption fails. The chain expelling a contributor leaves its share good for the
-    /// plaintext.
+    /// until decryption fails or this node fixes the shares it combines. The chain expelling a
+    /// contributor leaves its share good for the plaintext.
     pub(crate) fn wants(&self, sender: Address) -> bool {
         self.failure.is_none()
+            && matches!(
+                self.aggregation,
+                Aggregation::Idle | Aggregation::Checking { .. }
+            )
             && sender != self.me
             && self.contributors().contains(&sender)
             && !self.shares.contains_key(&sender)
@@ -662,10 +666,10 @@ impl Decryption {
             .take(self.threshold() + 1)
             .copied()
             .collect();
-        // An expelled member that has not sent its share will not.
+        // A share still on its way counts until it is judged, also an expelled member's: one sent
+        // before the expulsion can still complete the plaintext. The window's end ends the wait.
         let possible = contributors
             .iter()
-            .filter(|member| self.shares.contains_key(*member) || !self.expelled.contains(*member))
             .filter(|member| verdicts.get(*member) != Some(&false))
             .count();
         if let Aggregation::Checking { dispatched, .. } = &mut self.aggregation {
