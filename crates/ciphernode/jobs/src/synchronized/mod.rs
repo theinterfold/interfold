@@ -170,17 +170,28 @@ fn signals(proof: &ZkProof) -> Vec<u8> {
         .collect()
 }
 
-/// Whether a public-key share decodes under the setup's threshold parameters to these bytes.
-fn canonical(
+/// Whether a dealer's C1, for its slot `party` under this setup, proves `pk_share`, which must
+/// decode canonically, from the secret its C2 shares, as the dealer join requires.
+fn dealing_holds(
     params: &CryptoParams,
     statement: &Statement,
+    party: u32,
     pk_share: &[u8],
+    c1: &ZkProof,
+    c2: &ZkProof,
 ) -> Result<bool, JobError> {
     let crp = trbfv::crp_poly(params)?;
-    Ok(
-        PublicKeyShare::deserialize(pk_share, &statement.config.threshold, crp)
-            .is_ok_and(|share| share.to_bytes() == pk_share),
-    )
+    let commitment =
+        compute_pk_commitment_from_keyshare_bytes(pk_share, &statement.config.threshold, &crp).ok();
+    let c1 = statement.decode_own(CircuitName::PkGeneration, c1, party);
+    let c2 = statement.decode_own(CircuitName::SkShareComputation, c2, party);
+    let (Some(c1), Some(c2), Some(_)) = (c1, c2, commitment) else {
+        return Ok(false);
+    };
+    Ok(trbfv::canonical_pk_share(params, pk_share)?
+        && c1.pk_commitment() == commitment
+        && c1.sk_commitment().is_some()
+        && c1.sk_commitment() == c2.sk_commitment())
 }
 
 fn slot(committee: &[Address], member: Address) -> Result<u32, JobError> {
@@ -512,7 +523,7 @@ impl<B: Blobs> Jobs<'_, B> {
         // Recipients judge the dealing as this does: a dealer that would fail every recipient's
         // check stops here, before it signs.
         if self.prover().is_some()
-            && !self.dealing_holds(params, statement, party, &generated.pk_share, &c1, &c2)?
+            && !dealing_holds(params, statement, party, &generated.pk_share, &c1, &c2)?
         {
             return Err(JobError::crypto(
                 "this node's C1 does not prove its public-key share or its C2 secret",
@@ -646,7 +657,7 @@ impl<B: Blobs> Jobs<'_, B> {
             .iter()
             .map(|c3| (ProofType::C3aSkShareEncryption, &c3.proof));
         let Some(prover) = self.prover() else {
-            let committed = canonical(params, statement, &pk_share)?
+            let committed = trbfv::canonical_pk_share(params, &pk_share)?
                 && placeholder::commits_to(&message.c1.proof, &pk_share)
                 && c3
                     .clone()
@@ -659,7 +670,7 @@ impl<B: Blobs> Jobs<'_, B> {
         ];
         let verdict = self.checked(prover, params, dealing.into_iter().chain(c3), || {
             let party = slot(committee, dealer)?;
-            if !self.dealing_holds(
+            if !dealing_holds(
                 params,
                 statement,
                 party,
@@ -696,32 +707,6 @@ impl<B: Blobs> Jobs<'_, B> {
             Ok(encrypts && opens())
         })?;
         Ok(unaccused(verdict))
-    }
-
-    /// Whether a dealer's C1, for its slot `party` under this setup, proves `pk_share`, which must
-    /// decode canonically, from the secret its C2 shares, as the dealer join requires.
-    fn dealing_holds(
-        &self,
-        params: &CryptoParams,
-        statement: &Statement,
-        party: u32,
-        pk_share: &[u8],
-        c1: &ZkProof,
-        c2: &ZkProof,
-    ) -> Result<bool, JobError> {
-        let crp = trbfv::crp_poly(params)?;
-        let commitment =
-            compute_pk_commitment_from_keyshare_bytes(pk_share, &statement.config.threshold, &crp)
-                .ok();
-        let c1 = statement.decode_own(CircuitName::PkGeneration, c1, party);
-        let c2 = statement.decode_own(CircuitName::SkShareComputation, c2, party);
-        let (Some(c1), Some(c2), Some(_)) = (c1, c2, commitment) else {
-            return Ok(false);
-        };
-        Ok(canonical(params, statement, pk_share)?
-            && c1.pk_commitment() == commitment
-            && c1.sk_commitment().is_some()
-            && c1.sk_commitment() == c2.sk_commitment())
     }
 
     /// Sum the roster dealers' packed rows for this member, its own as it dealt it, into its
@@ -1328,5 +1313,109 @@ impl<B: Blobs> Jobs<'_, B> {
             .into_iter()
             .aggregate()
             .map_err(JobError::crypto)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trbfv::testing::{params, pk_share, reencoded};
+
+    const PARTY: u32 = 1;
+
+    /// A synchronized statement opens with the setup binding's halves and the prover's slot.
+    fn opening(statement: &Statement, circuit: CircuitName) -> Vec<Field> {
+        let count = statement.config.public_inputs(circuit).unwrap()
+            + statement.config.public_outputs(circuit).unwrap();
+        let mut fields = vec![[0; 32]; count];
+        for (field, half) in fields.iter_mut().zip(statement.halves()) {
+            field[16..].copy_from_slice(&half.to_be_bytes());
+        }
+        fields[2][28..].copy_from_slice(&PARTY.to_be_bytes());
+        fields
+    }
+
+    fn proof(fields: &[Field]) -> ZkProof {
+        ZkProof {
+            data: BlobRef::of(&[]),
+            public_inputs: fields.iter().copied().map(B256::from).collect(),
+        }
+    }
+
+    /// The public parts of a synchronized dealing: C1 then carries the secret's and the share's
+    /// commitments, C2 the secret's.
+    #[derive(Clone)]
+    struct Dealing {
+        pk_share: Vec<u8>,
+        c1: Vec<Field>,
+        c2: Vec<Field>,
+    }
+
+    const SK: usize = 3;
+    const PK: usize = 4;
+
+    #[test]
+    fn a_synchronized_dealing_holds_only_for_its_slot_setup_share_and_secret() {
+        let params = params(BfvProfile::SyncDecInsecure64);
+        let statement = Statement::new(&params, Some(B256::repeat_byte(7))).unwrap();
+        let commitment = |pk_share: &[u8]| {
+            let crp = trbfv::crp_poly(&params).unwrap();
+            compute_pk_commitment_from_keyshare_bytes(pk_share, &statement.config.threshold, &crp)
+                .unwrap()
+        };
+        let honest = {
+            let pk_share = pk_share(&params, 1);
+            let secret = B256::with_last_byte(5).0;
+            let mut c1 = opening(&statement, CircuitName::PkGeneration);
+            (c1[SK], c1[PK]) = (secret, commitment(&pk_share));
+            let mut c2 = opening(&statement, CircuitName::SkShareComputation);
+            c2[SK] = secret;
+            Dealing { pk_share, c1, c2 }
+        };
+        let holds = |dealing: &Dealing, party| {
+            let (c1, c2) = (proof(&dealing.c1), proof(&dealing.c2));
+            dealing_holds(&params, &statement, party, &dealing.pk_share, &c1, &c2).unwrap()
+        };
+        assert!(holds(&honest, PARTY));
+        assert!(!holds(&honest, 0), "another dealer's slot");
+        let changed = |change: &dyn Fn(&mut Dealing)| {
+            let mut dealing = honest.clone();
+            change(&mut dealing);
+            holds(&dealing, PARTY)
+        };
+        let other = B256::with_last_byte(9).0;
+        for half in 0..2 {
+            assert!(
+                !changed(&|d| d.c1[half][31] ^= 1),
+                "C1's binding half {half}"
+            );
+            assert!(
+                !changed(&|d| d.c2[half][31] ^= 1),
+                "C2's binding half {half}"
+            );
+            assert!(
+                !changed(&|d| {
+                    d.c1[half][31] ^= 1;
+                    d.c2[half][31] ^= 1;
+                }),
+                "another setup's dealing, half {half}"
+            );
+        }
+        assert!(!changed(&|d| d.c1[2][31] = 2), "C1 for another slot");
+        assert!(!changed(&|d| d.c2[2][31] = 2), "C2 for another slot");
+        assert!(!changed(&|d| d.c1[SK] = other), "C1's secret");
+        assert!(!changed(&|d| d.c2[SK] = other), "C2's secret");
+        assert!(!changed(&|d| d.c1[PK] = other), "C1's share");
+        assert!(
+            !changed(&|d| d.pk_share = pk_share(&params, 2)),
+            "another share"
+        );
+        // The second encoding commits as the first does: only its encoding fails it.
+        let second = reencoded(&honest.pk_share);
+        assert_eq!(commitment(&second), commitment(&honest.pk_share));
+        assert!(
+            !changed(&|d| d.pk_share = second.clone()),
+            "another encoding"
+        );
     }
 }

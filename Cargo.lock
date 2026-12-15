@@ -3940,6 +3940,7 @@ dependencies = [
  "rand_core 0.9.5",
  "rayon",
  "serde",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "zeroize",

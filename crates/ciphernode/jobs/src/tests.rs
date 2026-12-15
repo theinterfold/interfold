@@ -14,6 +14,7 @@ use alloy_primitives::{Address, B256, U256};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_crypto::Cipher;
 use e3_fhe_params::BfvProfile;
+use e3_protocol::proof::ProofType;
 use e3_protocol::{
     accusation::Verdict,
     decryption::{DecryptionWork, DecryptionWorkResult, Plan, SharesMessage as DecryptionShares},
@@ -22,17 +23,11 @@ use e3_protocol::{
     proof::SignedProof,
     BlobRef, E3Id,
 };
-use std::collections::BTreeMap;
+use e3_zk_config::CircuitName;
+use std::{collections::BTreeMap, fs, path::Path};
 
 fn params() -> CryptoParams {
-    let (profile, size) = (BfvProfile::SsInsecure64, CiphernodesCommitteeSize::Minimum);
-    CryptoParams {
-        param_set: profile.param_set(),
-        committee_size: size,
-        seed: B256::ZERO,
-        config: profile.crypto_config_id(size).unwrap(),
-        protocol: Protocol::SecretShared,
-    }
+    trbfv::testing::params(BfvProfile::SsInsecure64)
 }
 
 const E3: E3Id = E3Id {
@@ -87,6 +82,47 @@ fn runner(blobs: MemoryBlobs, cipher: Cipher, node: u8) -> JobRunner<MemoryBlobs
         cipher,
         Proofs::Placeholder,
         limits,
+        crate::crypto_configs(),
+    )
+    .unwrap()
+}
+
+/// A node whose `bb` rejects every proof, over circuits that hold C1's key only.
+fn rejecting(blobs: MemoryBlobs, cipher: Cipher, dir: &Path) -> JobRunner<MemoryBlobs> {
+    use e3_zk_prover::{BBPath, ZkBackend, ZkProver};
+    use std::os::unix::fs::PermissionsExt as _;
+    let bb = dir.join("bb");
+    fs::write(
+        &bb,
+        "#!/bin/sh\necho 'Proof verification failed' >&2\nexit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&bb, fs::Permissions::from_mode(0o755)).unwrap();
+    let backend = ZkBackend::new(BBPath::Custom(bb), dir.join("circuits"), dir.join("work"));
+    let zk = ZkProver::new(&backend);
+    let (params, c1) = (params(), CircuitName::PkGeneration);
+    let artifacts = trbfv::profile(&params)
+        .unwrap()
+        .artifacts_dir_for_committee(params.committee_size)
+        .unwrap();
+    let keys = zk
+        .circuits_dir(crate::proofs::variant(c1), &artifacts)
+        .join(c1.dir_path());
+    fs::create_dir_all(&keys).unwrap();
+    fs::write(keys.join(format!("{}.vk", c1.as_str())), b"key").unwrap();
+    let limits = crate::ProofLimits {
+        places: 1,
+        threads: 1,
+        memory: None,
+    };
+    JobRunner::new(
+        blobs,
+        cipher,
+        Proofs::Circuits(Box::new(crate::Circuits::new(zk, limits).unwrap())),
+        JobLimits {
+            threads: 2,
+            scope: B256::repeat_byte(0xbb),
+        },
         crate::crypto_configs(),
     )
     .unwrap()
@@ -277,66 +313,50 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
             c3b: shares.c3b.iter().cloned().map(unsigned).collect(),
         }
     };
-    let checked = dkg(
-        &runners[1],
+    let check = |runner: &JobRunner<MemoryBlobs>, message: SharesMessage| match dkg(
+        runner,
         DkgWork::CheckShares {
             dealer: members[0],
             committee: members.clone(),
             secret: keys[1].secret,
             own_key: keys[1].proof.clone(),
-            message: Box::new(message(0, 1)),
+            message: Box::new(message),
         },
-    );
-    assert_eq!(
-        checked,
-        DkgWorkResult::SharesChecked {
-            dealer: members[0],
-            verdict: Verdict::Valid
-        }
-    );
+    ) {
+        DkgWorkResult::SharesChecked { dealer, verdict } if dealer == members[0] => verdict,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(check(&runners[1], message(0, 1)), Verdict::Valid);
     let swapped = SharesMessage {
         shares: message(0, 2).shares,
         ..message(0, 1)
     };
-    let tampered = dkg(
-        &runners[1],
-        DkgWork::CheckShares {
-            dealer: members[0],
-            committee: members.clone(),
-            secret: keys[1].secret,
-            own_key: keys[1].proof.clone(),
-            message: Box::new(swapped),
-        },
-    );
-    assert_eq!(
-        tampered,
-        DkgWorkResult::SharesChecked {
-            dealer: members[0],
-            verdict: Verdict::Invalid
-        }
-    );
+    assert_eq!(check(&runners[1], swapped), Verdict::Invalid);
     // Every proof holds, but the public-key share is another dealer's: the C1 does not prove it.
     let another_pk_share = SharesMessage {
         pk_share: dealt[2].pk_share,
         ..message(0, 1)
     };
-    let tampered = dkg(
-        &runners[1],
-        DkgWork::CheckShares {
-            dealer: members[0],
-            committee: members.clone(),
-            secret: keys[1].secret,
-            own_key: keys[1].proof.clone(),
-            message: Box::new(another_pk_share),
-        },
-    );
-    assert_eq!(
-        tampered,
-        DkgWorkResult::SharesChecked {
-            dealer: members[0],
-            verdict: Verdict::Invalid
-        }
-    );
+    assert_eq!(check(&runners[1], another_pk_share), Verdict::Invalid);
+    // A secret-shared dealing without C2b proves no smudging noise.
+    let without_c2b = || SharesMessage {
+        c2b: None,
+        ..message(0, 1)
+    };
+    assert_eq!(check(&runners[1], without_c2b()), Verdict::Invalid);
+    // A signed C1 that fails accuses its dealer, though C2b is missing too.
+    let dir = tempfile::tempdir().unwrap();
+    let cipher = Cipher::from_password(&format!("node {}", members[1]))
+        .await
+        .unwrap();
+    let rejecting = rejecting(blobs.clone(), cipher, dir.path());
+    match check(&rejecting, without_c2b()) {
+        Verdict::Fails(fault) => assert_eq!(
+            (fault.proof_type, fault.proof),
+            (ProofType::C1PkGeneration, dealt[0].c1.clone())
+        ),
+        other => panic!("C1 fails, got {other:?}"),
+    }
 
     // The roster is the first two members; each sums the other's shares and its own.
     let roster = [0, 1];
@@ -483,12 +503,7 @@ async fn a_secret_is_stored_sealed_and_a_key_that_does_not_decode_fails_its_chec
     .is_ok());
 
     let garbage = blobs.of(E3).put(b"not a key").unwrap();
-    let proof = crate::placeholder::proof(
-        &blobs.of(E3),
-        e3_protocol::proof::ProofType::C0PkBfv,
-        b"not a key",
-    )
-    .unwrap();
+    let proof = crate::placeholder::proof(&blobs.of(E3), ProofType::C0PkBfv, b"not a key").unwrap();
     let checked = dkg(
         &runner,
         DkgWork::CheckEncryptionKey {
@@ -534,7 +549,6 @@ fn secure_medium() -> CryptoParams {
 
 #[test]
 fn a_node_runs_at_most_its_limit_of_proofs_at_once() {
-    use e3_zk_config::CircuitName;
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
         thread,

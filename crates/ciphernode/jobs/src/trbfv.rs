@@ -17,7 +17,10 @@ use e3_fhe_params::{
 use e3_protocol::node::{CryptoConfigs, CryptoParams, Protocol};
 use e3_trbfv::TrBFVConfig;
 use e3_utils::utility_types::ArcBytes;
-use fhe::{bfv::BfvParameters, mbfv::CommonRandomPoly};
+use fhe::{
+    bfv::BfvParameters,
+    mbfv::{CommonRandomPoly, PublicKeyShare},
+};
 use fhe_traits::Serialize as _;
 use std::sync::Arc;
 
@@ -101,6 +104,16 @@ pub(crate) fn crp_poly(params: &CryptoParams) -> Result<CommonRandomPoly, JobErr
     ))
 }
 
+/// Whether `pk_share` is a public-key share under the request's threshold parameters, in the one
+/// encoding it has. The decoder also takes other encodings of the same share, and a share's bytes
+/// name its dealer's contribution, so two encodings would be two contributions under one C1.
+pub(crate) fn canonical_pk_share(params: &CryptoParams, pk_share: &[u8]) -> Result<bool, JobError> {
+    Ok(
+        PublicKeyShare::deserialize(pk_share, &threshold_params(params)?, crp_poly(params)?)
+            .is_ok_and(|share| share.to_bytes() == pk_share),
+    )
+}
+
 pub(crate) fn crp(params: &CryptoParams) -> Result<ArcBytes, JobError> {
     Ok(ArcBytes::from_bytes(&crp_poly(params)?.to_bytes()))
 }
@@ -122,4 +135,60 @@ pub(crate) fn party(committee: &[Address], member: Address) -> Result<usize, Job
         .iter()
         .position(|candidate| *candidate == member)
         .ok_or(JobError::crypto("the member is not in the committee"))
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+    use alloy_primitives::B256;
+    use fhe::bfv::SecretKey;
+    use rand_chacha::ChaCha20Rng;
+    use rand_core::SeedableRng;
+
+    /// A Minimum committee's request under `profile`.
+    pub(crate) fn params(profile: BfvProfile) -> CryptoParams {
+        let size = CiphernodesCommitteeSize::Minimum;
+        CryptoParams {
+            param_set: profile.param_set(),
+            committee_size: size,
+            seed: B256::ZERO,
+            config: profile.crypto_config_id(size).unwrap(),
+            protocol: protocol(profile),
+        }
+    }
+
+    /// A dealer's public-key share under `params`, from a secret drawn from `seed`.
+    pub(crate) fn pk_share(params: &CryptoParams, seed: u8) -> Vec<u8> {
+        let mut rng = ChaCha20Rng::from_seed([seed; 32]);
+        let secret = SecretKey::random(&threshold_params(params).unwrap(), &mut rng);
+        PublicKeyShare::new(&secret, crp_poly(params).unwrap(), &mut rng)
+            .unwrap()
+            .to_bytes()
+    }
+
+    /// The same share in a second encoding: the decoder skips an unknown field.
+    pub(crate) fn reencoded(pk_share: &[u8]) -> Vec<u8> {
+        [pk_share, &[0x78, 0x00]].concat()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{testing::*, *};
+
+    #[test]
+    fn a_share_is_canonical_in_its_one_encoding_only() {
+        let params = params(BfvProfile::SsInsecure64);
+        let share = pk_share(&params, 1);
+        let other = reencoded(&share);
+        let (threshold, crp) = (
+            threshold_params(&params).unwrap(),
+            crp_poly(&params).unwrap(),
+        );
+
+        let decoded = PublicKeyShare::deserialize(&other, &threshold, crp).unwrap();
+        assert_eq!(decoded.to_bytes(), share, "both encodings are one share");
+        assert!(canonical_pk_share(&params, &share).unwrap());
+        assert!(!canonical_pk_share(&params, &other).unwrap());
+    }
 }

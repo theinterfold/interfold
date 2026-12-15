@@ -568,23 +568,25 @@ impl<B: Blobs> Jobs<'_, B> {
         let c1 = &message.c1.proof;
         let Some(prover) = self.prover() else {
             let committed = decrypted().is_some()
-                && pk_share_decodes(params, &pk_share)?
+                && message.c2b.is_some()
+                && trbfv::canonical_pk_share(params, &pk_share)?
                 && placeholder::commits_to(c1, &pk_share)
                 && c3
                     .into_iter()
                     .all(|(_, proof)| placeholder::commits_to(proof, &bytes));
             return Ok(placeholder::verdict(committed));
         };
-        let Some(c2b) = &message.c2b else {
-            return Ok(Verdict::Invalid);
-        };
+        // Every proof the dealer signed is judged first: a failing one accuses, whatever else the
+        // message lacks. A secret-shared dealing without C2b proves no smudging noise.
+        let c2b = message.c2b.as_ref();
         let proofs = [
             (ProofType::C1PkGeneration, c1),
             (ProofType::C2aSkShareComputation, &message.c2a.proof),
-            (ProofType::C2bESmShareComputation, &c2b.proof),
-        ];
-        self.checked(prover, params, proofs.into_iter().chain(c3), || {
-            let Some(shares) = decrypted() else {
+        ]
+        .into_iter()
+        .chain(c2b.map(|c2b| (ProofType::C2bESmShareComputation, &c2b.proof)));
+        self.checked(prover, params, proofs.chain(c3), || {
+            let (Some(c2b), Some(shares)) = (c2b, decrypted()) else {
                 return Ok(false);
             };
             let party = trbfv::party(committee, message.recipient)?;
@@ -1111,15 +1113,9 @@ pub(crate) fn c3_names_this_node(
     names(&message.c3a, &message.c2a.proof) && names(&message.c3b, &c2b.proof)
 }
 
-/// Whether a public-key share decodes under the request's threshold parameters.
-fn pk_share_decodes(params: &CryptoParams, pk_share: &[u8]) -> Result<bool, JobError> {
-    let bfv = trbfv::threshold_params(params)?;
-    let crp = trbfv::crp_poly(params)?;
-    Ok(PublicKeyShare::deserialize(pk_share, &bfv, crp).is_ok())
-}
-
-/// Whether a dealer's C1 proves `pk_share`, which must decode, from the secret key and smudging
-/// noise its C2a and C2b share: the node fold requires C1's secret commitments to be C2's.
+/// Whether a dealer's C1 proves `pk_share`, which must be canonical, from the secret key and
+/// smudging noise its C2a and C2b share: the node fold requires C1's secret commitments to be
+/// C2's.
 fn dealing_holds(
     params: &CryptoParams,
     pk_share: &[u8],
@@ -1137,7 +1133,7 @@ fn dealing_holds(
     let shares = |name, c2: &ZkProof| {
         field(name).is_some() && field(name) == c2.public_inputs.first().copied()
     };
-    Ok(pk_share_decodes(params, pk_share)?
+    Ok(trbfv::canonical_pk_share(params, pk_share)?
         && commitment.is_some()
         && field("pk_commitment") == commitment
         && shares("sk_commitment", c2a)
@@ -1150,4 +1146,105 @@ fn smudging_noise(generated: &GenPkShareAndSkSssResponse) -> Result<&SensitiveBy
         .e_sm_raw
         .as_ref()
         .ok_or_else(|| JobError::crypto("secret-shared key generation returned no smudging noise"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::trbfv::testing::{params, pk_share, reencoded};
+    use e3_fhe_params::BfvProfile;
+    use e3_zk_config::PK_GENERATION_OUTPUTS;
+
+    fn commitment(params: &CryptoParams, pk_share: &[u8]) -> B256 {
+        let bfv = trbfv::threshold_params(params).unwrap();
+        let crp = trbfv::crp_poly(params).unwrap();
+        compute_pk_commitment_from_keyshare_bytes(pk_share, &bfv, &crp)
+            .unwrap()
+            .into()
+    }
+
+    fn proof(public_inputs: Vec<B256>) -> ZkProof {
+        ZkProof {
+            data: BlobRef::of(&[]),
+            public_inputs,
+        }
+    }
+
+    /// The public parts of a secret-shared dealing: C1's outputs by name, and the commitment each
+    /// C2 opens with.
+    #[derive(Clone)]
+    struct Dealing {
+        pk_share: Vec<u8>,
+        c1: BTreeMap<&'static str, B256>,
+        c2a: B256,
+        c2b: B256,
+    }
+
+    impl Dealing {
+        fn honest(params: &CryptoParams) -> Self {
+            let pk_share = pk_share(params, 1);
+            let (sk, e_sm) = (B256::with_last_byte(1), B256::with_last_byte(2));
+            Self {
+                c1: BTreeMap::from([
+                    ("pk_commitment", commitment(params, &pk_share)),
+                    ("sk_commitment", sk),
+                    ("e_sm_commitment", e_sm),
+                ]),
+                pk_share,
+                c2a: sk,
+                c2b: e_sm,
+            }
+        }
+
+        fn holds(&self, params: &CryptoParams) -> bool {
+            // C1's outputs follow its inputs.
+            let c1 = std::iter::once(B256::ZERO)
+                .chain(
+                    PK_GENERATION_OUTPUTS
+                        .iter()
+                        .map(|field| self.c1[field.name]),
+                )
+                .collect();
+            dealing_holds(
+                params,
+                &self.pk_share,
+                &proof(c1),
+                &proof(vec![self.c2a, B256::ZERO]),
+                &proof(vec![self.c2b, B256::ZERO]),
+            )
+            .unwrap()
+        }
+    }
+
+    #[test]
+    fn a_dealing_holds_only_if_c1_proves_its_share_from_the_secrets_c2_shares() {
+        let params = params(BfvProfile::SsInsecure64);
+        let honest = Dealing::honest(&params);
+        assert!(honest.holds(&params));
+        let changed = |change: &dyn Fn(&mut Dealing)| {
+            let mut dealing = honest.clone();
+            change(&mut dealing);
+            dealing.holds(&params)
+        };
+        let other = B256::repeat_byte(9);
+        for name in ["pk_commitment", "sk_commitment", "e_sm_commitment"] {
+            assert!(!changed(&|d| _ = d.c1.insert(name, other)), "C1's {name}");
+        }
+        assert!(!changed(&|d| d.c2a = other), "C2a's secret");
+        assert!(!changed(&|d| d.c2b = other), "C2b's noise");
+        assert!(
+            !changed(&|d| d.pk_share = pk_share(&params, 2)),
+            "another share"
+        );
+        // The second encoding commits as the first does: only its encoding fails it.
+        let second = reencoded(&honest.pk_share);
+        assert_eq!(
+            commitment(&params, &second),
+            commitment(&params, &honest.pk_share)
+        );
+        assert!(
+            !changed(&|d| d.pk_share = second.clone()),
+            "another encoding"
+        );
+    }
 }
