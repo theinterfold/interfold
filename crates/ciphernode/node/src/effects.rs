@@ -193,9 +193,10 @@ where
         for Pending { key, effect } in pending {
             debug!(effect = %crate::runtime::brief(&effect), "dispatching");
             let owing = effect.owing();
-            // The step that made the effect can commit just before its window ends.
+            // The step that made the effect can end what it is for, or commit just before its
+            // window ends: work the machine no longer owes never starts.
             let until = machine.owed_until(&owing);
-            if until.is_some_and(|until| crate::runtime::now() >= until) {
+            if !machine.owes(&owing) || until.is_some_and(|until| crate::runtime::now() >= until) {
                 now.push(Event::Done(key));
                 continue;
             }

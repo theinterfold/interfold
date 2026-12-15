@@ -833,7 +833,7 @@ impl Effect {
             // The node fetches only the ciphertext.
             Effect::Fetch(_) => Scope::Decryption,
             Effect::ReadEligibility(_) => Scope::Live,
-            Effect::Note(_) => Scope::Held,
+            Effect::Note(_) => Scope::Record,
         }
     }
 }
@@ -869,6 +869,8 @@ pub enum Scope {
     Live,
     /// While the node holds the E3: accusations and failure settlement go on after it fails.
     Held,
+    /// Always: a note records what happened, whatever became of its E3 since.
+    Record,
 }
 
 /// What the node does with a peer's message when the network announces it.
@@ -1014,19 +1016,20 @@ impl Node {
 
     /// Whether the node still owes an effect.
     pub fn owes(&self, owing: &Owing) -> bool {
-        self.e3s.get(&owing.e3).is_some_and(|state| {
-            let scope = match owing.scope {
-                Scope::Held => true,
-                Scope::Live => state.running(),
-                Scope::Dkg => state.running() && state.dkg_running(),
-                Scope::Decryption => state.running() && state.decryption_running(),
-            };
-            scope
-                && owing
-                    .check
-                    .as_ref()
-                    .is_none_or(|check| state.waits_for(check))
-        })
+        let Some(state) = self.e3s.get(&owing.e3) else {
+            return owing.scope == Scope::Record;
+        };
+        let scope = match owing.scope {
+            Scope::Held | Scope::Record => true,
+            Scope::Live => state.running(),
+            Scope::Dkg => state.running() && state.dkg_running(),
+            Scope::Decryption => state.running() && state.decryption_running(),
+        };
+        scope
+            && owing
+                .check
+                .as_ref()
+                .is_none_or(|check| state.waits_for(check))
     }
 
     /// The time from which an effect is no longer owed, whatever the machine has seen: the
@@ -1037,7 +1040,7 @@ impl Node {
         let state = self.e3s.get(&owing.e3)?;
         let scope = match owing.scope {
             Scope::Decryption => state.decryption_window_end(),
-            Scope::Dkg | Scope::Live | Scope::Held => None,
+            Scope::Dkg | Scope::Live | Scope::Held | Scope::Record => None,
         };
         let check = owing
             .check

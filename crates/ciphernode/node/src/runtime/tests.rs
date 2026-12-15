@@ -643,10 +643,16 @@ fn decrypting(deadline: UnixSecs) -> Node {
 }
 
 /// A step can commit a decryption share just before the window ends, and the machine sees the end
-/// only at its next tick: the share still must not leave the node after the deadline.
+/// only at its next tick: the share still must not leave the node after the deadline, while a
+/// message with no window, a vote, does.
 #[tokio::test]
 async fn a_decryption_message_past_its_window_does_not_go_out() {
-    use e3_protocol::testing::*;
+    use alloy_primitives::{Bytes, B256};
+    use e3_protocol::{
+        accusation::{AccusationMessage, SignedVote, Vote},
+        node::Body,
+        testing::*,
+    };
     let dir = tempfile::tempdir().unwrap();
     let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
     // The wall clock is long past the fixture's deadline, which the machine has not seen.
@@ -654,20 +660,35 @@ async fn a_decryption_message_past_its_window_does_not_go_out() {
     let network = Arc::new(Counting::default());
     let (mut effects, mut done) = effects(settings, parts, network.clone(), NoAccount);
     let share = EffectKey { seq: 1, index: 0 };
-    let key = EffectKey { seq: 1, index: 1 };
+    let voted = EffectKey { seq: 1, index: 1 };
+    let vote = Vote {
+        e3: e3(1),
+        accusation_id: B256::repeat_byte(1),
+        voter: address(ME),
+        data_hash: B256::repeat_byte(2),
+        issued_at: 0,
+        deadline: 0,
+    };
     let pending = vec![
         Pending {
             key: share,
             effect: gossip(decryption_shares(e3(1), ME, ME)),
         },
         Pending {
-            key,
-            effect: gossip(key_from(e3(1), ME)),
+            key: voted,
+            effect: Effect::Gossip(PeerMessage {
+                e3: e3(1),
+                sender: address(ME),
+                body: Body::Accusation(AccusationMessage::Vote(SignedVote {
+                    vote,
+                    signature: Bytes::new(),
+                })),
+            }),
         },
     ];
     let now = effects.dispatch(&node, pending);
     assert!(matches!(now.as_slice(), [Event::Done(done)] if *done == share));
-    assert!(matches!(done.recv().await, Some(Event::Done(done)) if done == key));
+    assert!(matches!(done.recv().await, Some(Event::Done(done)) if done == voted));
     assert_eq!(network.0.load(Ordering::SeqCst), 1);
 }
 
@@ -742,6 +763,47 @@ impl Account for Recording {
     async fn free_abandoned(&self) -> Result<(), RpcError> {
         Ok(())
     }
+}
+
+/// Dispatch starts only what the machine owes: a call for an E3 it does not hold never goes out,
+/// and a note about that E3 is still recorded.
+#[tokio::test]
+async fn dispatch_starts_only_owed_work_and_records_every_note() {
+    use e3_protocol::{
+        node::{Submission, Transaction},
+        testing::e3,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
+    let (mut effects, _done) = effects(settings, parts, Arc::new(Counting::default()), NoAccount);
+    let call = Effect::Submit(Submission {
+        e3: e3(1),
+        transaction: Transaction::MarkFailed,
+    });
+    let note = Effect::Note(Note {
+        e3: e3(1),
+        event: Noted::ProofFailed {
+            member: Address::ZERO,
+            proof_type: ProofType::C0PkBfv,
+        },
+    });
+    let pending = vec![
+        Pending {
+            key: EffectKey { seq: 1, index: 0 },
+            effect: call,
+        },
+        Pending {
+            key: EffectKey { seq: 1, index: 1 },
+            effect: note,
+        },
+    ];
+    let done = effects.dispatch(&Node::new(Address::repeat_byte(1)), pending);
+    assert!(
+        matches!(done[..], [Event::Done(_), Event::Done(_)]),
+        "neither left a task"
+    );
+    let notes = crate::notes::read(&dir.path().join("notes"), 0, 10).unwrap();
+    assert_eq!(notes.len(), 1);
 }
 
 /// The plaintext's call carries the decryption window to the account, which checks it before

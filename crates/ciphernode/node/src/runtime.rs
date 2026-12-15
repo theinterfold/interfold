@@ -335,14 +335,7 @@ where
                         working,
                         pending,
                     )?);
-                    let machine = engine.machine();
-                    let (owed, over): (Vec<_>, Vec<_>) = recovered
-                        .into_iter()
-                        .partition(|work| machine.owes(&work.effect.owing()));
-                    for work in over {
-                        engine.acknowledge(work.key)?;
-                    }
-                    queue.extend(effects.dispatch(engine.machine(), owed));
+                    queue.extend(effects.dispatch(engine.machine(), recovered));
                     if !drain && engine.machine().draining() {
                         queue.push_back(Event::Input(Input::Drain(false)));
                     }
