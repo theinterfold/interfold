@@ -182,6 +182,31 @@ fn the_aggregator_starts_once_every_roster_member_s_keyshare_for_its_roster_is_i
     );
 }
 
+/// A keyshare can arrive before this node accepts a roster. One for another roster then makes way
+/// for the member's keyshare for the accepted roster, and only that one starts the key.
+#[test]
+fn an_early_keyshare_for_another_roster_makes_way_for_the_member_s_keyshare_for_this_one() {
+    let [first, second, third] = ordered();
+    let mut node = verified_all(first);
+    node.step(NOW, keyshare(e3(1), second, B256::repeat_byte(0x07)));
+    node.step(NOW, ready(second, &[first, second, third], first));
+    let effects = node.step(NOW, decryption_key_made(e3(1), own_decryption_key(0xd4)));
+    node.step(NOW, sign(first, signing(&effects)));
+    node.step(NOW, decryption_key(e3(1), second, second));
+    node.step(NOW, decryption_key_checked(e3(1), second, true));
+    let effects = node.step(NOW, proofs_folded(e3(1), node_fold(0xf0)));
+    let effects = node.step(NOW, sign(first, signing(&effects)));
+    assert!(
+        fold_steps(&effects).is_empty(),
+        "the early keyshare names another roster"
+    );
+    let effects = node.step(NOW, keyshare(e3(1), second, roster_key(&node)));
+    assert_eq!(
+        fold_steps(&effects),
+        [(0, vec![&node_fold(0xf0).proof], None)]
+    );
+}
+
 /// Every member checked the roster dealers' public-key shares with their shares: the key sums
 /// those, in roster order.
 #[test]
