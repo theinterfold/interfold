@@ -60,6 +60,28 @@ fn a_roster_needs_this_node_s_ready_report_to_contain_it() {
     assert_eq!(accepted(&node), None);
 }
 
+/// The aggregator proposes once, so it proposes only a roster its own Ready report names. Reports
+/// of others can name a dealer this node found failing, and a roster of them would hold the DKG
+/// until the next aggregator's turn.
+#[test]
+fn the_aggregator_proposes_only_a_roster_its_own_report_supports() {
+    let [first, second, third] = ordered();
+    let mut node = dealt(first);
+    node.step(NOW, shares_from(e3(1), third, first));
+    node.step(NOW, shares_checked(e3(1), third, false));
+    node.step(NOW, shares_from(e3(1), second, first));
+    let mut effects = node.step(NOW, ready(second, &[second, third], first));
+    effects.extend(node.step(NOW, ready(third, &[second, third], first)));
+    effects.extend(node.step(NOW, shares_checked(e3(1), second, true)));
+    assert!(
+        rosters_sent(&effects).is_empty(),
+        "its report leaves the third dealer out"
+    );
+    let effects = node.step(NOW, ready(second, &[first, second, third], first));
+    assert_eq!(rosters_sent(&effects), vec![members(&[first, second])]);
+    assert_eq!(accepted(&node), Some(members(&[first, second])));
+}
+
 #[test]
 fn a_later_member_s_roster_waits_until_the_aggregator_s_budget_runs_out() {
     let [first, second, third] = ordered();

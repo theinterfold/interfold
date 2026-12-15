@@ -5,9 +5,9 @@
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
 //! The H-roster: the dealers whose shares every member sums into its decryption key. The roster
-//! aggregator proposes the first H mutually ready dealers, and each member accepts the supported
-//! roster of the lowest proposer that is not later than the current aggregator. Acceptance starts
-//! C4, which fixes the roster.
+//! aggregator proposes the first H mutually ready dealers its own report names, and each member
+//! accepts the supported roster of the lowest proposer that is not later than the current
+//! aggregator. Acceptance starts C4, which fixes the roster.
 
 use super::{Dealer, Dkg, DkgMessage, Phase};
 use crate::{
@@ -184,10 +184,12 @@ impl Dkg {
     }
 
     /// The first H live reporters, in committee order, whose reports all name each other's own
-    /// contributions. This node leaves out the members it found convicted. It judges a roster it
-    /// receives only by chain facts: nodes that count votes at different times must not refuse
-    /// each other's rosters and stop the same DKG.
+    /// contributions, among the contributions this node's own report names: it proposes only a
+    /// roster it can accept itself, since it proposes once. This node leaves out the members it
+    /// found convicted. It judges a roster it receives only by chain facts: nodes that count votes
+    /// at different times must not refuse each other's rosters and stop the same DKG.
     fn select_ready_roster(&self) -> Option<Vec<Dealer>> {
+        let own = self.ready.get(&self.me)?;
         let reports: BTreeMap<Address, &[Dealer]> = self
             .ready
             .iter()
@@ -204,6 +206,7 @@ impl Dkg {
                     .find(|dealer| dealer.member == *reporter)
                     .copied()
             })
+            .filter(|dealer| own.contains(dealer))
             .collect();
         let mut selected = Vec::with_capacity(self.h());
         select(&reports, &candidates, self.h(), &mut selected).then_some(selected)
