@@ -257,11 +257,12 @@ impl<B: Blobs> Jobs<'_, B> {
                     share: (&poly, coordinate, &set),
                 };
                 let view = planned.view();
+                // Named by its share, so a proof kept for another share never goes with this one.
                 self.prove_with(
                     prover,
                     params,
                     CircuitName::ThresholdShareDecryption,
-                    "c6",
+                    &format!("c6-{hash}"),
                     |zk, job| decryption::prove_share(zk, config, &view, &own, job),
                 )?
             }
