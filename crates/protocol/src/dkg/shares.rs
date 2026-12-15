@@ -112,8 +112,9 @@ impl OwnShares {
 }
 
 impl SharesMessage {
-    fn is_signed_by(&self, dealer: Address, e3: E3Id) -> bool {
-        let proofs = [(ProofType::C2aSkShareComputation, &self.c2a)]
+    /// Every proof the dealer signed, with the type it signed it as.
+    pub(super) fn signed_proofs(&self) -> impl Iterator<Item = (ProofType, &SignedProof)> {
+        [(ProofType::C2aSkShareComputation, &self.c2a)]
             .into_iter()
             .chain(
                 self.c2b
@@ -129,9 +130,11 @@ impl SharesMessage {
                 self.c3b
                     .iter()
                     .map(|proof| (ProofType::C3bESmShareEncryption, proof)),
-            );
-        proofs
-            .into_iter()
+            )
+    }
+
+    fn is_signed_by(&self, dealer: Address, e3: E3Id) -> bool {
+        self.signed_proofs()
             .all(|(proof_type, proof)| proof.is_signed_by(dealer, e3, proof_type))
     }
 }

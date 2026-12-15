@@ -44,13 +44,18 @@ pub(super) struct DecryptionKeys {
 const AFTER_C4_CUTOFF: UnixSecs = PUBLIC_KEY_BUDGET + 10 * 60;
 
 impl DecryptionKeyMessage {
-    fn is_signed_by(&self, member: Address, e3: E3Id) -> bool {
-        self.c4a
-            .is_signed_by(member, e3, ProofType::C4aSkShareDecryption)
-            && self
-                .c4b
+    /// Every proof the member signed, with the type it signed it as.
+    pub(super) fn signed_proofs(&self) -> impl Iterator<Item = (ProofType, &SignedProof)> {
+        iter::once((ProofType::C4aSkShareDecryption, &self.c4a)).chain(
+            self.c4b
                 .iter()
-                .all(|proof| proof.is_signed_by(member, e3, ProofType::C4bESmShareDecryption))
+                .map(|proof| (ProofType::C4bESmShareDecryption, proof)),
+        )
+    }
+
+    fn is_signed_by(&self, member: Address, e3: E3Id) -> bool {
+        self.signed_proofs()
+            .all(|(proof_type, proof)| proof.is_signed_by(member, e3, proof_type))
     }
 }
 

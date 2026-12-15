@@ -31,7 +31,7 @@ use crate::{
         Body, Check, CryptoParams, Effect, Job, Note, Noted, PeerMessage, Protocol, Purpose,
         Signing, Work,
     },
-    proof::{SignedProof, ZkProof},
+    proof::{ProofType, SignedProof, ZkProof},
     BlobRef, E3Id, SealedRef, UnixSecs,
 };
 use aggregation::Aggregation;
@@ -979,38 +979,42 @@ impl Dkg {
         })
     }
 
-    /// The proof that `member` signed and sent this node, for an accusation of it.
-    pub(crate) fn signed_proof(&self, member: Address, proof: &ZkProof) -> Option<SignedProof> {
-        let key = self.keys.received.get(&member).map(|key| &key.proof);
+    /// The proof that `member` signed as `proof_type` and sent this node, for an accusation of
+    /// it: the signature must be for that type, or no peer takes the accusation.
+    pub(crate) fn signed_proof(
+        &self,
+        member: Address,
+        proof_type: ProofType,
+        proof: &ZkProof,
+    ) -> Option<SignedProof> {
+        let key = self
+            .keys
+            .received
+            .get(&member)
+            .map(|key| (ProofType::C0PkBfv, &key.proof));
         let shares = self
             .shares
             .received
             .get(&member)
             .into_iter()
-            .flat_map(|shares| {
-                [Some(&shares.c2a), shares.c2b.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .chain(&shares.c3a)
-                    .chain(&shares.c3b)
-            });
+            .flat_map(SharesMessage::signed_proofs);
         let decryption_key = self
             .decryption_keys
             .received
             .get(&member)
             .into_iter()
-            .flat_map(|key| std::iter::once(&key.c4a).chain(&key.c4b));
+            .flat_map(DecryptionKeyMessage::signed_proofs);
         let keyshare = self
             .aggregation
             .keyshares
             .get(&member)
-            .map(|keyshare| &keyshare.c1);
+            .map(|keyshare| (ProofType::C1PkGeneration, &keyshare.c1));
         key.into_iter()
             .chain(shares)
             .chain(decryption_key)
             .chain(keyshare)
-            .find(|signed| signed.proof == *proof)
-            .cloned()
+            .find(|(signed_as, signed)| *signed_as == proof_type && signed.proof == *proof)
+            .map(|(_, signed)| signed.clone())
     }
 
     fn gossip(&self, message: DkgMessage) -> Effect {

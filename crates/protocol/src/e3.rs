@@ -754,10 +754,10 @@ impl E3 {
         let signed = self
             .dkg
             .as_ref()
-            .and_then(|dkg| dkg.signed_proof(member, &fault.proof))
+            .and_then(|dkg| dkg.signed_proof(member, fault.proof_type, &fault.proof))
             .or_else(|| {
                 let decryption = self.decryption.as_ref()?;
-                decryption.signed_proof(member, &fault.proof)
+                decryption.signed_proof(member, fault.proof_type, &fault.proof)
             });
         match (signed, &mut self.accusations) {
             (Some(signed), Some(accusations)) => {

@@ -116,9 +116,10 @@ fn slash_evidence_needs_votes_and_the_disputed_proof() {
 }
 
 mod cases {
-    use super::super::{AccusationMessage, AccusationWorkResult};
+    use super::super::{AccusationMessage, AccusationWorkResult, Fault, Verdict};
     use crate::{
         accusation::{accusation_id, SignedVote, Vote},
+        dkg::DkgWorkResult,
         node::{
             Body, ChainFact, Classified, Effect, Input, JobDone, Node, PeerMessage, Purpose, Stage,
             Submission, Transaction, Work, WorkResult,
@@ -282,6 +283,47 @@ mod cases {
         assert_eq!((*accused, *proof_type), (address(1), ProofType::C0PkBfv));
         assert_eq!(*proof, key_proof(1));
         assert_eq!(*signed, vote(ME, NOW));
+    }
+
+    /// A member can sign one proof as two types. The accusation carries its signature for the
+    /// type that failed, or no peer takes it.
+    #[test]
+    fn an_accusation_carries_the_member_s_signature_for_the_failing_type() {
+        let mut node = member(ME);
+        let effects = node.step(NOW, key_made(e3(1), own_key(0xee)));
+        node.step(NOW, sign(ME, signing(&effects)));
+        node.step(NOW, key_checked(e3(1), 1, true));
+        node.step(NOW, key_from(e3(1), 2));
+        node.step(NOW, key_checked(e3(1), 2, true));
+        let effects = node.step(NOW, shares_made(e3(1), own_shares(&[1, 2])));
+        node.step(NOW, sign(ME, signing(&effects)));
+        // Operator 1 sent proof(1) as its C0 and as its C2a.
+        let effects = node.step(NOW, shares_from(e3(1), 1, ME));
+        assert!(effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Run(job) if job.work.check().is_some())));
+        let fault = Fault {
+            proof_type: ProofType::C2aSkShareComputation,
+            proof: proof(1),
+            data_hash: data_hash(1),
+        };
+        let failed = Input::Job(JobDone {
+            e3: e3(1),
+            result: WorkResult::Dkg(DkgWorkResult::SharesChecked {
+                dealer: address(1),
+                verdict: Verdict::Fails(fault),
+            }),
+        });
+        let effects = node.step(NOW, failed);
+        let effects = node.step(NOW, sign(ME, signing(&effects)));
+        let [AccusationMessage::Accuse {
+            proof_type, proof, ..
+        }] = gossiped(&effects)[..]
+        else {
+            panic!("one accusation, got {effects:?}");
+        };
+        assert_eq!(*proof_type, ProofType::C2aSkShareComputation);
+        assert!(proof.is_signed_by(address(1), e3(1), ProofType::C2aSkShareComputation));
     }
 
     #[test]

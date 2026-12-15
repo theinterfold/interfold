@@ -2617,7 +2617,15 @@ mod tests {
                 verdict: crate::accusation::Verdict::Fails(fault),
             }),
         }));
-        step(sign(ME, signing(&effects)));
+        let effects = step(sign(ME, signing(&effects)));
+        // Peers take the accusation: it carries the dealer's signature for C2a.
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Gossip(PeerMessage {
+                body: Body::Accusation(AccusationMessage::Accuse { proof_type, proof, .. }),
+                ..
+            }) if proof.is_signed_by(address(1), e3(1), *proof_type)
+        )));
         step(Input::Job(JobDone {
             e3: e3(1),
             result: WorkResult::Accusation(AccusationWorkResult::Verified {
@@ -2711,7 +2719,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "8788bf9e9a0a1ed5707357dd99ca3c67792cc960dc5e50141e775718af1b2324"
+                    "a125588874b9ff3a198416619b030108bbd3c1c63230e5f8ab3dd52e2f12201a"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \

@@ -288,7 +288,15 @@ impl Decryption {
     }
 
     /// The proof that `member` signed and sent this node, for an accusation of it.
-    pub(crate) fn signed_proof(&self, member: Address, proof: &ZkProof) -> Option<SignedProof> {
+    pub(crate) fn signed_proof(
+        &self,
+        member: Address,
+        proof_type: ProofType,
+        proof: &ZkProof,
+    ) -> Option<SignedProof> {
+        if proof_type != ProofType::C6ThresholdShareDecryption {
+            return None;
+        }
         let shares = self.shares_of(&member)?;
         shares
             .c6
