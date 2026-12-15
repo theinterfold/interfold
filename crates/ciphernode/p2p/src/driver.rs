@@ -303,7 +303,7 @@ impl Network for P2p {
 
     async fn fetch(&self, message: PeerMessage, until: Until) -> Result<(), NetworkError> {
         let (done, result) = oneshot::channel();
-        let waiter = Waiter { done, until };
+        let waiter = Waiter::new(done, until);
         // A refusal reaches the caller as every answer does: as late once its window has closed.
         if let Err(error) = self.commands.try_send(Command::Fetch { message, waiter }) {
             let (failure, command) = match error {
@@ -311,7 +311,7 @@ impl Network for P2p {
                 mpsc::error::TrySendError::Closed(command) => (NetworkError::Stopped, command),
             };
             if let Command::Fetch { waiter, .. } = command {
-                waiter.answer(SystemTime::now(), Err(failure));
+                waiter.answer(Err(failure));
             }
         }
         result.await.map_err(|_| NetworkError::Stopped)?
@@ -497,7 +497,7 @@ impl<S: BlobStore> Driver<S> {
         let now = Instant::now();
         let connected = self.swarm.connected_peers().count();
         self.connected.store(connected, Ordering::Relaxed);
-        self.fetcher.expire(now, SystemTime::now());
+        self.fetcher.expire(now);
         for peer in self.swarm.behaviour_mut().peers.unidentified(now) {
             debug!(%peer, "a peer did not identify in time");
             let _ = self.swarm.disconnect_peer_id(peer);
@@ -731,14 +731,14 @@ impl<S: BlobStore> Driver<S> {
             .filter(|blob| !self.blobs.has(message.e3, blob))
             .collect();
         if missing.is_empty() {
-            waiter.answer(SystemTime::now(), Ok(()));
+            waiter.answer(Ok(()));
             return;
         }
         let (Some(peers), true) = (
             self.sources.get(&id).cloned(),
             missing.iter().all(|blob| blob.len <= MAX_BLOB_BYTES),
         ) else {
-            waiter.answer(SystemTime::now(), Err(NetworkError::Unavailable));
+            waiter.answer(Err(NetworkError::Unavailable));
             return;
         };
         let wanted = Wanted {
@@ -746,28 +746,24 @@ impl<S: BlobStore> Driver<S> {
             missing,
             peers,
         };
-        self.fetcher
-            .add(wanted, waiter, Instant::now(), SystemTime::now());
+        self.fetcher.add(wanted, waiter, Instant::now());
         self.start_reads();
     }
 
     fn start_reads(&mut self) {
-        let now = SystemTime::now();
-        for read in self.fetcher.next_reads(now) {
-            let (swarm, proof) = (&mut self.swarm, &self.proof);
-            let request = self.fetcher.start(read.ticket, now, || {
-                swarm.behaviour_mut().blobs.send_request(
-                    &read.peer,
-                    BlobRequest {
-                        e3: read.e3,
-                        hash: read.hash,
-                        requester: proof.clone(),
-                    },
-                )
-            });
-            if let Some(request) = request {
-                self.requests.insert(request, read.ticket);
-            }
+        let (swarm, proof) = (&mut self.swarm, &self.proof);
+        let started = self.fetcher.start_reads(|read| {
+            swarm.behaviour_mut().blobs.send_request(
+                &read.peer,
+                BlobRequest {
+                    e3: read.e3,
+                    hash: read.hash,
+                    requester: proof.clone(),
+                },
+            )
+        });
+        for (ticket, request) in started {
+            self.requests.insert(request, ticket);
         }
     }
 
@@ -797,7 +793,7 @@ impl<S: BlobStore> Driver<S> {
                 match response {
                     Some(bytes) => self.store(read, bytes.into_vec()),
                     None => {
-                        self.fetcher.failed(read, SystemTime::now());
+                        self.fetcher.failed(read);
                         self.start_reads();
                     }
                 }
@@ -807,7 +803,7 @@ impl<S: BlobStore> Driver<S> {
             } => {
                 if let Some(read) = self.requests.remove(&request_id) {
                     debug!(%error, "a blob request failed");
-                    self.fetcher.failed(read, SystemTime::now());
+                    self.fetcher.failed(read);
                     self.start_reads();
                 }
             }
@@ -928,7 +924,7 @@ impl<S: BlobStore> Driver<S> {
     /// Checks and stores a blob off this task. A fetch that ended keeps nothing.
     fn store(&mut self, read: u64, bytes: Vec<u8>) {
         let Some((e3, blob)) = self.fetcher.expected(read) else {
-            self.fetcher.failed(read, SystemTime::now());
+            self.fetcher.failed(read);
             self.start_reads();
             return;
         };
@@ -948,12 +944,9 @@ impl<S: BlobStore> Driver<S> {
 
     fn on_stored(&mut self, read: u64, stored: Stored) {
         match stored {
-            Stored::Kept => self.fetcher.stored(read, SystemTime::now()),
-            Stored::Wrong => self.fetcher.failed(read, SystemTime::now()),
-            Stored::Failed(error) => {
-                self.fetcher
-                    .abort(read, NetworkError::Store(error), SystemTime::now())
-            }
+            Stored::Kept => self.fetcher.stored(read),
+            Stored::Wrong => self.fetcher.failed(read),
+            Stored::Failed(error) => self.fetcher.abort(read, NetworkError::Store(error)),
         }
         self.start_reads();
     }
