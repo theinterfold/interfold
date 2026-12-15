@@ -8,6 +8,7 @@
 //! publication. Callers admit the profile and authenticate the setup, the roster and every child
 //! proof; these functions check statements and prove.
 
+pub mod decryption;
 pub mod provenance;
 pub mod publication;
 
