@@ -100,6 +100,67 @@ fn a_silent_aggregator_s_budget_runs_from_the_first_mutually_ready_reports() {
     assert_eq!(rosters_sent(&effects), vec![members(&[first, third])]);
 }
 
+/// The turn's clock starts from the others' reports also while this node still makes its shares:
+/// a node that deals slowly must not give a silent aggregator a longer turn.
+#[test]
+fn a_node_still_dealing_starts_the_aggregator_s_budget() {
+    let [first, second, third] = ordered();
+    let mut node = with_its_key(second);
+    for n in others(second) {
+        add_valid_key(&mut node, n);
+    }
+    node.step(NOW, ready(first, &[first, third], second));
+    node.step(NOW, ready(third, &[first, third], second));
+    let late = NOW + ROSTER_BUDGET - 100;
+    let effects = node.step(late, shares_made(e3(1), own_shares(&others(second))));
+    node.step(late, sign(second, signing(&effects)));
+    for dealer in [first, third] {
+        node.step(late, shares_from(e3(1), dealer, second));
+        node.step(late, shares_checked(e3(1), dealer, true));
+    }
+    let effects = node.step(NOW + ROSTER_BUDGET, Input::Tick);
+    assert_eq!(rosters_sent(&effects), vec![members(&[first, third])]);
+}
+
+/// A report that reaches the first member late starts its clock late: the second member's took
+/// over and proposed before the first could. The first then proposes that roster again instead of
+/// one of its own, which the second, outside it, could never join.
+#[test]
+fn an_aggregator_carries_on_the_roster_a_later_member_proposed() {
+    let [first, second, third] = ordered();
+    let mut node = dealt(first);
+    node.step(NOW, shares_from(e3(1), third, first));
+    node.step(NOW, shares_checked(e3(1), third, true));
+    node.step(NOW, shares_from(e3(1), second, first));
+    node.step(SHARE_CHECKPOINT, Input::Tick);
+    let at = SHARE_CHECKPOINT + 500;
+    node.step(at, ready(second, &[first, second, third], first));
+    let mut effects = node.step(at + 100, roster(second, &[first, third], first));
+    effects.extend(node.step(at + 110, shares_checked(e3(1), second, true)));
+    assert_eq!(rosters_sent(&effects), vec![members(&[first, third])]);
+    assert_eq!(accepted(&node), Some(members(&[first, third])));
+}
+
+/// An aggregator chooses no roster of its own in the last minute of its turn: one chosen then
+/// could reach the next aggregator after that one's turn started, and the members would hold two.
+#[test]
+fn an_aggregator_chooses_no_roster_at_the_end_of_its_turn() {
+    let [first, second, third] = ordered();
+    let mut node = dealt(first);
+    node.step(NOW, ready(second, &[second, third], first));
+    node.step(NOW, ready(third, &[second, third], first));
+    let late = NOW + ROSTER_BUDGET - 60;
+    let mut effects = Vec::new();
+    for dealer in [second, third] {
+        effects.extend(node.step(late, shares_from(e3(1), dealer, first)));
+        effects.extend(node.step(late, shares_checked(e3(1), dealer, true)));
+    }
+    assert!(rosters_sent(&effects).is_empty(), "{effects:?}");
+    node.step(NOW + ROSTER_BUDGET, Input::Tick);
+    node.step(NOW + ROSTER_BUDGET, roster(second, &[second, third], first));
+    assert_eq!(accepted(&node), Some(members(&[second, third])));
+}
+
 #[test]
 fn a_later_member_s_roster_waits_until_the_aggregator_s_budget_runs_out() {
     let [first, second, third] = ordered();

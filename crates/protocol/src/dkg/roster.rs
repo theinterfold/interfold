@@ -5,10 +5,11 @@
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
 //! The H-roster: the dealers whose shares every member sums into its decryption key. The roster
-//! aggregator's budget runs from when any H members are mutually ready; it proposes the first H
-//! mutually ready dealers its own report names, and each member accepts the supported roster of
-//! the lowest proposer that is not later than the current aggregator. Acceptance starts C4, which
-//! fixes the roster.
+//! aggregator's turn runs from when any H members are mutually ready, so every member's clock for
+//! it starts within a gossip delay of the others'. The aggregator proposes a usable roster another
+//! member already proposed, or else the first H mutually ready dealers its own report names, and
+//! each member accepts the supported roster of the lowest proposer that is not later than the
+//! current aggregator. Acceptance starts C4, which fixes the roster.
 
 use super::{Dealer, Dkg, DkgMessage, Phase};
 use crate::{
@@ -20,8 +21,14 @@ use alloy_primitives::Address;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The roster aggregator's budget: from when this node can derive or holds a usable roster.
+/// The roster aggregator's budget: from when any H members are mutually ready, or this node holds
+/// a usable roster.
 const ROSTER_BUDGET: UnixSecs = 10 * 60;
+
+/// How long a roster takes to reach every member, with how far apart members' clocks for a turn
+/// start: an aggregator chooses no roster of its own this close to its turn's end, so the next
+/// aggregator holds the one it chose before its own turn starts.
+const HANDOVER_MARGIN: UnixSecs = 60;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Rosters {
@@ -79,15 +86,11 @@ impl Dkg {
 
     /// Start the aggregator's budget, propose as the aggregator, and accept the best usable
     /// roster. Every DKG input ends here, since any of them can change Ready reports, rosters,
-    /// expulsions, or the aggregator. A roster needs this node's Ready report, so nothing happens
-    /// before this node has dealt.
+    /// expulsions, or the aggregator.
     pub(super) fn advance_roster(&mut self, now: UnixSecs) -> Vec<Effect> {
-        if !matches!(self.phase, Phase::Dealt(..)) {
-            return Vec::new();
-        }
         // The aggregator's budget runs from when any H members are mutually ready, whatever this
-        // node reported: its own checks can finish later, and a silent aggregator must not keep
-        // its turn longer for that.
+        // node reported and whether it dealt yet: its own work can finish later, and a silent
+        // aggregator must not keep its turn longer for that.
         let ready = self.select_ready_roster(None).is_some();
         let held_usable = self
             .rosters
@@ -99,25 +102,45 @@ impl Dkg {
                 .failover
                 .inputs_ready(now, &self.members, &self.expelled);
         }
+        // A roster needs this node's Ready report, so it proposes and accepts none before it dealt.
+        if !matches!(self.phase, Phase::Dealt(..)) {
+            return Vec::new();
+        }
         let mut effects = Vec::new();
-        let aggregator = self
-            .rosters
-            .failover
-            .aggregator(&self.members, &self.expelled);
-        let proposes = aggregator == Some(self.me)
-            && self.rosters.accepted.is_none()
-            && !self.rosters.proposed.contains_key(&self.me);
-        // It proposes once, so only a roster it can accept itself: one its own report names.
-        let own = self.ready.get(&self.me);
-        if let Some(dealers) = own
-            .filter(|_| proposes)
-            .and_then(|own| self.select_ready_roster(Some(own)))
-        {
+        if let Some(dealers) = self.roster_to_propose(now) {
             self.rosters.proposed.insert(self.me, dealers.clone());
             effects.push(self.gossip(DkgMessage::Roster(dealers)));
         }
         effects.extend(self.accept_best_roster());
         effects
+    }
+
+    /// What this node proposes now as the aggregator: once, and only a roster it can accept
+    /// itself. A usable roster another member proposed goes again, the lowest proposer's first: a
+    /// later member proposes only once its clock ended this node's turn, and another roster would
+    /// leave the members with two. Otherwise it chooses the first H mutually ready dealers its own
+    /// report names, while its turn has more than `HANDOVER_MARGIN` left.
+    fn roster_to_propose(&self, now: UnixSecs) -> Option<Vec<Dealer>> {
+        let failover = &self.rosters.failover;
+        let proposes = failover.aggregator(&self.members, &self.expelled) == Some(self.me)
+            && self.rosters.accepted.is_none()
+            && !self.rosters.proposed.contains_key(&self.me);
+        if !proposes {
+            return None;
+        }
+        let held = self
+            .rosters
+            .proposed
+            .iter()
+            .find(|(proposer, roster)| self.is_usable(**proposer, roster));
+        if let Some((_, roster)) = held {
+            return Some(roster.clone());
+        }
+        let in_time = failover
+            .next_deadline()
+            .is_none_or(|end| now.saturating_add(HANDOVER_MARGIN) < end);
+        let own = self.ready.get(&self.me).filter(|_| in_time)?;
+        self.select_ready_roster(Some(own))
     }
 
     /// `member` proposes no roster for the others any more; whether this is news.
