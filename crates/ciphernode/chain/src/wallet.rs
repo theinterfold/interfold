@@ -890,12 +890,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("unmined.json");
         let mut unmined = Unmined::open(path.clone()).unwrap();
-        unmined.insert(7, stuck(100)).unwrap();
-        unmined.insert(7, stuck(70)).unwrap();
         let call = B256::repeat_byte(1);
-        assert_eq!(unmined.of(&call).unwrap().1.fees.max_fee_per_gas, 100);
-        let reopened = Unmined::open(path).unwrap();
-        assert_eq!(reopened.of(&call).unwrap().1.fees.max_fee_per_gas, 100);
+        let send = |max_fee, tip, at| Pending {
+            call: Some(call),
+            fees: fees(max_fee, tip),
+            at,
+        };
+        unmined.insert(7, send(100, 10, 1_000)).unwrap();
+        unmined.insert(7, send(70, 40, 2_000)).unwrap();
+        let kept = Some((7, send(100, 40, 2_000)));
+        assert_eq!(unmined.of(&call), kept);
+        assert_eq!(Unmined::open(path).unwrap().of(&call), kept);
     }
 
     /// The raise stops at what the balance pays, and never goes below the market.
