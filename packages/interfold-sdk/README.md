@@ -494,8 +494,8 @@ on-chain `paramSet` index registered in the Interfold contract:
 
 | Preset name               | On-chain `paramSet` index | Use case                                                                 |
 | ------------------------- | ------------------------- | ------------------------------------------------------------------------ |
-| `'INSECURE_THRESHOLD_64'` | `0`                       | Fast local or testnet work. This preset is not cryptographically secure. |
-| `'SECURE_THRESHOLD_8192'` | `2`                       | Production-equivalent work with degree 8192 and three ciphertext moduli. |
+| `'INSECURE_THRESHOLD_64'` | `4`                       | Fast local or testnet work. This preset is not cryptographically secure. |
+| `'SECURE_THRESHOLD_8192'` | `3`                       | Production-equivalent work with degree 8192 and three ciphertext moduli. |
 
 | Network           | Supported presets                                       |
 | ----------------- | ------------------------------------------------------- |
@@ -503,10 +503,10 @@ on-chain `paramSet` index registered in the Interfold contract:
 | Sepolia testnet   | `'INSECURE_THRESHOLD_64'` and `'SECURE_THRESHOLD_8192'` |
 | Ethereum mainnet  | `'SECURE_THRESHOLD_8192'` only                          |
 
-New requests select `profile: 'ss-insecure-64'` or `profile: 'ss-secure-8192'` together with
-`committeeSize`. The SDK derives the registry slot and protocol/DKG/committee-bound configuration
-ID; do not supply a separate parameter-set or protocol selector. `sync-insecure-64` remains
-disabled.
+New requests select `profile` together with `committeeSize`. The SDK can quote and submit
+`ss-insecure-64` and `ss-secure-8192`. For new work, `sync-insecure-64` and `sync-secure-8192`
+select their respective x3 definition at Minimum, Micro, Small and Medium. Degree 64 is for private
+rehearsal. All synchronized requests fail before the SDK contacts RPC.
 
 Use the preset that the target E3 selects. This package includes proof artifacts only for
 `'INSECURE_THRESHOLD_64'`. For secure proof generation, use matching application artifacts such as

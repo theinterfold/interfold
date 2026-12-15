@@ -11,6 +11,7 @@ sol! {
         Minimum,
         Micro,
         Small,
+        Medium,
     }
 
     #[derive(Debug, PartialEq)]
@@ -47,12 +48,14 @@ sol! {
 mod tests {
     use super::*;
 
+    /// Medium is the existing 45-party value at index 3. The hidden `__Invalid` sentinel stays at 4.
     #[test]
     fn committee_view_preserves_existing_indexer_encoding() {
         for (index, value) in [
             CommitteeSize::Minimum,
             CommitteeSize::Micro,
             CommitteeSize::Small,
+            CommitteeSize::Medium,
             CommitteeSize::__Invalid,
         ]
         .into_iter()

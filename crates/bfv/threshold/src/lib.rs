@@ -11,6 +11,7 @@ pub mod gen_esi_sss;
 pub mod gen_pk_share_and_sk_sss;
 pub mod helpers;
 pub mod shares;
+pub mod synchronized;
 pub mod trbfv_config;
 pub use trbfv_config::*;
 pub type PartyId = u64;

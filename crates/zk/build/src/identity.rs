@@ -3,6 +3,9 @@
 use super::{artifacts, configuration, preset, run, tier, Request};
 pub use crate::reports_version;
 use anyhow::{bail, Context, Result};
+use e3_committee::CiphernodesCommitteeSize;
+use e3_fhe_params::BfvProfile;
+use e3_zk_config::CircuitName;
 use regex::Regex;
 use sha2::{Digest, Sha256};
 use std::{
@@ -32,14 +35,27 @@ const SOURCE_FILES: &[&str] = &[
     "circuits/lib/src/configs/protocol.nr",
     "circuits/lib/src/configs/committee/mod.nr",
     "circuits/lib/src/configs/default/mod.nr",
+    "circuits/lib/src/configs/synchronized/mod.nr",
     "crates/zk/build/Cargo.toml",
     "scripts/circuits/constants.ts",
     "scripts/circuits/build-pairs.json",
+    "scripts/circuits/render-sync-honk.ts",
+    "scripts/circuits/verifiers.ts",
+    "circuits/qualification/sync-secure-8192/minimum/dkg-publication.json",
+    "circuits/qualification/sync-secure-8192/minimum/manifest.json",
     "packages/interfold-contracts/scripts/protocol/constants.ts",
     "packages/interfold-contracts/bfv.ts",
     "packages/interfold-contracts/crypto-config.json",
     "Cargo.lock",
 ];
+
+fn source_files() -> impl Iterator<Item = &'static str> {
+    SOURCE_FILES.iter().copied().chain(
+        e3_zk_config::synchronized::verifier::X3RequestPins::RECORDS
+            .iter()
+            .map(|record| record.path),
+    )
+}
 
 pub fn toolchain(root: &Path) -> Result<(String, String)> {
     let manifest_path = root.join("crates/zk/prover/Cargo.toml");
@@ -181,6 +197,87 @@ fn hash_record(hash: &mut Sha256, tag: u8, name: &str, contents: &[u8]) {
     hash.update(contents);
 }
 
+/// Identity of the inputs to request key generation. Unlike an installable pair's source hash,
+/// this excludes the resulting pins and uses the two profile modules rendered for this committee.
+pub fn x3_request_provenance(
+    root: &Path,
+    profile: BfvProfile,
+    committee: CiphernodesCommitteeSize,
+) -> Result<serde_json::Value> {
+    x3_request_provenance_with_updates(root, profile, committee, &[])
+}
+
+pub(super) fn x3_request_provenance_with_updates(
+    root: &Path,
+    profile: BfvProfile,
+    committee: CiphernodesCommitteeSize,
+    updates: &[(PathBuf, String)],
+) -> Result<serde_json::Value> {
+    anyhow::ensure!(profile.is_sync_x3(), "expected an x3 request profile");
+    let mut hash = Sha256::new();
+    hash.update(b"interfold:x3-request-sources:v1\0");
+    for config in crate::synchronized_x3::library_configs(profile, committee)? {
+        hash_record(
+            &mut hash,
+            b'f',
+            &config.source_path(),
+            config.render()?.as_bytes(),
+        );
+    }
+    for path in ["circuits/lib/src/core", "circuits/lib/src/math"] {
+        hash_dir(root, &root.join(path), &mut hash, "", false, updates)?;
+    }
+    let mut files = vec![
+        "crates/zk/build/src/synchronized_x3.rs",
+        "circuits/lib/Nargo.toml",
+        "circuits/lib/src/lib.nr",
+        "circuits/lib/src/configs/mod.nr",
+        "circuits/lib/src/configs/protocol.nr",
+        "circuits/lib/src/configs/synchronized/mod.nr",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect::<Vec<_>>();
+    let roles = [
+        CircuitName::ThresholdShareDecryption,
+        CircuitName::DecryptedSharesAggregation,
+    ]
+    .into_iter()
+    .chain(
+        CircuitName::synchronized_dkg(committee)
+            .into_iter()
+            .filter(|&role| role != CircuitName::DkgAggregator),
+    );
+    for role in roles {
+        let package = role
+            .source_path_for_committee(profile, committee)
+            .context("missing x3 request entry point")?;
+        let target = role
+            .synchronized_variant()
+            .context("missing x3 verifier target")?
+            .verifier_target();
+        hash_record(&mut hash, b'r', &package, target.as_bytes());
+        let package = Path::new("circuits/bin").join(package);
+        files.extend([package.join("Nargo.toml"), package.join("src/main.nr")]);
+    }
+    for file in files {
+        let path = root.join(&file);
+        let bytes = match updates.iter().find(|(updated, _)| updated == &path) {
+            Some((_, text)) => text.as_bytes().to_vec(),
+            None => fs::read(&path)
+                .with_context(|| format!("Read x3 request input {}", path.display()))?,
+        };
+        hash_record(
+            &mut hash,
+            b'f',
+            file.to_str().context("non-UTF-8 request source path")?,
+            &bytes,
+        );
+    }
+    let (nargo, bb) = toolchain(root)?;
+    Ok(serde_json::json!({"sourceSha256": hex::encode(hash.finalize()), "nargo": nargo, "bb": bb}))
+}
+
 fn hash_dir(
     root: &Path,
     path: &Path,
@@ -272,6 +369,20 @@ pub fn source_hash(
     selected_preset: Option<&str>,
     committee: Option<&str>,
 ) -> Result<String> {
+    if selected_preset.is_none() || committee.is_none() {
+        let mut hash = Sha256::new();
+        hash.update(b"interfold:zk-source-matrix:v1\0");
+        for [preset, size] in request.selected_pairs(root)? {
+            let digest = source_hash_with_updates(root, request, Some(&preset), Some(&size), &[])?;
+            hash_record(
+                &mut hash,
+                b'p',
+                &format!("{preset}/{size}"),
+                digest.as_bytes(),
+            );
+        }
+        return Ok(hex::encode(hash.finalize())[..16].to_string());
+    }
     source_hash_with_updates(root, request, selected_preset, committee, &[])
 }
 
@@ -319,7 +430,7 @@ pub fn source_hash_with_updates(
     let (nargo, bb) = toolchain(root)?;
     hash_record(&mut hash, b't', "nargo", nargo.as_bytes());
     hash_record(&mut hash, b't', "bb", bb.as_bytes());
-    for &path in SOURCE_FILES {
+    for path in source_files() {
         let mut source = match updates.iter().find(|(file, _)| *file == root.join(path)) {
             Some((_, text)) => text.clone(),
             None => fs::read_to_string(root.join(path))
@@ -389,7 +500,7 @@ pub(crate) mod tests {
             );
             fs::create_dir_all(root.join(path)).unwrap();
         }
-        for path in SOURCE_FILES {
+        for path in source_files() {
             let dest = root.join(path);
             fs::create_dir_all(dest.parent().unwrap()).unwrap();
             if !dest.exists() {
@@ -407,7 +518,7 @@ pub(crate) mod tests {
         let request = crate::tests::request();
         let hash = || source_hash(&root, &request, Some("insecure-64"), Some("minimum"));
         hash().unwrap();
-        for path in SOURCE_DIRS.iter().chain(SOURCE_FILES).copied().chain([
+        for path in SOURCE_DIRS.iter().copied().chain(source_files()).chain([
             "circuits/lib/src/configs/insecure",
             "circuits/lib/src/configs/committee/minimum",
             "crates/zk/prover/Cargo.toml",

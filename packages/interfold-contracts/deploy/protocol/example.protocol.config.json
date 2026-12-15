@@ -14,7 +14,7 @@
     "scope": "interfold-bond-owner",
     "nullifierType": 0,
     "oprfKeyHash": "0x0000000000000000000000000000000000000000000000000000000000000000",
-    "faceMatchRequired": true,
+    "faceMatchRequired": false,
     "proofValidity": "604800",
     "maxValidity": "31536000"
   },
@@ -92,6 +92,11 @@
         "size": "2",
         "quorum": "14",
         "total": "19"
+      },
+      {
+        "size": "3",
+        "quorum": "34",
+        "total": "45"
       }
     ],
     "registerActiveBfvParamSet": true,

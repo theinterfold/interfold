@@ -193,14 +193,13 @@ export const requestCommittee = task(
   })
   .addOption({
     name: "committeeSize",
-    description: "committee size (0=Minimum, 1=Micro, 2=Small)",
+    description: "committee size (0=Minimum, 1=Micro, 2=Small, 3=Medium)",
     defaultValue: 0,
     type: ArgumentType.INT,
   })
   .addOption({
     name: "profile",
-    description:
-      "BFV profile (ss-insecure-64 or ss-secure-8192; synchronized admission is disabled)",
+    description: "Public BFV request profile: ss-insecure-64 or ss-secure-8192",
     defaultValue: BFV_PRESETS[ACTIVE_BFV_PRESET].profile,
     type: ArgumentType.STRING,
   })
@@ -254,24 +253,22 @@ export const requestCommittee = task(
       },
       hre,
     ) => {
-      if (![0, 1, 2].includes(committeeSize)) {
+      if (![0, 1, 2, 3].includes(committeeSize)) {
         throw new Error(
-          "Invalid committee size - expected 0 (Minimum), 1 (Micro), or 2 (Small).",
+          "Invalid committee size - expected 0 (Minimum), 1 (Micro), 2 (Small), or 3 (Medium).",
         );
       }
       const { paramSet, configId: expectedCryptoConfigId } = bfvConfiguration(
         profile as BfvProfile,
         committeeSize,
       );
-
-      const connection = await hre.network.connect();
-      const { ethers } = connection;
+      const benchmark = hre.globalOptions.network === "benchmark";
 
       const { deployAndSaveMockStableToken } = await import(
         "../scripts/deployAndSave/mockStableToken"
       );
 
-      const { interfold } = await getInterfoldConnection(hre);
+      const { ethers, interfold } = await getInterfoldConnection(hre);
 
       // getE3Quote also rejects an unregistered set, but the build strips revert strings, so that
       // revert carries no reason.
@@ -383,7 +380,10 @@ export const requestCommittee = task(
       await approveTx.wait();
       console.log("USDC approved");
 
+      const submitted = benchmark ? process.hrtime.bigint() : undefined;
       const tx = await interfoldContract.request(requestParams);
+      if (submitted !== undefined)
+        console.log(`REQUEST_SUBMITTED_NS=${submitted}`);
 
       console.log("Requesting committee... ", tx.hash);
       const receipt = await tx.wait();
@@ -411,6 +411,7 @@ export const requestCommittee = task(
       }
 
       const e3Id = requestedEvent.args.e3Id;
+      if (benchmark) console.log(`REQUEST_TX=${receipt.hash}`);
 
       await fulfillConfiguredLocalRandomness(hre, e3Id, receipt.blockNumber);
 

@@ -234,6 +234,8 @@ export interface ProtocolDeployment {
   slashingEvidenceLib: string;
   poseidonT3: string;
   registrySortitionLib: string;
+  /** Absent on registry generations predating synchronized DKG publication. */
+  dkgPublicationLib?: string;
   randomnessProvider: string;
   /** Exact randomness settings used to deploy and validate the recorded provider. */
   randomness?: RandomnessConfig;
@@ -264,6 +266,7 @@ export interface VrfSortitionUpgradePlan {
   registryProxyAdmin: string;
   registryImplementation: string;
   sortitionLibrary: string;
+  dkgPublicationLibrary?: string;
   interfoldProxy: string;
   interfoldProxyAdmin: string;
   interfoldImplementation: string;
@@ -316,6 +319,11 @@ export interface V19CutoverPlan {
   /** No contract that `prepare` deployed is older than this block. */
   deployFromBlock?: number;
   registryProxy: string;
+  registryProxyAdmin: string;
+  previousRegistryImplementation: string;
+  registryImplementation: string;
+  registrySortitionLibrary: string;
+  dkgPublicationLibrary: string;
   nodeReleaseRegistry: string;
   nodeRelease: {
     version: string;
@@ -325,9 +333,8 @@ export interface V19CutoverPlan {
   };
   nodeReleasePolicyUpdated: boolean;
   cryptoConfigId: string;
-  paramSet: number;
-  /** The batch registers the parameter set, which the chain does not hold yet. */
-  paramSetRegisteredByBatch: boolean;
+  /** The parameter-set indices that the batch registers; the chain already holds the others. */
+  paramSetsRegisteredByBatch: number[];
   pkVerifier: string;
   decryptionVerifier: string;
   bfvVerifierRoutes: BfvVerifierRouteDeployment[];
@@ -371,6 +378,7 @@ export interface ProtocolContracts {
   slashingEvidenceLib: string;
   poseidonT3: string;
   registrySortitionLib: string;
+  dkgPublicationLib?: string;
   randomnessProvider: string;
   randomnessProviderOwnershipAcceptanceRequired?: boolean;
   ciphernodeRegistry: string;

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 //
 // The v0.19 cutover. Requests are paused and every E3 and committee is drained. One governance
-// batch then upgrades Interfold (new libraries, because `ActiveCryptoConfig` changed), registers
-// the secure BFV parameter set, installs the BFV verifier routers, wires the OpenVM CRISP program,
-// retires the earlier programs and raises the node-release policy. Requests stay paused until
-// `resume` builds the unpause batch.
+// batch then upgrades Interfold (new libraries, because `ActiveCryptoConfig` changed) and
+// CiphernodeRegistryOwnable (its linked `DkgPublicationLib` decodes the `E3` struct, whose
+// `CommitteeSize` gained `Medium`), registers the BFV parameter sets, installs the BFV verifier
+// routers, wires the OpenVM CRISP program, retires the earlier programs and raises the node-release
+// policy. Requests stay paused until `resume` builds the unpause batch.
 //
 //   prepare   deploys the implementation and the BFV routes with the operator key, then writes
-//             the plan, the governance batch and the Aragon Safe batch.
+//             the plan, the governance batch and the Aragon Safe batch. With `--pause-in-batch`
+//             and requests open, the batch pauses requests itself as its first action.
 //   validate  checks the chain against the plan after governance executed the batch. It only
 //             reads, so it can run any number of times; `--write-records` then updates the
 //             deployment record and `deployed_contracts.json`.
@@ -21,6 +23,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { BFV_PRESETS } from "../../bfv.js";
 import { assertRefreshedOwnerCapacity } from "../../tasks/committeeCapacity";
 import {
   Interfold__factory as InterfoldFactory,
@@ -32,7 +35,7 @@ import {
   availVectorXForChain,
 } from "../dataAvailability";
 import { arg, connect, hasFlag, networkName } from "../protocol/cli";
-import { BFV_PARAMS, ZERO, proxyAdminInterface } from "../protocol/constants";
+import { ZERO, proxyAdminInterface } from "../protocol/constants";
 import { deployBfvVerifierRoutes } from "../protocol/deployContracts";
 import {
   crispDeploymentsPath,
@@ -61,19 +64,23 @@ import type {
   ProtocolConfigFile,
   ProtocolDeployment,
   SafeTransaction,
+  TimeoutConfig,
   V19CutoverPlan,
 } from "../protocol/types";
 import {
   address,
   encodeBfvParams,
+  isMissingFunctionError,
   loadConfig,
   requireContract,
+  timeoutConfig,
 } from "../protocol/values";
 import { verifyRecordedDeployments } from "../sourceVerification";
 import {
   PRODUCTION_BFV_CONFIG,
   activeBfvConfigForChain,
   bfvConfigsForChain,
+  bfvParamSetConfigsForChain,
 } from "../utils";
 import {
   equalAddress,
@@ -82,13 +89,23 @@ import {
   validateBfvRoutes,
 } from "./bfvRouteChecks";
 import {
+  assertDkgPublicationLibraryLink,
   deployUpgradeImplementation,
   proxyImplementation,
 } from "./safeProxyUpgrade";
 
 export const BFV_SCHEME_ID = ethersLib.id("fhe.rs:BFV");
-const SECURE_PARAM_SET = PRODUCTION_BFV_CONFIG.paramSet;
 const SUPPORTED_CHAINS = [1, 11155111, 31337];
+
+/** The parameter sets that requests on `chainId` use, as `setParamSet` takes them. */
+function chainParamSets(
+  chainId: number,
+): Array<{ index: number; encoded: string }> {
+  return bfvParamSetConfigsForChain(chainId).map((config) => ({
+    index: config.paramSet,
+    encoded: encodeBfvParams(BFV_PRESETS[config.preset].threshold),
+  }));
+}
 
 const interfoldInterface = InterfoldFactory.createInterface();
 const releaseInterface = NodeReleaseRegistryFactory.createInterface();
@@ -172,11 +189,16 @@ function batchPath(config: ProtocolConfigFile, stage: string): string {
 
 /** The decisions that `prepare` reads from the chain; the batch follows from them alone. */
 export interface V19CutoverDecisions {
+  /** Pause requests as the first action (`--pause-in-batch` while requests are open). */
+  pauseRequests?: boolean;
   interfold: string;
   interfoldProxyAdmin: string;
   interfoldImplementation: string;
-  /** Present when parameter set `SECURE_PARAM_SET` is not registered yet. */
-  paramSet?: { index: number; encoded: string };
+  registry: string;
+  registryProxyAdmin: string;
+  registryImplementation: string;
+  /** The chain's parameter sets that are not registered yet. */
+  paramSets: Array<{ index: number; encoded: string }>;
   committeeThresholds: Array<{ size: bigint; quorum: bigint; total: bigint }>;
   pkVerifier: string;
   decryptionVerifier: string;
@@ -193,14 +215,35 @@ export interface V19CutoverDecisions {
 }
 
 /**
- * The cutover batch in execution order. The upgrade comes first, because the new implementation
- * checks the parameter set and the verifiers against its own `ActiveCryptoConfig`. CRISP is
- * registered before it is bound, and the release policy, which needs paused requests, comes last.
+ * The cutover batch in execution order. The Interfold upgrade comes first, because the new
+ * implementation checks the parameter set and the verifiers against its own `ActiveCryptoConfig`.
+ * The registry upgrade follows it and comes before every Medium threshold: a registry that predates
+ * `Medium` rejects a size-3 E3 when it decodes the `E3` struct. CRISP is registered before it is
+ * bound, and the release policy, which needs paused requests, comes last.
  */
 export function buildV19CutoverTransactions(
   decisions: V19CutoverDecisions,
 ): SafeTransaction[] {
-  const txs: SafeTransaction[] = [
+  const call = (functionName: string, args: unknown[]) =>
+    safeTx(
+      decisions.interfold,
+      interfoldInterface.encodeFunctionData(functionName as any, args as any),
+    );
+  const txs: SafeTransaction[] = [];
+  if (decisions.pauseRequests) {
+    txs.push(call("setRequestsPaused", [true]));
+    // prepare checked the drain while requests were open. The release setter checks it again on
+    // chain; without that action, the batch asks the registry directly.
+    if (!decisions.nodeRelease) {
+      txs.push(
+        safeTx(
+          decisions.nodeReleaseRegistry,
+          releaseInterface.encodeFunctionData("assertUpgradeWindow"),
+        ),
+      );
+    }
+  }
+  txs.push(
     safeTx(
       decisions.interfoldProxyAdmin,
       proxyAdminInterface.encodeFunctionData("upgradeAndCall", [
@@ -209,19 +252,17 @@ export function buildV19CutoverTransactions(
         "0x",
       ]),
     ),
-  ];
-  const call = (functionName: string, args: unknown[]) =>
     safeTx(
-      decisions.interfold,
-      interfoldInterface.encodeFunctionData(functionName as any, args as any),
-    );
-  if (decisions.paramSet) {
-    txs.push(
-      call("setParamSet", [
-        decisions.paramSet.index,
-        decisions.paramSet.encoded,
+      decisions.registryProxyAdmin,
+      proxyAdminInterface.encodeFunctionData("upgradeAndCall", [
+        decisions.registry,
+        decisions.registryImplementation,
+        "0x",
       ]),
-    );
+    ),
+  );
+  for (const paramSet of decisions.paramSets) {
+    txs.push(call("setParamSet", [paramSet.index, paramSet.encoded]));
   }
   for (const threshold of decisions.committeeThresholds) {
     txs.push(
@@ -512,6 +553,10 @@ async function requireDrainedAndPaused(
   if (!(await interfold.requestsPaused())) {
     throw new Error("Pause E3 requests before the cutover");
   }
+  await requireDrained(interfold, registry);
+}
+
+async function requireDrained(interfold: any, registry: any): Promise<void> {
   const [activeE3s, unreleased] = await Promise.all([
     interfold.activeE3Count(),
     registry.unreleasedCommitteeCount(),
@@ -584,7 +629,25 @@ export async function prepareV19Cutover(): Promise<V19CutoverPlan> {
     config.protocolOwner,
     "Interfold ProxyAdmin owner",
   );
-  await requireDrainedAndPaused(interfold, registry);
+  const registryAdmin = await ethers.getContractAt(
+    "ProxyAdmin",
+    deployment.ciphernodeRegistryProxyAdmin,
+  );
+  equalAddress(
+    String(await registryAdmin.owner()),
+    config.protocolOwner,
+    "CiphernodeRegistry ProxyAdmin owner",
+  );
+  // `--pause-in-batch` lets governance sign the pause and the cutover once: the batch pauses
+  // requests as its first action. The drain check then holds only when prepare runs, so read
+  // `activeE3Count` and `unreleasedCommitteeCount` again right before the batch executes.
+  const pauseRequests =
+    hasFlag("pause-in-batch") && !(await interfold.requestsPaused());
+  if (pauseRequests) {
+    await requireDrained(interfold, registry);
+  } else {
+    await requireDrainedAndPaused(interfold, registry);
+  }
 
   // A stale record would make the plan describe a different upgrade than the one executed.
   const liveImplementation = await proxyImplementation(
@@ -597,6 +660,18 @@ export async function prepareV19Cutover(): Promise<V19CutoverPlan> {
   ) {
     throw new Error(
       `Interfold deployment record is stale: recorded ${deployment.interfoldImplementation}, live ${liveImplementation}`,
+    );
+  }
+  const liveRegistryImplementation = await proxyImplementation(
+    ethers,
+    deployment.ciphernodeRegistry,
+  );
+  if (
+    liveRegistryImplementation.toLowerCase() !==
+    deployment.ciphernodeRegistryImplementation.toLowerCase()
+  ) {
+    throw new Error(
+      `CiphernodeRegistry deployment record is stale: recorded ${deployment.ciphernodeRegistryImplementation}, live ${liveRegistryImplementation}`,
     );
   }
 
@@ -617,28 +692,31 @@ export async function prepareV19Cutover(): Promise<V19CutoverPlan> {
     requiredNodeGeneration,
   );
 
-  const encodedParams = encodeBfvParams(BFV_PARAMS.secure8192);
-  const registeredParams: string =
-    await interfold.paramSetRegistry(SECURE_PARAM_SET);
-  if (
-    registeredParams !== "0x" &&
-    registeredParams.toLowerCase() !== encodedParams.toLowerCase()
-  ) {
-    throw new Error(
-      `Parameter set ${SECURE_PARAM_SET} is registered with other values; registration is append-only, so this deployment cannot take the v0.19 parameters`,
-    );
+  // Sepolia requests use the insecure set too, so the batch registers every set the chain lacks.
+  const missingParamSets: V19CutoverDecisions["paramSets"] = [];
+  for (const paramSet of chainParamSets(chainId)) {
+    const registered: string = await interfold.paramSetRegistry(paramSet.index);
+    if (registered === "0x") {
+      missingParamSets.push(paramSet);
+    } else if (registered.toLowerCase() !== paramSet.encoded.toLowerCase()) {
+      throw new Error(
+        `Parameter set ${paramSet.index} is registered with other values; registration is append-only, so this deployment cannot take the release's parameters`,
+      );
+    }
   }
 
   const thresholds: V19CutoverDecisions["committeeThresholds"] = [];
   for (const threshold of config.interfold.committeeThresholds) {
     const size = BigInt(threshold.size);
-    const [quorum, total] = await Promise.all([
-      interfold.committeeThresholds(size, 0n),
-      interfold.committeeThresholds(size, 1n),
-    ]);
+    const current = await readCommitteeThreshold(
+      (index) => interfold.committeeThresholds(size, index),
+      size,
+      SIZES_ADDED_BY_RELEASE,
+    );
     if (
-      quorum !== BigInt(threshold.quorum) ||
-      total !== BigInt(threshold.total)
+      !current ||
+      current[0] !== BigInt(threshold.quorum) ||
+      current[1] !== BigInt(threshold.total)
     ) {
       thresholds.push({
         size,
@@ -694,6 +772,18 @@ export async function prepareV19Cutover(): Promise<V19CutoverPlan> {
   if (!upgrade.lifecycleLibrary || !upgrade.pricingLibrary) {
     throw new Error("Interfold libraries were not deployed");
   }
+  const registryUpgrade = await deployUpgradeImplementation(
+    ethers,
+    operator,
+    "ciphernodeRegistry",
+    deployment,
+  );
+  if (
+    !registryUpgrade.sortitionLibrary ||
+    !registryUpgrade.dkgPublicationLibrary
+  ) {
+    throw new Error("Registry libraries were not deployed");
+  }
   const routes = await deployBfvVerifierRoutes(
     ethers,
     deployment.ciphernodeRegistry,
@@ -705,13 +795,14 @@ export async function prepareV19Cutover(): Promise<V19CutoverPlan> {
     await interfold.getCiphertextVerifier(BFV_SCHEME_ID),
   );
   const txs = buildV19CutoverTransactions({
+    pauseRequests,
     interfold: deployment.interfold,
     interfoldProxyAdmin: deployment.interfoldProxyAdmin,
     interfoldImplementation: upgrade.implementation,
-    paramSet:
-      registeredParams === "0x"
-        ? { index: SECURE_PARAM_SET, encoded: encodedParams }
-        : undefined,
+    registry: deployment.ciphernodeRegistry,
+    registryProxyAdmin: deployment.ciphernodeRegistryProxyAdmin,
+    registryImplementation: registryUpgrade.implementation,
+    paramSets: missingParamSets,
     committeeThresholds: thresholds,
     pkVerifier: routes.pkVerifier,
     decryptionVerifier: routes.decryptionVerifier,
@@ -731,8 +822,7 @@ export async function prepareV19Cutover(): Promise<V19CutoverPlan> {
 
   const rawBatchFile = batchPath(config, "cutover");
   const title = `${config.name} v0.19 cutover`;
-  const description =
-    "Upgrade Interfold, register the secure BFV parameters, install the BFV routers, wire the OpenVM CRISP program and raise the node release while requests stay paused.";
+  const description = `${pauseRequests ? "Pause requests, then u" : "U"}pgrade Interfold and CiphernodeRegistryOwnable, register the BFV parameters, install the BFV routers, wire the OpenVM CRISP program and raise the node release while requests stay paused.`;
   const batch = governanceBatch(config, txs);
   batch.meta.name = title;
   batch.meta.description = description;
@@ -762,12 +852,16 @@ export async function prepareV19Cutover(): Promise<V19CutoverPlan> {
     lifecycleLibrary: upgrade.lifecycleLibrary,
     pricingLibrary: upgrade.pricingLibrary,
     registryProxy: deployment.ciphernodeRegistry,
+    registryProxyAdmin: deployment.ciphernodeRegistryProxyAdmin,
+    previousRegistryImplementation: liveRegistryImplementation,
+    registryImplementation: registryUpgrade.implementation,
+    registrySortitionLibrary: registryUpgrade.sortitionLibrary,
+    dkgPublicationLibrary: registryUpgrade.dkgPublicationLibrary,
     nodeReleaseRegistry: deployment.nodeReleaseRegistry,
     nodeRelease,
     nodeReleasePolicyUpdated,
     cryptoConfigId: PRODUCTION_BFV_CONFIG.configId,
-    paramSet: SECURE_PARAM_SET,
-    paramSetRegisteredByBatch: registeredParams === "0x",
+    paramSetsRegisteredByBatch: missingParamSets.map(({ index }) => index),
     pkVerifier: routes.pkVerifier,
     decryptionVerifier: routes.decryptionVerifier,
     bfvVerifierRoutes: routes.bfvVerifierRoutes,
@@ -831,19 +925,91 @@ export async function prepareV19Cutover(): Promise<V19CutoverPlan> {
   console.log(`
 v0.19 cutover prepared
   Interfold implementation: ${plan.interfoldImplementation} (was ${plan.previousInterfoldImplementation})
+  registry implementation:  ${plan.registryImplementation} (was ${plan.previousRegistryImplementation})
   PK verifier router:       ${plan.pkVerifier}
   decryption router:        ${plan.decryptionVerifier}
   BFV routes:               ${plan.bfvVerifierRoutes.length}
-  parameter set ${plan.paramSet}:          ${plan.paramSetRegisteredByBatch ? "registered by the batch" : "already registered"}
+  parameter sets:           ${plan.paramSetsRegisteredByBatch.length ? `${plan.paramSetsRegisteredByBatch.join(", ")} registered by the batch` : "already registered"}
   CRISP program:            ${plan.crispProgram} (image ${plan.crispImageId})
   ciphertext verifier:      ${plan.ciphertextVerifier}
   retired E3 programs:      ${plan.retiredE3Programs.join(", ") || "none"}
   node release:             ${plan.nodeRelease.version} (protocol ${plan.nodeRelease.protocolVersion}, generation ${plan.nodeRelease.nodeGeneration})${plan.nodeReleasePolicyUpdated ? "" : " already required"}
   governance batch:         ${plan.safeTransactions} (${txs.length} transactions)
   Aragon Safe batch:        ${plan.governanceSafeBuilder ?? "not configured"}
-  requests remain paused after execution
+  requests:                 ${pauseRequests ? "paused by the batch (first action); check activeE3Count and unreleasedCommitteeCount are 0 right before it executes" : "already paused"}; they remain paused after execution
 `);
   return plan;
+}
+
+/** `CommitteeSize` values this release appends: `Medium` (3). */
+export const SIZES_ADDED_BY_RELEASE: readonly bigint[] = [3n];
+
+/**
+ * Read the live `(quorum, total)` of a committee size, or `undefined` when the implementation that
+ * the batch replaces lacks the size: it reverts without data on a size its `CommitteeSize` enum does
+ * not have. The batch upgrades first, so it can then set that size. Only a size this release adds
+ * (`addedSizes`) may read as unset; for every other size the error is rethrown.
+ */
+export async function readCommitteeThreshold(
+  read: (index: bigint) => Promise<bigint>,
+  size: bigint,
+  addedSizes: readonly bigint[],
+): Promise<[bigint, bigint] | undefined> {
+  try {
+    return await Promise.all([read(0n), read(1n)]);
+  } catch (error) {
+    if (isMissingFunctionError(error) && addedSizes.includes(size)) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Require the live E3 windows to equal the configured ones. The cutover batch does not set them, so
+ * a chain whose governance skipped the manual `setTimeoutConfig` (Sepolia: `dkgWindow` 1800 s, where
+ * a Medium committee needs 7200 s) must not resume.
+ */
+export function requireTimeoutConfig(
+  live: { dkgWindow: bigint; computeWindow: bigint; decryptionWindow: bigint },
+  configured: TimeoutConfig,
+): void {
+  const expected = timeoutConfig(configured);
+  for (const window of [
+    "dkgWindow",
+    "computeWindow",
+    "decryptionWindow",
+  ] as const) {
+    if (live[window] !== expected[window]) {
+      throw new Error(
+        `Interfold ${window} is ${live[window]} s; the configuration sets ${expected[window]} s. Execute setTimeoutConfig with the configured windows before resume`,
+      );
+    }
+  }
+}
+
+/**
+ * Require the live registry proxy to run the planned implementation, and that implementation to
+ * link the planned `DkgPublicationLib`. A registry that predates `Medium` reverts in `publishCommittee`
+ * for every size-3 E3, so `validate` and `resume` must fail while it is in place.
+ */
+export async function requireV19RegistryUpgrade(
+  ethers: { provider: ethersLib.Provider },
+  plan: Pick<
+    V19CutoverPlan,
+    "registryProxy" | "registryImplementation" | "dkgPublicationLibrary"
+  >,
+): Promise<void> {
+  equalAddress(
+    await proxyImplementation(ethers, plan.registryProxy),
+    plan.registryImplementation,
+    "CiphernodeRegistry implementation",
+  );
+  await assertDkgPublicationLibraryLink(
+    ethers.provider,
+    plan.registryImplementation,
+    plan.dkgPublicationLibrary,
+  );
 }
 
 /**
@@ -879,16 +1045,19 @@ export async function validateV19Cutover(): Promise<V19CutoverPlan> {
     plan.interfoldImplementation,
     "Interfold implementation",
   );
+  await requireV19RegistryUpgrade(ethers, plan);
   equalValue(
     await interfold.activeCryptoConfigId(),
     plan.cryptoConfigId,
     "Interfold crypto configuration",
   );
-  equalValue(
-    await interfold.paramSetRegistry(plan.paramSet),
-    encodeBfvParams(BFV_PARAMS.secure8192),
-    `parameter set ${plan.paramSet}`,
-  );
+  for (const paramSet of chainParamSets(chainId)) {
+    equalValue(
+      await interfold.paramSetRegistry(paramSet.index),
+      paramSet.encoded,
+      `parameter set ${paramSet.index}`,
+    );
+  }
   for (const threshold of config.interfold.committeeThresholds) {
     const size = BigInt(threshold.size);
     equalValue(
@@ -902,6 +1071,10 @@ export async function validateV19Cutover(): Promise<V19CutoverPlan> {
       `committee ${threshold.size} total`,
     );
   }
+  requireTimeoutConfig(
+    await interfold.getTimeoutConfig(),
+    config.interfold.timeoutConfig,
+  );
   equalAddress(
     String(await interfold.getPkVerifier(BFV_SCHEME_ID)),
     plan.pkVerifier,
@@ -964,6 +1137,9 @@ export async function validateV19Cutover(): Promise<V19CutoverPlan> {
 
   if (hasFlag("write-records")) {
     deployment.interfoldImplementation = plan.interfoldImplementation;
+    deployment.ciphernodeRegistryImplementation = plan.registryImplementation;
+    deployment.registrySortitionLib = plan.registrySortitionLibrary;
+    deployment.dkgPublicationLib = plan.dkgPublicationLibrary;
     deployment.interfoldLifecycle = plan.lifecycleLibrary;
     deployment.interfoldPricing = plan.pricingLibrary;
     deployment.pkVerifier = plan.pkVerifier;
@@ -987,6 +1163,7 @@ export async function validateV19Cutover(): Promise<V19CutoverPlan> {
   console.log(`
 v0.19 cutover validated
   Interfold implementation: ${plan.interfoldImplementation}
+  registry implementation:  ${plan.registryImplementation}
   BFV routes:               ${plan.bfvVerifierRoutes.length}
   CRISP program:            ${plan.crispProgram}
   node release:             protocol ${plan.nodeRelease.protocolVersion}, generation ${plan.nodeRelease.nodeGeneration}
@@ -1026,6 +1203,22 @@ function writeDeployedContracts(network: string, plan: V19CutoverPlan): void {
       InterfoldPricing: plan.pricingLibrary,
     };
   }
+  const registry = chain.CiphernodeRegistryOwnable as
+    | {
+        proxyRecords?: { implementationAddress?: string };
+        libraries?: Record<string, string>;
+      }
+    | undefined;
+  if (registry?.proxyRecords) {
+    registry.proxyRecords.implementationAddress = plan.registryImplementation;
+    registry.libraries = {
+      ...registry.libraries,
+      RegistrySortitionLib: plan.registrySortitionLibrary,
+      DkgPublicationLib: plan.dkgPublicationLibrary,
+    };
+  }
+  chain.RegistrySortitionLib = deployed(plan.registrySortitionLibrary);
+  chain.DkgPublicationLib = deployed(plan.dkgPublicationLibrary);
   chain.InterfoldLifecycle = deployed(plan.lifecycleLibrary);
   chain.InterfoldPricing = deployed(plan.pricingLibrary);
   chain.BfvPkVerifierRouter = deployed(plan.pkVerifier);

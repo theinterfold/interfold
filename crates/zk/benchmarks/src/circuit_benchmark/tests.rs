@@ -11,8 +11,8 @@ fn configured_leaf_selection_rejects_unknown_or_restricted_cases() {
         "../../../../../circuits/benchmarks/config.json"
     ))
     .unwrap();
-    assert_eq!(config.select("secure", &[]).unwrap().len(), 11);
-    assert_eq!(config.select("insecure", &[]).unwrap().len(), 10);
+    assert_eq!(config.select("secure", &[]).unwrap().len(), 18);
+    assert_eq!(config.select("insecure", &[]).unwrap().len(), 17);
     assert!(config.select("insecure", &["config".into()]).is_err());
     assert!(config
         .select("secure", &["threshold/missing".into()])
@@ -27,6 +27,273 @@ fn configured_leaf_selection_rejects_unknown_or_restricted_cases() {
     assert!(config
         .select("secure", &["threshold/user_data_encryption_ct0".into()])
         .is_err());
+}
+
+#[test]
+fn x3_only_selects_complete_minimum_and_micro_actor_protocols() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("not-created");
+    for (operation, committee, extra, valid) in [
+        ("protocol", "micro", vec![], true),
+        ("protocol", "minimum", vec![], true),
+        ("protocol", "small", vec![], false),
+        ("protocol", "medium", vec![], false),
+        ("request", "minimum", vec![], false),
+        ("request", "micro", vec![], false),
+        ("gas", "micro", vec![], false),
+        ("run", "micro", vec![], false),
+        ("protocol", "micro", vec!["--witness-only"], false),
+        (
+            "protocol",
+            "micro",
+            vec!["--candidate", "legacy-export"],
+            false,
+        ),
+        ("protocol", "micro", vec!["--multithread-jobs", "2"], false),
+    ] {
+        let options = Options::parse_from(
+            [
+                "bench",
+                operation,
+                "--mode",
+                "sync-x3-secure-8192",
+                "--committee",
+                committee,
+                "--dry-run",
+                "--bb",
+                "/absent-bb",
+                "--output",
+                output.to_str().unwrap(),
+            ]
+            .into_iter()
+            .chain(extra),
+        );
+        assert_eq!(execute(&root(), &options).is_ok(), valid);
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn ordinary_syncdec_selects_the_x3_actor_protocol_without_a_legacy_export() {
+    for mode in ["sync-secure-8192", "sync-insecure-64"] {
+        let options = Options::parse_from([
+            "bench",
+            "protocol",
+            "--mode",
+            mode,
+            "--committee",
+            "micro",
+            "--dry-run",
+        ]);
+        execute(&root(), &options).unwrap();
+    }
+}
+
+#[test]
+fn ss_request_selects_only_complete_minimum_runs() {
+    for (args, valid) in [
+        (vec!["--committee", "minimum"], true),
+        (vec!["--committee", "micro"], false),
+        (vec!["--leaf-only"], false),
+        (vec!["--candidate", "/unused"], false),
+    ] {
+        let options = Options::parse_from(
+            ["bench", "request", "--dry-run", "--mode", "secure"]
+                .into_iter()
+                .chain(args),
+        );
+        assert_eq!(execute(&root(), &options).is_ok(), valid);
+    }
+}
+
+#[test]
+fn synchronized_replay_preserves_wrong_profile_failure_without_running_tools() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("summary.json");
+    let output = temp.path().join("replay");
+    write_json(
+        &input,
+        &serde_json::json!({"benchmark_config": {"mode":"sync-secure-8192"}}),
+    )
+    .unwrap();
+    let options = Options::parse_from([
+        "bench",
+        "replay",
+        "--input",
+        input.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--candidate",
+        "no-artifacts",
+        "--mode",
+        "sync-insecure-64",
+    ]);
+    let error = execute(temp.path(), &options).unwrap_err();
+    assert!(error.to_string().contains("replay selection differs"));
+    let gas = protocol::read_json(&output.join("crisp_verify_gas.json")).unwrap();
+    assert_eq!(gas["complete"], false);
+    assert!(gas["verify_gas"]["dec"].is_null());
+    assert!(!output.join("evm-replay.log").exists());
+}
+
+#[test]
+fn synchronized_replay_rejects_variant_before_staging_the_candidate() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("summary.json");
+    write_json(
+        &input,
+        &serde_json::json!({"benchmark_config": {"mode": "sync-insecure-64"}}),
+    )
+    .unwrap();
+    for variant in ["invalid", "default", "evm"] {
+        let options = Options::parse_from([
+            "bench",
+            "replay",
+            "--input",
+            "summary.json",
+            "--output",
+            variant,
+            "--candidate",
+            "absent",
+            "--variant",
+            variant,
+        ]);
+        let error = execute(temp.path(), &options).unwrap_err();
+        assert!(error.to_string().contains("variant"), "{error:#}");
+        let gas =
+            protocol::read_json(&temp.path().join(variant).join("crisp_verify_gas.json")).unwrap();
+        assert_eq!(gas["complete"], false);
+        assert_eq!(gas["error"], error.to_string());
+    }
+}
+
+#[test]
+fn report_reloads_child_status_separately_from_mined_evidence() -> Result<()> {
+    let good = r#"{"plaintext":37,"plaintext_tx":"mined","submission_to_receipt_seconds":null}"#;
+    for (bytes, exit, valid) in [
+        (good, 0, true),
+        (good, 1, true),
+        (r#"{"plaintext":38,"plaintext_tx":"mined"}"#, 0, false),
+        ("truncated", 0, false),
+        ("", 1, false),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let output = temp.path();
+        let mut child = Command::new("sh");
+        child
+            .args([
+                "-c",
+                r#"
+                if [ -n "$1" ]; then printf %s "$1" > "$E3_BENCHMARK_REQUEST_OUTPUT"; fi
+                exit "$2"
+            "#,
+                "child",
+                bytes,
+            ])
+            .arg(exit.to_string());
+        let run = protocol::run_request(&mut child, output, |saved| {
+            anyhow::ensure!(saved["plaintext"] == 37, "unexpected plaintext");
+            Ok(())
+        });
+        assert_eq!(run.is_ok(), exit == 0 && valid);
+        render_saved(output)?;
+        let report = output.join("later.md");
+        report::command(output, Some(&report), None, None)?;
+        let text = fs::read_to_string(report)?;
+        assert_eq!(text, fs::read_to_string(output.join("report.md"))?);
+        assert!(text.contains(&format!("| complete | {} |", run.is_ok())));
+        assert!(text.contains(&format!("| command_succeeded | {} |", exit == 0)));
+        assert!(text.contains(&format!("| receipt_valid | {valid} |")));
+        if bytes.contains("mined") {
+            assert!(text.contains("| plaintext_tx | mined |"));
+        }
+        if bytes == good {
+            assert!(text.contains("| submission_to_receipt_seconds | N/A |"));
+        }
+        if !bytes.is_empty() {
+            assert_eq!(
+                fs::read_to_string(output.join("request_receipt.json"))?,
+                bytes
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn chunk_and_limb_cases_always_run_in_the_default_variant() {
+    use e3_zk_config::{CircuitName, CircuitVariant};
+    for chunk in [
+        CircuitName::SkShareComputationChain,
+        CircuitName::SkShareComputationChainLast,
+        CircuitName::ESmShareComputationChain,
+        CircuitName::ESmShareComputationChainLast,
+        CircuitName::DkgShareDecryptionLimb0,
+        CircuitName::DkgShareDecryptionLimb1,
+        CircuitName::DkgShareDecryptionLimb2,
+    ] {
+        for requested in [
+            CircuitVariant::Recursive,
+            CircuitVariant::Default,
+            CircuitVariant::Evm,
+        ] {
+            let case = Case::Named(chunk);
+            assert_eq!(case.variant(requested), CircuitVariant::Default);
+            let record = Record::new(case, "insecure", case.variant(requested));
+            assert_eq!(record.variant, "default");
+        }
+    }
+    // Every other case, the final C2 and C4 circuits included, runs in the requested variant.
+    for case in [
+        Case::Named(CircuitName::SkShareComputation),
+        Case::Named(CircuitName::ESmShareComputation),
+        Case::Named(CircuitName::DkgShareDecryption),
+        Case::Named(CircuitName::PkBfv),
+        Case::Ude,
+    ] {
+        assert_eq!(
+            case.variant(CircuitVariant::Recursive),
+            CircuitVariant::Recursive
+        );
+    }
+}
+
+#[test]
+fn saved_graph_outcome_distinguishes_a_failed_join_from_a_successful_leaf_run() -> Result<()> {
+    use e3_zk_config::{CircuitName, CircuitVariant};
+    let [_, leaf, outer] = CircuitName::SYNCHRONIZED_DECRYPTION;
+    for (last, error) in [
+        (leaf, None),
+        (outer, Some("outer public signals differ from C7")),
+    ] {
+        let output = tempfile::tempdir()?;
+        let raw = output.path().join("raw");
+        fs::create_dir(&raw)?;
+        let mut record = Record::new(
+            Case::Named(leaf),
+            "sync-secure-8192",
+            CircuitVariant::Recursive,
+        );
+        record.verification.success = Some(true);
+        write_json(&raw.join("c7.json"), &record)?;
+        let complete = error.is_none();
+        write_json(
+            &output.path().join("graph_outcome.json"),
+            &serde_json::json!({
+                "last_requested_circuit": last.dir_path(), "complete": complete, "error": error,
+            }),
+        )?;
+        let data = report::load(output.path(), None, None)?;
+        assert_eq!(data.leaves.len(), 1);
+        let text = report::render(&data)?;
+        assert!(text.contains(&format!("| complete | {complete} |")));
+        assert!(text.contains(&format!("| last_requested_circuit | {} |", last.dir_path())));
+        assert_eq!(
+            text.contains("outer public signals differ from C7"),
+            !complete
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -136,6 +403,9 @@ fn report_reads_both_schemas_without_relabeling_metrics_or_confusing_ude_legs() 
         metadata: serde_json::json!({"shared_preparations":[{"id":"ude","preparation":{"metric":"production_encryption_and_preparation_wall","time_seconds":0.25,"success":true}}]}),
         integration: serde_json::Value::Null,
         gas: serde_json::json!({"verify_gas":{"user":123}}),
+        graph_outcome: serde_json::Value::Null,
+        request: serde_json::Value::Null,
+        request_outcome: serde_json::Value::Null,
         files: vec![],
     };
     let rendered = report::render(&data).unwrap();
@@ -187,6 +457,9 @@ fn report_excludes_failed_schema_two_phase_durations() {
         metadata: serde_json::Value::Null,
         integration: serde_json::Value::Null,
         gas: serde_json::Value::Null,
+        graph_outcome: serde_json::Value::Null,
+        request: serde_json::Value::Null,
+        request_outcome: serde_json::Value::Null,
         files: vec![],
     };
     let rendered = report::render(&data).unwrap();
@@ -224,10 +497,70 @@ fn report_only_uses_saved_data_and_does_not_overwrite_its_input() {
 }
 
 #[test]
+fn actor_report_rejects_mixed_runs_before_writing() -> Result<()> {
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let base = temp.path();
+    let saved = base.join("integration_summary.json");
+    let gas = base.join("crisp_verify_gas.json");
+    let other = base.join("override.json");
+    let output = base.join("report.md");
+    let mode = "sync-x3-secure-8192";
+    let summary = json!({"benchmark_config":{"mode":mode}, "actor_result":{"e3_id":"first"}});
+    write_json(
+        &base.join("benchmark_run_meta.json"),
+        &json!({"benchmark_mode":mode}),
+    )?;
+    write_json(&saved, &summary)?;
+    write_json(&gas, &json!({"complete":true}))?;
+
+    let mut second = summary.clone();
+    second["actor_result"]["e3_id"] = json!("second");
+    write_json(&other, &second)?;
+    assert!(report::command(base, Some(&output), Some(&other), None).is_err());
+    write_json(&other, &json!({"complete":false}))?;
+    assert!(report::command(base, Some(&output), None, Some(&other)).is_err());
+
+    second["benchmark_config"]["mode"] = json!("sync-x3-insecure-64");
+    write_json(&saved, &second)?;
+    let error = report::command(base, Some(&output), None, None).unwrap_err();
+    assert!(error.to_string().contains("sync-x3-insecure-64"));
+    assert!(!output.exists());
+
+    write_json(&saved, &summary)?;
+    report::command(base, Some(&output), Some(&saved), Some(&gas))?;
+    assert!(fs::read_to_string(output)?.contains("| e3_id | first |"));
+    Ok(())
+}
+
+#[test]
+fn replay_identifies_historical_medium_by_its_full_shape() {
+    let mut doc = serde_json::json!({"benchmark_config": {
+        "mode": "secure", "committee": "large", "committee_n": 45, "committee_h": 34, "committee_t": 22
+    }});
+    let select = |doc: &serde_json::Value, name| protocol::configuration(doc, None, name, 1);
+    assert_eq!(
+        select(&doc, Some("medium")).unwrap().committee,
+        CiphernodesCommitteeSize::Medium
+    );
+    assert!(select(&doc, Some("large")).is_err());
+    doc["benchmark_config"]["committee_h"] = serde_json::json!(33);
+    assert!(select(&doc, None).is_err());
+    assert!(select(
+        &serde_json::json!({"preset": "secure-8192", "committee": "large"}),
+        None
+    )
+    .is_err());
+}
+
+#[test]
 fn replay_rejects_bad_proofs_and_wrong_configuration_before_evm_execution() {
     let doc = serde_json::json!({"benchmark_config":{"mode":"insecure","bfv_preset_subdir":"insecure-64","committee_n":3,"committee_h":2,"committee_t":1},"folded_artifacts":{"dkg_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"},"decryption_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"}}});
-    assert!(protocol::configuration(&doc, Some("secure"), None).is_err());
-    assert!(protocol::configuration(&doc, None, Some("micro")).is_err());
+    assert!(protocol::configuration(&doc, Some("secure"), None, 1).is_err());
+    assert!(protocol::configuration(&doc, None, Some("micro"), 1).is_err());
+    // The standalone folded file carries its pair at the top level, outside the summary.
+    let x3 = serde_json::json!({"preset": "sync-x3-secure-8192", "committee": "micro"});
+    assert!(protocol::configuration(&x3, Some("secure"), Some("micro"), 1).is_err());
     assert!(protocol::folded(&doc).is_err());
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("summary.json");
@@ -424,6 +757,118 @@ fn config_loader_binds_the_compiled_digest_and_pair_not_the_active_stamp() {
         .unwrap_err()
         .to_string()
         .contains("digest differs"));
+}
+
+#[test]
+fn final_c2_loader_rejects_chunk_artifacts_from_another_build() {
+    use e3_zk_config::CircuitName;
+    let temp = tempfile::tempdir().unwrap();
+    let dist = temp.path().join("dist/circuits");
+    let pair = dist.join("insecure-64/minimum");
+    fs::create_dir_all(&pair).unwrap();
+    write_json(
+        &pair.join(".build-stamp.json"),
+        &serde_json::json!({"preset":"insecure-64","committee":"minimum","sourceHash":"published"}),
+    )
+    .unwrap();
+    let compiled = include_str!("../../../../../crates/zk/prover/tests/fixtures/dummy.json");
+    let document: serde_json::Value = serde_json::from_str(compiled).unwrap();
+    let noir = document["noir_version"]
+        .as_str()
+        .unwrap()
+        .split('+')
+        .next()
+        .unwrap();
+    let mut files = serde_json::Map::new();
+    for (circuit, extensions) in [
+        (CircuitName::SkShareComputation, &["json", "vk"][..]),
+        (
+            CircuitName::SkShareComputationChain,
+            &["json", "vk", "vk_hash"][..],
+        ),
+        (
+            CircuitName::SkShareComputationChainLast,
+            &["json", "vk", "vk_hash"][..],
+        ),
+    ] {
+        for extension in extensions {
+            let relative = format!(
+                "insecure-64/minimum/default/{}/{}.{extension}",
+                circuit.dir_path(),
+                circuit.as_str()
+            );
+            let path = dist.join(&relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                &path,
+                if *extension == "json" {
+                    compiled
+                } else {
+                    "key"
+                },
+            )
+            .unwrap();
+            files.insert(relative, artifacts::digest(&path).unwrap().into());
+        }
+    }
+    write_json(
+        &dist.join("checksums.json"),
+        &serde_json::json!({"algorithm":"sha256","files":files}),
+    )
+    .unwrap();
+    let backend = e3_zk_prover::ZkBackend::new(
+        e3_zk_prover::BBPath::Custom(temp.path().join("bb")),
+        dist.clone(),
+        temp.path().join("work"),
+    );
+    let prover = e3_zk_prover::ZkProver::new(&backend);
+    let load = || {
+        artifacts::load(
+            temp.path(),
+            &prover,
+            "insecure-64/minimum",
+            Case::Named(CircuitName::SkShareComputation),
+            e3_zk_config::CircuitVariant::Default,
+            noir,
+            true,
+        )
+    };
+    load().unwrap();
+    let last = CircuitName::SkShareComputationChainLast;
+    let last_hash = pair.join(format!(
+        "default/{}/{}.vk_hash",
+        last.dir_path(),
+        last.as_str()
+    ));
+    fs::write(&last_hash, "another build's key").unwrap();
+    let error = format!("{:#}", load().unwrap_err());
+    assert!(
+        error.contains("sk_share_computation_chain_last.vk_hash"),
+        "{error}"
+    );
+    fs::write(&last_hash, "key").unwrap();
+
+    // A chunk the manifest covers, compiled by another Noir.
+    let full = CircuitName::SkShareComputationChain;
+    let relative = format!(
+        "insecure-64/minimum/default/{}/{}.json",
+        full.dir_path(),
+        full.as_str()
+    );
+    let mut other = document.clone();
+    other["noir_version"] = "0.0.1".into();
+    fs::write(dist.join(&relative), serde_json::to_vec(&other).unwrap()).unwrap();
+    files.insert(
+        relative.clone(),
+        artifacts::digest(&dist.join(&relative)).unwrap().into(),
+    );
+    write_json(
+        &dist.join("checksums.json"),
+        &serde_json::json!({"algorithm":"sha256","files":files}),
+    )
+    .unwrap();
+    let error = format!("{:#}", load().unwrap_err());
+    assert!(error.contains("Noir version 0.0.1"), "{error}");
 }
 
 #[test]

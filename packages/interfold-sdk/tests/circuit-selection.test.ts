@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 import { readFileSync as readFixture } from 'node:fs'
-import { COMMITTEES, type BfvProfile } from '@interfold/contracts/bfv'
+import { COMMITTEES, bfvRequestDefinition, type BfvProfile } from '@interfold/contracts/bfv'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PublicClient, WalletClient } from 'viem'
 import { assertSdkMinimumCircuits } from '../src/circuits/assert-minimum-circuits'
@@ -25,10 +25,13 @@ describe('SDK circuit selection', () => {
       ['minimum', CommitteeSize.Minimum],
       ['micro', CommitteeSize.Micro],
       ['small', CommitteeSize.Small],
+      ['medium', CommitteeSize.Medium],
     ] as const) {
       expect(value).toBe(COMMITTEES[name].committeeSize)
     }
     expect(DEFAULT_E3_CONFIG.committeeSize).toBe(CommitteeSize.Minimum)
+    expect(CommitteeSize[3]).toBe('Medium')
+    expect(COMMITTEES).not.toHaveProperty('large')
   })
 
   it('uses current configuration IDs and the current secure registry entry', () => {
@@ -42,7 +45,8 @@ describe('SDK circuit selection', () => {
         } else {
           const selected = bfvConfigForRequest(profile, committee)
           expect(selected.configId).toBe(configuration.cryptoConfigId)
-          expect(selected.paramSet).toBe(profile === 'ss-secure-8192' ? ParamSet.Secure8192 : ParamSet.Insecure64)
+          expect(selected.artifactsDir).toBe(`${profile.slice('ss-'.length)}/${configuration.committee}`)
+          expect(selected.paramSet).toBe(profile === 'ss-insecure-64' ? ParamSet.Insecure64 : ParamSet.Secure8192)
         }
       }
     }
@@ -50,6 +54,19 @@ describe('SDK circuit selection', () => {
       expect.objectContaining({ code: 'UNSUPPORTED_CRYPTO_CONFIG' }),
     )
     expect(() => bfvConfigForRequest('ss-insecure-64', 255 as CommitteeSize)).toThrow('Unsupported BFV profile/committee')
+    for (const preset of ['insecure-64', 'secure-8192'] as const) {
+      const current = fixture.profiles.find((p: { profile: string }) => p.profile === `sync-x3-${preset}`)
+      for (const committee of Object.values(COMMITTEES)) {
+        const expected = current.configurations.find((c: { committee: string }) => c.committee === committee.name).cryptoConfigId
+        expect(bfvRequestDefinition(`sync-${preset}`, committee.committeeSize)).toMatchObject({
+          profile: current.profile,
+          configId: expected,
+          artifactsDir: `${current.profile}/${committee.name}`,
+          admissionEnabled: false,
+        })
+        expect(() => bfvConfigForRequest(`sync-${preset}`, committee.committeeSize)).toThrow(`${current.profile} is disabled`)
+      }
+    }
   })
 
   beforeEach(() => {
@@ -95,9 +112,20 @@ describe('SDK circuit selection', () => {
     readContract.mockClear()
     simulateContract.mockClear()
     writeContract.mockClear()
-    const disabled = { ...request, profile: 'sync-insecure-64' as const, committeeSize: CommitteeSize.Minimum }
-    await expect(client.getE3Quote(disabled)).rejects.toThrow('disabled')
-    await expect(client.requestE3(disabled)).rejects.toThrow('disabled')
+    for (const [profile, committeeSize] of [
+      ['sync-insecure-64', CommitteeSize.Minimum],
+      ['sync-secure-8192', CommitteeSize.Minimum],
+      ['sync-x3-secure-8192', CommitteeSize.Minimum],
+      ['sync-x3-secure-8192', CommitteeSize.Micro],
+      ['sync-x3-secure-8192', CommitteeSize.Small],
+      ['sync-secure-8192', CommitteeSize.Medium],
+      ['sync-insecure-64', CommitteeSize.Medium],
+      ['sync-x3-insecure-64', CommitteeSize.Medium],
+    ] as const) {
+      const disabled = { ...request, profile, committeeSize }
+      await expect(client.getE3Quote(disabled)).rejects.toThrow('disabled')
+      await expect(client.requestE3(disabled)).rejects.toThrow('disabled')
+    }
     expect(readContract).not.toHaveBeenCalled()
     expect(simulateContract).not.toHaveBeenCalled()
     expect(writeContract).not.toHaveBeenCalled()

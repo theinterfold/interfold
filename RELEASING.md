@@ -86,7 +86,8 @@ by [scripts/release/](scripts/release/). It serializes release promotions and:
 
 1. Validates candidate ancestry and all shared version values.
 2. Pulls the newest source-matching circuit artifact revision, not an unrelated branch-tip build.
-   `verify-release` requires all six supported pairs, build stamps, and checked manifests.
+   `verify-release` requires every [release pair](crates/zk/prover/supported-configurations.json),
+   its build stamp, and checked manifests.
 3. Packages circuits once and hashes the **exact archive bytes** before compiling binaries and the
    ciphernode image. `E3_CIRCUITS_ARCHIVE_SHA256` binds that archive to the binary's release
    version; binary/image `interfold noir status` checks must match. Do not repack it afterward.
@@ -126,8 +127,9 @@ Before you start:
 1. Merge or rebase main into the branch. The workflow file and the release scripts come from the
    branch that you dispatch, so the branch must contain the test release mode. GitHub runs a manual
    workflow only if the workflow file with the `workflow_dispatch` trigger is also on main.
-2. Build the circuits of the branch tree and run `pnpm store:circuits push`. The workflow pulls only
-   circuit artifacts that have the `SOURCE_HASH` of the dispatched commit. It fails when none exist.
+2. Build the circuits of the branch tree and run `pnpm store:circuits push`. Push derives and checks
+   the VK catalogue of the assembled archive before publication. The workflow pulls only circuit
+   artifacts that have the `SOURCE_HASH` of the dispatched commit. It fails when none exist.
 3. Make sure the branch has `deployments/manifest.json`, and that its version files agree. Do not
    bump the version. The workflow does not commit anything.
 

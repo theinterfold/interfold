@@ -83,7 +83,7 @@ impl DecryptionAggregatorLayout {
 /// which is the same order as the Noir `-> pub (A, B, C)` tuple.
 ///
 /// Circuits whose output count depends on runtime parameters (e.g.
-/// `SkShareComputation` / `ESmShareComputation` whose return is `[[Field; L]; N]`)
+/// `SkShareComputation` / `ESmShareComputation` whose return is `([[Field; L]; N], Field)`)
 /// use [`CircuitOutputLayout::Dynamic`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CircuitOutputLayout {
@@ -151,8 +151,9 @@ pub const PK_BFV_OUTPUTS: &[OutputField] = &[f("pk_commitment")];
 pub const PK_GENERATION_OUTPUTS: &[OutputField] =
     &[f("sk_commitment"), f("pk_commitment"), f("e_sm_commitment")];
 
-/// C4 — DKG share decryption.
-pub const DKG_SHARE_DECRYPTION_OUTPUTS: &[OutputField] = &[f("commitment")];
+/// C4 — DKG share decryption. The final circuit of the limb chain also returns the hash of its limb
+/// keys after the aggregate commitment.
+pub const DKG_SHARE_DECRYPTION_OUTPUTS: &[OutputField] = &[f("commitment"), f("key_tree")];
 
 /// C5 — Public key aggregation.
 pub const PK_AGGREGATION_OUTPUTS: &[OutputField] = &[f("commitment")];

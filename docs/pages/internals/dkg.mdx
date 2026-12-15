@@ -68,7 +68,7 @@ with Barretenberg (`bb`) as UltraHonk proofs. For the cryptographic specificatio
 
 ## Committee shapes and fault budget
 
-`crates/committee/src/lib.rs` defines three committee shapes. The on-chain registry stores
+`crates/committee/src/lib.rs` defines four committee shapes. The on-chain registry stores
 `threshold` as `[H, N]`. The runtime field `threshold_m` carries T and `threshold_n` carries N.
 
 | Committee | N   | T   | H   | Members that can drop before the roster ($N - H$) | Roster members that can drop before decryption ($H - (T + 1)$) |
@@ -76,6 +76,7 @@ with Barretenberg (`bb`) as UltraHonk proofs. For the cryptographic specificatio
 | `minimum` | 3   | 1   | 2   | 1                                                 | 0                                                              |
 | `micro`   | 9   | 4   | 5   | 4                                                 | 0                                                              |
 | `small`   | 19  | 9   | 14  | 5                                                 | 4                                                              |
+| `medium`  | 45  | 22  | 34  | 11                                                | 11                                                             |
 
 These numbers describe the circuit shape and the liveness budget. An omitted member is not proven
 dishonest.
@@ -109,17 +110,17 @@ make this proof.
 The packages under `circuits/bin/recursive_aggregation/` fold the inner proofs into two on-chain
 proofs.
 
-| Package                           | `CircuitName`                  | Role                                                                                   |
-| --------------------------------- | ------------------------------ | -------------------------------------------------------------------------------------- |
-| `c2ab_fold`                       | `C2abFold`                     | Folds C2a and C2b.                                                                     |
-| `c3_fold`, `c3_fold_kernel`       | `C3Fold`, `C3FoldKernel`       | Folds the C3 proofs of one branch in sequence. The kernel makes the first accumulator. |
-| `c3ab_fold`                       | `C3abFold`                     | Folds the final secret key and smudging noise C3 folds.                                |
-| `c4ab_fold`                       | `C4abFold`                     | Folds C4a and C4b.                                                                     |
-| `node_fold`                       | `NodeFold`                     | Folds C0, C1, `c2ab_fold`, `c3ab_fold`, and `c4ab_fold` for one node.                  |
-| `nodes_fold`, `nodes_fold_kernel` | `NodesFold`, `NodesFoldKernel` | Folds the H `node_fold` proofs in sequence.                                            |
-| `dkg_aggregator`                  | `DkgAggregator`                | Verifies `nodes_fold` and C5. Its EVM proof goes to `publishCommittee`.                |
-| `c6_fold`, `c6_fold_kernel`       | `C6Fold`, `C6FoldKernel`       | Folds the T + 1 C6 proofs of one ciphertext.                                           |
-| `decryption_aggregator`           | `DecryptionAggregator`         | Verifies `c6_fold` and C7. Its EVM proof goes to `publishPlaintextOutput`.             |
+| Package                           | `CircuitName`                  | Role                                                                                    |
+| --------------------------------- | ------------------------------ | --------------------------------------------------------------------------------------- |
+| `c2ab_fold`                       | `C2abFold`                     | Folds C2a and C2b and binds each C2's chunk key tree into its key hash.                 |
+| `c3_chonk_*`                      | `C3Chonk*`                     | Verifies one branch's C3 proofs in Chonk stacks of 24, then tubes and accumulates them. |
+| `c3ab_fold`                       | `C3abFold`                     | Closes the secret key and smudging noise C3 chains.                                     |
+| `c4ab_fold`                       | `C4abFold`                     | Folds C4a and C4b and binds each C4's limb key tree into its key hash.                  |
+| `node_fold`                       | `NodeFold`                     | Folds C0, C1, `c2ab_fold`, `c3ab_fold`, and `c4ab_fold` for one node.                   |
+| `nodes_fold`, `nodes_fold_kernel` | `NodesFold`, `NodesFoldKernel` | Folds the H `node_fold` proofs in sequence.                                             |
+| `dkg_aggregator`                  | `DkgAggregator`                | Verifies `nodes_fold` and C5. Its EVM proof goes to `publishCommittee`.                 |
+| `c6_chonk_*`                      | `C6Chonk*`                     | Verifies the T + 1 C6 proofs of one ciphertext in one Chonk stack and closes it.        |
+| `decryption_aggregator`           | `DecryptionAggregator`         | Verifies `c6_chonk_root` and C7. Its EVM proof goes to `publishPlaintextOutput`.        |
 
 ### Proof count per E3
 
@@ -543,11 +544,11 @@ the DKG and one for the decryption. Production nodes always aggregate. The EVM w
 single ciphertext output only. It refuses to publish an E3 result that has more than one decrypted
 output.
 
-| `ZkRequest`             | Made by            | Output                                                                 |
-| ----------------------- | ------------------ | ---------------------------------------------------------------------- |
-| `NodeDkgFold`           | Each roster member | A `NodeFold` proof. The node then signs a fold attestation.            |
-| `DkgAggregation`        | Active aggregator  | `NodesFold`, C5, and the `DkgAggregator` EVM proof                     |
-| `DecryptionAggregation` | Active aggregator  | `C6Fold`, C7, and the `DecryptionAggregator` EVM proof for each output |
+| `ZkRequest`             | Made by            | Output                                                                          |
+| ----------------------- | ------------------ | ------------------------------------------------------------------------------- |
+| `NodeDkgFold`           | Each roster member | A `NodeFold` proof. The node then signs a fold attestation.                     |
+| `DkgAggregation`        | Active aggregator  | `NodesFold`, C5, and the `DkgAggregator` EVM proof                              |
+| `DecryptionAggregation` | Active aggregator  | The C6 Chonk root, C7, and the `DecryptionAggregator` EVM proof for each output |
 
 ### Committee hash
 
@@ -687,7 +688,7 @@ public inputs:
 
 | Index           | Value                                                |
 | --------------- | ---------------------------------------------------- |
-| 0, 1            | `c6_fold` and C7 VK hashes                           |
+| 0, 1            | C6 tree and C7 VK hashes                             |
 | 2, 3            | `committee_hash_hi`, `committee_hash_lo`             |
 | 4, 5            | `domain_hi`, `domain_lo`                             |
 | 6               | `ciphertext_commitment`                              |
@@ -799,13 +800,14 @@ announcer with the least queued work supplies queue capacity, including for retr
 eviction, shared work moves to a less loaded announcer. Queue growth from one peer cannot discard
 another announcer's only pending document.
 
-Capacity planning uses four concurrent N=19, H=14 E3s and a 2x margin. Each E3 can emit 380 document
-notifications and 173 ordinary publications, including six Ready updates per party. This gives 4,424
-publications per round with the margin. Each seen-ID cache reserves four rounds for initial traffic
-and early retries, plus 15 IDs/s for six hours: 341,696 entries. A node needs 54 remote documents
-per E3; four E3s with the margin need 432 queue slots, rounded up to 512. Early notifications have
-3,040 slots because the recipient is not yet known. These entries distinguish the announcing peer,
-document, and party filter, so committee selection preserves each peer's attribution.
+Capacity planning uses four concurrent N=45, H=34 E3s and a 2x margin. Each E3 can emit 2,070
+document notifications and 407 ordinary publications, including six Ready updates per party. This
+gives 19,816 publications per round with the margin. Each seen-ID cache reserves four rounds for
+initial traffic and early retries, plus 67 IDs/s for six hours: 1,526,464 entries. A node needs 132
+remote documents per E3; four E3s with the margin need 1,056 queue slots, rounded up to 2,048. Early
+notifications have 16,560 slots because the recipient is not yet known. These entries distinguish
+the announcing peer, document, and party filter, so committee selection preserves each peer's
+attribution.
 
 Seen-ID caches admit every new ID. Peers borrow idle space; at capacity, a peer at its fair share
 replaces its own oldest ID. A peer below its share reclaims space from the largest owner. Early
@@ -850,8 +852,8 @@ the party at fault.
 
 ## BFV parameter presets
 
-`crates/bfv/params/src/constants.rs` defines the presets. Version-7 E3 requests use `paramSet` 0 for
-`insecure-64` and 2 for `secure-8192`. Index 1 remains in the registry for older E3s.
+`crates/bfv/params/src/constants.rs` defines the presets. E3 requests use `paramSet` 4 for
+`insecure-64` and 3 for `secure-8192`. Indices 0, 1, and 2 remain in the registry for older E3s.
 
 | Parameter                                | `insecure-64`                    | `secure-8192` |
 | ---------------------------------------- | -------------------------------- | ------------- |

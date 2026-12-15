@@ -189,26 +189,22 @@ pub fn check(root: &Path, request: &Request) -> Result<()> {
 /// Explicit qualification, not part of ordinary pre-push checks. Artifact inventory/source
 /// validation and compiled layout checks are composed by `qualify:crypto-config`.
 pub fn qualify(root: &Path, request: &Request) -> Result<()> {
+    let selections = artifacts::selected_circuits(root, request)?;
     identity::check_tools(root, true, true)?;
-    let output = request.output_dir(root);
-    for [preset, committee] in request.selected_pairs(root)? {
-        let pair = output.join(&preset).join(&committee);
+    let output = request.absolute_output_dir(root)?;
+    for (selection, circuits) in selections {
+        let preset = selection.single_profile()?.artifacts_namespace();
+        let committee = selection.single_committee()?.as_str();
+        let pair = output.join(preset).join(committee);
         let mut count = 0;
-        for circuit in artifacts::discover(root, request)? {
+        for circuit in circuits {
             for (variant, target, _) in artifacts::variants(&circuit) {
                 let directory = pair.join(variant).join(&circuit.group).join(&circuit.name);
                 let compiled = directory.join(format!("{}.json", circuit.package));
                 let vk = directory.join(format!("{}.vk", circuit.package));
                 let hash = directory.join(format!("{}.vk_hash", circuit.package));
                 let job = tempfile::tempdir()?;
-                crate::run(
-                    Command::new("bb")
-                        .args(["write_vk", "-b"])
-                        .arg(&compiled)
-                        .arg("-o")
-                        .arg(job.path())
-                        .args(["-t", target]),
-                )?;
+                artifacts::write_vk(&circuit, &compiled, target, job.path())?;
                 ensure!(
                     fs::read(job.path().join("vk"))? == fs::read(&vk)?,
                     "Backend VK bytes differ: {}",
@@ -225,7 +221,7 @@ pub fn qualify(root: &Path, request: &Request) -> Result<()> {
                     let base = if preset == "insecure-64" && committee == "minimum" {
                         base
                     } else {
-                        base.join(&preset).join(&committee)
+                        base.join(preset).join(committee)
                     };
                     let filename = if circuit.name == "dkg_aggregator" {
                         "DkgAggregatorVerifier.sol"
@@ -253,6 +249,23 @@ pub fn qualify(root: &Path, request: &Request) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn qualification_rejects_an_empty_group_before_invoking_the_backend() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        crate::tests::write(
+            root,
+            "scripts/circuits/build-pairs.json",
+            r#"[["secure-8192","minimum"]]"#,
+        );
+        let mut request = crate::tests::request();
+        request.operation = crate::Operation::QualifyVkCommitments;
+        request.preset = "secure-8192".parse().unwrap();
+        request.groups = crate::GroupSelection::Selected(vec![crate::Group::Chonk]);
+        let error = crate::execute(root, &request).unwrap_err();
+        assert!(error.to_string().contains("No circuits match"), "{error:#}");
+    }
 
     fn seed(root: &Path, output: &Path) -> std::path::PathBuf {
         let pair = output.join("insecure-64/minimum");
@@ -354,6 +367,15 @@ mod tests {
         assert!(pair.join(PAIR_FILE).is_file());
         crate::execute(root, &request).unwrap();
         assert_eq!(crate::tests::snapshot(root), after);
+
+        // A partial push starts with the previous publication's root catalogue.
+        let catalogue = output.join(PAIR_FILE);
+        fs::write(&catalogue, b"stale inherited catalogue").unwrap();
+        crate::execute(root, &request).unwrap();
+        assert_eq!(
+            fs::read(&catalogue).unwrap(),
+            fs::read(root.join(MANIFEST)).unwrap()
+        );
 
         let mut hash = [0; 32];
         hash[31] = 1;

@@ -50,15 +50,15 @@ export const CIRCUIT_PRESETS = {
 
 export type CircuitPreset = (typeof CIRCUIT_PRESETS)[keyof typeof CIRCUIT_PRESETS]
 
-export const ALL_PRESETS: CircuitPreset[] = [CIRCUIT_PRESETS.INSECURE_64, CIRCUIT_PRESETS.SECURE_8192]
+export const ALL_PRESETS = Object.values(CIRCUIT_PRESETS)
 
 /**
  * Maps each preset to the Noir config module it re-exports from `circuits/lib/src/configs/default/mod.nr`.
  */
-export const PRESET_NOIR_CONFIG: Record<CircuitPreset, 'insecure' | 'secure'> = {
+export const PRESET_NOIR_CONFIG = {
   [CIRCUIT_PRESETS.INSECURE_64]: 'insecure',
   [CIRCUIT_PRESETS.SECURE_8192]: 'secure',
-}
+} as const
 
 /**
  * Committee sizes (matches Rust `CiphernodesCommitteeSize`). Selects the active
@@ -70,11 +70,17 @@ export const CIRCUIT_COMMITTEES = {
   MINIMUM: 'minimum',
   MICRO: 'micro',
   SMALL: 'small',
+  MEDIUM: 'medium',
 } as const
 
 export type CircuitCommittee = (typeof CIRCUIT_COMMITTEES)[keyof typeof CIRCUIT_COMMITTEES]
 
-export const ALL_COMMITTEES: CircuitCommittee[] = [CIRCUIT_COMMITTEES.MINIMUM, CIRCUIT_COMMITTEES.MICRO, CIRCUIT_COMMITTEES.SMALL]
+export const ALL_COMMITTEES: CircuitCommittee[] = [
+  CIRCUIT_COMMITTEES.MINIMUM,
+  CIRCUIT_COMMITTEES.MICRO,
+  CIRCUIT_COMMITTEES.SMALL,
+  CIRCUIT_COMMITTEES.MEDIUM,
+]
 
 /**
  * Committee dimensions from the shared binding, used to deploy matching verifier layouts.
@@ -89,6 +95,7 @@ export const COMMITTEE_PARAMS: Record<CircuitCommittee, CommitteeParams> = {
   [CIRCUIT_COMMITTEES.MINIMUM]: { n: COMMITTEES.minimum.n, t: COMMITTEES.minimum.t, h: COMMITTEES.minimum.h },
   [CIRCUIT_COMMITTEES.MICRO]: { n: COMMITTEES.micro.n, t: COMMITTEES.micro.t, h: COMMITTEES.micro.h },
   [CIRCUIT_COMMITTEES.SMALL]: { n: COMMITTEES.small.n, t: COMMITTEES.small.t, h: COMMITTEES.small.h },
+  [CIRCUIT_COMMITTEES.MEDIUM]: { n: COMMITTEES.medium.n, t: COMMITTEES.medium.t, h: COMMITTEES.medium.h },
 }
 
 /** Build policy shared with the Rust circuit builder. Manifest order defines build order. */

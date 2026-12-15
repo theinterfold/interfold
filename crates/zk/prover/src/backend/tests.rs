@@ -13,7 +13,7 @@ use crate::{
 };
 use tokio::fs;
 
-const TEST_CIRCUIT: &str = "default/test/artifact.bin";
+const TEST_CIRCUIT: &str = "insecure-64/minimum/default/dkg/pk/pk.json";
 
 fn test_backend(temp_path: &std::path::Path, config: ZkConfig) -> ZkBackend {
     let noir_dir = temp_path.join("noir");
@@ -24,28 +24,18 @@ fn test_backend(temp_path: &std::path::Path, config: ZkConfig) -> ZkBackend {
 }
 
 async fn seed_circuit(backend: &ZkBackend, create_file: bool) -> VersionInfo {
-    fs::create_dir_all(&backend.circuits_dir).await.unwrap();
-    if create_file {
-        let artifact = backend.circuits_dir.join(TEST_CIRCUIT);
-        fs::create_dir_all(artifact.parent().unwrap())
+    let source = get_tempdir().unwrap();
+    download::tests::write_circuits_dir(source.path(), b"circuit artifact");
+    backend
+        .install_circuits_dir(source.path(), &[("insecure-64", "minimum")])
+        .await
+        .unwrap();
+    if !create_file {
+        fs::remove_file(backend.circuits_dir.join(TEST_CIRCUIT))
             .await
             .unwrap();
-        fs::write(&artifact, b"circuit artifact").await.unwrap();
     }
-
-    let mut circuits = HashMap::new();
-    circuits.insert(
-        TEST_CIRCUIT.to_owned(),
-        CircuitInfo {
-            file: TEST_CIRCUIT.to_owned(),
-            checksum: "unused-by-status".to_owned(),
-        },
-    );
-    VersionInfo {
-        circuits_version: Some(backend.config.required_circuits_version.clone()),
-        circuits,
-        ..Default::default()
-    }
+    backend.load_version_info().await
 }
 
 #[cfg(unix)]

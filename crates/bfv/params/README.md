@@ -40,10 +40,12 @@ scalar bounds/CRP at this shared boundary. Searching custom parameters is an exp
 not installation of matching Noir circuits or deployed verifiers.
 
 Protocol-specific profiles in [`profiles.rs`](src/profiles.rs) select the protocol and paired
-parameters together. A threshold tuple alone cannot identify the protocol: synchronized insecure-64
-reuses the SS threshold parameters but has a distinct DKG tuple. Its definition is restricted to
-minimum committees and remains disabled for admission; native BFV construction and round trips do
-not qualify its DKG packing, circuits, or execution.
+parameters together. A threshold tuple alone cannot identify the protocol: each synchronized profile
+reuses its SS threshold parameters but has a distinct DKG tuple. For new work, `sync-secure-8192`
+and rehearsal-only `sync-insecure-64` select their own x3 definitions at all four committee sizes.
+Only SS is admitted. Frozen synchronized IDs still resolve to their original definitions for replay.
+Native packing and decryption tests do not establish DKG proof provenance, circuit/verifier
+compatibility, or actor execution.
 
 For repository code generation, `pnpm build:circuits export-config` exports current parameter pairs,
 search recipes, and protocol hashes alongside committee and circuit metadata. The additional profile
@@ -63,6 +65,11 @@ Pre-configured BFV parameter sets for PVSS (Public Verifiable Secret Sharing) pr
 - **`BfvPreset::InsecureThreshold64`** (current `DEFAULT_BFV_PRESET`): Testing-only threshold BFV
   parameters (degree 64)
 - **`BfvPreset::InsecureDkg64`**: Testing-only DKG parameters (degree 64)
+- **`BfvPreset::InsecureSyncDkg64`**: Testing-only synchronized share transport; selected by
+  profile, never substituted for the SS DKG counterpart.
+- **`BfvPreset::SecureSyncDkg8192`**: Disabled Minimum qualification transport with plaintext
+  `2*q0`, from the parameter search with `--second-plaintext-factor 2`. Sharing the secure SS
+  threshold tuple does not share an identity, a transport VK, or admission.
 
 The insecure-64 and secure-8192 threshold presets use plaintext modulus 17,000,000, three CRT limbs,
 and `SEARCH_Z = 100,000`. Degree 64 is not secure and is only for development/tests. Reusing the old
@@ -305,7 +312,7 @@ cargo run --bin search_params --package e3-fhe-params -- \
 
 The defaults are the search inputs of `SecureThreshold8192` (`constants::search_defaults`).
 
-- `--n <N>`: Number of parties (ciphernodes). Default: `20`
+- `--n <N>`: Number of parties (ciphernodes). Default: `45`
 - `--z <Z>`: Number of fresh ciphertext additions (number of votes). The search uses `max(k, z)` as
   the plaintext modulus. Default: `100000`
 - `--k <K>`: Plaintext modulus (plaintext space). Default: `17000000`
@@ -318,6 +325,9 @@ The defaults are the search inputs of `SecureThreshold8192` (`constants::search_
   `false`
 - `--min-prime-bits <BITS>`: Smallest prime bit-length for both parameter sets. Default: `50`
 - `--mult-depth <D>`: Levels of multiplication after the `z` additions. Default: `0`
+- `--second-plaintext-factor <F>`: The second set's plaintext modulus is `F` times the largest
+  first-set prime. Use `2` for the synchronized transport, which carries one PRF-key bit per
+  SK-share coefficient. Default: `1`
 - `--verbose`: Enable verbose output showing detailed search process
 - `--help`: Show help message
 - `--version`: Show version information
@@ -341,8 +351,18 @@ The insecure presets `InsecureThreshold64` and `InsecureDkg64` come from the ins
 
 ```bash
 cargo run --bin search_params --package e3-fhe-params -- \
-    --n 19 --lambda 2 --d 64 --insecure true --min-prime-bits 12
+    --n 45 --lambda 2 --d 64 --insecure true --min-prime-bits 12
 ```
+
+For `SecureSyncDkg8192` as the second set, pass the factor after Cargo's `--` separator:
+
+```bash
+cargo run --bin search_params --package e3-fhe-params -- --second-plaintext-factor 2
+```
+
+Append `--second-plaintext-factor 2` to the insecure command above for `InsecureSyncDkg64`. In Rust,
+use `bfv_search_second_param(&config, &first)` for SS or
+`bfv_search_second_param_with_factor(&config, &first, 2)` for synchronized transport.
 
 Search reports feasible candidates and noise metrics, with a second parameter set if found. Use the
 named preset's metadata for an installed circuit configuration rather than assuming a search result

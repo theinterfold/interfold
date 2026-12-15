@@ -160,6 +160,11 @@ export const INSECURE_SMALL_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
   "small",
 );
 
+export const INSECURE_MEDIUM_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
+  "insecure-64",
+  "medium",
+);
+
 export const SECURE_MINIMUM_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
   "secure-8192",
   "minimum",
@@ -173,6 +178,11 @@ export const SECURE_MICRO_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
 export const SECURE_SMALL_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
   "secure-8192",
   "small",
+);
+
+export const SECURE_MEDIUM_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
+  "secure-8192",
+  "medium",
 );
 
 export const PRODUCTION_BFV_CONFIG: ActiveBfvConfig = SECURE_SMALL_BFV_CONFIG;
@@ -189,17 +199,15 @@ export const TESTNET_BFV_CONFIGS: readonly ActiveBfvConfig[] = [
   INSECURE_MINIMUM_BFV_CONFIG,
   INSECURE_MICRO_BFV_CONFIG,
   INSECURE_SMALL_BFV_CONFIG,
+  INSECURE_MEDIUM_BFV_CONFIG,
   SECURE_MINIMUM_BFV_CONFIG,
   SECURE_MICRO_BFV_CONFIG,
   SECURE_SMALL_BFV_CONFIG,
+  SECURE_MEDIUM_BFV_CONFIG,
 ] as const;
 
 /** Local artifact selection, independent of the production/testnet admission defaults. */
-const ACTIVE_BFV_CONFIG = TESTNET_BFV_CONFIGS.find(
-  (config) =>
-    config.preset === ACTIVE_BFV_PRESET &&
-    config.committee === ACTIVE_BFV_COMMITTEE,
-)!;
+const ACTIVE_BFV_CONFIG = bfvConfig(ACTIVE_BFV_PRESET, ACTIVE_BFV_COMMITTEE);
 
 export const BFV_DKG_H = ACTIVE_BFV_CONFIG.h;
 export const BFV_THRESHOLD_T = ACTIVE_BFV_CONFIG.t;
@@ -749,6 +757,13 @@ export const readDeploymentArgs = (
   contractName: string,
   chain: string,
 ): DeploymentArgs | undefined => {
+  if (chain === "benchmark") {
+    const file = process.env.E3_BENCHMARK_DEPLOYMENTS;
+    if (!file) throw new Error("Missing isolated benchmark deployments");
+    return (JSON.parse(fs.readFileSync(file, "utf8")) as Deployments)[chain]?.[
+      contractName
+    ];
+  }
   if (!fs.existsSync(deploymentsFile)) {
     // create a new file
     fs.writeFileSync(deploymentsFile, JSON.stringify({}, null, 2));

@@ -337,7 +337,7 @@
         },
         {
           "why": "compute_tag: the IO pattern and domain separator folded into one field element",
-          "ref": "crates/safe/src/lib.rs@266@pub fn compute_tag<const L: usize>"
+          "ref": "crates/safe/src/lib.rs@345@pub fn compute_tag<const L: usize>"
         }
       ],
       "rust_patterns": [
@@ -349,16 +349,16 @@
         {
           "pattern": "iterator-chain",
           "note": "compute_tag walks the IO pattern with iter().take(L)",
-          "ref": "crates/safe/src/lib.rs@274@for item in io_pattern.iter().take(L) {"
+          "ref": "crates/safe/src/lib.rs@353@for item in io_pattern.iter().take(L) {"
         },
         {
           "pattern": "unit-test",
           "note": "tests sit in a cfg(test) module in the same file",
-          "ref": "crates/safe/src/lib.rs@388@#[test]"
+          "ref": "crates/safe/src/lib.rs@453@#[test]"
         }
       ],
       "depends_on": [],
-      "tests": "Unit tests in src/lib.rs and src/poseidon2_accel.rs (16 test attributes). Run: cargo test -p e3-safe.",
+      "tests": "Unit tests in src/lib.rs and src/poseidon2_accel.rs (16 test attributes). Run: cargo test --locked --manifest-path crates/safe/Cargo.toml.",
       "unverified": []
     },
     {

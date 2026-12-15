@@ -13,13 +13,14 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../../circuits"
 # Directories to check
 DIRS=(
   "lib"
+  "tests/synchronized_c6"
   "bin/config"
   "bin/recursive_aggregation/c2ab_fold"
-  "bin/recursive_aggregation/c3_fold"
-  "bin/recursive_aggregation/c3_fold_kernel"
-  "bin/recursive_aggregation/c6_fold"
-  "bin/recursive_aggregation/c6_fold_kernel"
+  "bin/recursive_aggregation/c6_chonk_tube"
+  "bin/recursive_aggregation/c6_chonk_root"
   "bin/recursive_aggregation/c3ab_fold"
+  "bin/recursive_aggregation/c3_chonk_tube"
+  "bin/recursive_aggregation/c3_chonk_accumulate"
   "bin/recursive_aggregation/c4ab_fold"
   "bin/recursive_aggregation/node_fold"
   "bin/recursive_aggregation/nodes_fold"
@@ -28,7 +29,14 @@ DIRS=(
   "bin/recursive_aggregation/decryption_aggregator"
   "bin/dkg"
   "bin/threshold"
+  "bin/synchronized/dkg"
+  "bin/synchronized/threshold"
+  "bin/synchronized/recursive_aggregation"
+  "bin/chonk"
 )
+for manifest in bin/synchronized_secure/*/*/Nargo.toml; do
+    DIRS+=("${manifest%/*}")
+done
 
 for dir in "${DIRS[@]}"; do
     if [ ! -d "$dir" ]; then
@@ -55,6 +63,14 @@ for dir in "${DIRS[@]}"; do
     find . -name "Prover.toml" -type f -delete
     
     cd - > /dev/null
+done
+
+# These workspaces have zero proof groups under the checked-in Minimum configuration.
+# The circuit-build suite runs `nargo check` on each with its generated request dimensions.
+for size in small medium; do
+    workspace="bin/synchronized/$size/recursive_aggregation"
+    echo "Checking formatting in $workspace..."
+    (cd "$workspace" && nargo fmt --check)
 done
 
 echo "Noir circuits checked successfully"

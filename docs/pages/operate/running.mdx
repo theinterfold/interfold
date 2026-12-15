@@ -79,17 +79,14 @@ chains:
       slashing_manager:
         address: '0x753109Ee36Dc65cC178875AddA30C6433e5bEEe4'
         deploy_block: 25998899
-      fee_token:
-        address: '0xdC035D45d973E3EC169d2276DDab16f1e407384F'
-        deploy_block: 20663730
 ```
 
   </Tabs.Tab>
   <Tabs.Tab unmount={false}>
 
 <Callout type='info'>
-  E3 requests on Sepolia stay paused until operators that run the 0.20.0-dev.3 release register. Run
-  that release on Sepolia. A node of an earlier release does not match the Sepolia deployment.
+  E3 requests on Sepolia stay paused until operators that run the 0.20.0 release register. Run that
+  release on Sepolia. A node of an earlier release does not match the Sepolia deployment.
 </Callout>
 
 ```yaml filename="interfold.config.yaml"
@@ -106,17 +103,17 @@ chains:
       rpc_url: 'https://turing-rpc.avail.so/rpc'
     contracts:
       interfold:
-        address: '0xb35EE9ed8BE5967daabBA8c2e817C52D0b57ac26'
-        deploy_block: 12050035
+        address: '0x5611c8aa517FE57D05229Ff94eA37E88b1b8FDDB'
+        deploy_block: 12219881
       ciphernode_registry:
-        address: '0x895392D5782E78768A35B1aDfc5b0BD1faB259e4'
-        deploy_block: 12050030
+        address: '0x60b55A3cD65A48129F41a20fe09056E895f86785'
+        deploy_block: 12219876
       bonding_registry:
-        address: '0x8f42eD45556bC8fF8949c37c7644Af9Cf321108F'
-        deploy_block: 12050022
+        address: '0x776F3F494B9935BFe36F29bc0CC84855cee6c5c1'
+        deploy_block: 12219784
       slashing_manager:
-        address: '0xa82F589B29BD5c2392b7127Cba8727Af2bbEd84D'
-        deploy_block: 12050027
+        address: '0x75a608b57E4E800c27442586839C6357d04b4057'
+        deploy_block: 12219872
       fee_token:
         address: '0xE2e534F7Cb95777eD870CDCaCb80B1E9E2aD555B'
         deploy_block: 11856062
@@ -128,9 +125,11 @@ chains:
   </Tabs.Tab>
 </Tabs>
 
-While Avail Turing is down, the Sepolia CRISP program uses a mock data-availability verifier. Nodes
-that serve it use `data_availability: { mode: mock_http, rpc_url: <CRISP server>/availability }`
-instead of the Avail block above.
+Every node on Sepolia must use `mode: avail` with a Turing RPC, as in the block above. A node on
+`mock_http` cannot fetch the outputs of an E3 and stalls decryption. A chain has one
+data-availability reader, so do not mix modes on one node. VectorX proves Avail blocks to Sepolia
+with a lag of about 2 hours, so the result of a CRISP round arrives a few hours after its input
+window closes.
 
 The node applies these rules when it loads the file:
 
@@ -156,10 +155,12 @@ to the manifest by name, and it skips other names. Also set `chain_id`, because 
 compares it with the manifest. The command does not query the endpoint.
 
 <Callout type='info'>
-  The first sync starts at the lowest `deploy_block` of all configured contracts. On mainnet, the
-  `fee_token` deploy block (20663730) is about 4.8 million blocks before the `bonding_registry`
-  deploy block (25473398). The node does not use `fee_token`, so you can remove that entry to
-  shorten the first sync. `interfold config check` then prints a note for it, but the check passes.
+  The first sync starts at the lowest `deploy_block` of all configured contracts. The mainnet
+  example leaves out `fee_token`: the node does not use it, and its deploy block (20663730) is about
+  4.8 million blocks before the `bonding_registry` deploy block (25473398). With that entry, the
+  first sync can exceed `node.startup_timeout_secs`. A restart without saved sync progress begins
+  again from block 20663730. Remove the entry from an existing file. `interfold config check` then
+  prints a note for it, but the check passes.
 </Callout>
 
 ### Main configuration keys
@@ -216,7 +217,15 @@ select the network. The package supplies the network settings, stores the creden
 
 Open the DAppNode UI (`http://my.dappnode`) and install **Interfold Ciphernode** for Mainnet or
 Sepolia. If the package is not listed in the DAppStore, use **Installer → Install from IPFS hash**
-with the hash for that network.
+with the hash for that network:
+
+| Network | Package version | Ciphernode | IPFS hash                                              |
+| ------- | --------------- | ---------- | ------------------------------------------------------ |
+| Mainnet | 0.11.0          | 0.20.0     | `/ipfs/QmawWbjYxacDFMrT88pBBx81Cthda9sGsLsiPnXVGuwfPb` |
+| Sepolia | 0.11.0          | 0.20.0     | `/ipfs/QmbCQNszj2yrfWfF5YYkxc1xwGiPVWm1FW7Uodg7LtUPDh` |
+
+Each upload records its hash in the package's `releases.json` in
+[`dappnode/package_variants`](https://github.com/theinterfold/interfold/tree/main/dappnode/package_variants).
 
 ### Prepare the credentials file
 
@@ -287,15 +296,15 @@ does not prove that the node is registered. Read the logs and the
 Use the install script to install a fixed `interfold` release in `~/.local/bin`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/theinterfold/interfold/main/install | bash -s -- --version v0.19.0
+curl -fsSL https://raw.githubusercontent.com/theinterfold/interfold/main/install | bash -s -- --version v0.19.1
 interfold --version
 ```
 
-The last command prints the installed version, for example `interfold 0.19.0`. To install in another
+The last command prints the installed version, for example `interfold 0.19.1`. To install in another
 folder, for example `/usr/local/bin`, add `--dir <folder>` after the tag.
 
-To change the release later, run `interfold update --version <TAG>`. Release 0.19.0 does not have
-this command, so on that release run the install script again with `--version <TAG>`. See
+To change the release later, run `interfold update --version <TAG>`. Releases 0.19.x do not have
+this command, so on those releases run the install script again with `--version <TAG>`. See
 [Change the installed version](/build/installation#change-the-installed-version).
 
 ### Save the configuration file
@@ -380,7 +389,7 @@ See [Docker state](#docker-state).
 ### Pull a versioned image
 
 ```bash
-export CIPHERNODE_IMAGE='ghcr.io/theinterfold/ciphernode:0.19.0'
+export CIPHERNODE_IMAGE='ghcr.io/theinterfold/ciphernode:0.19.1'
 docker pull "$CIPHERNODE_IMAGE"
 ```
 
@@ -508,10 +517,11 @@ interfold config check
 ```
 
 The command downloads `manifest.json` from the latest GitHub release and compares each chain entry.
-Example output for a current Sepolia entry:
+Until the next release, check Sepolia against the manifest on `main` (see the note below). Example
+output for a current Sepolia entry:
 
 ```text
-Deployment manifest: release v0.20.0-dev.3
+Deployment manifest: https://raw.githubusercontent.com/theinterfold/interfold/main/deployments/manifest.json
 sepolia: up to date
   note  sepolia is a mock deployment - proofs are accepted without being verified
 ```
@@ -520,8 +530,8 @@ Example output for a stale entry:
 
 ```text
 sepolia:
-  STALE interfold: config has 0xc5DD9418…, published is 0xb35EE9ed…
-  warn  ciphernode_registry: deploy_block 11855915, published is 12050030
+  STALE interfold: config has 0xb35EE9ed…, published is 0x5611c8aa…
+  warn  ciphernode_registry: deploy_block 12050030, published is 12219876
   note  sepolia is a mock deployment - proofs are accepted without being verified
 ```
 
@@ -534,6 +544,13 @@ sepolia:
 The command exits with a non-zero status when a line is `STALE`. You can use it as a gate before a
 restart in a process manager or a CI job. Use `--chain <name>` to check one chain. Use
 `--manifest-url <url>` to check against a specific manifest file.
+
+<Callout type='info'>
+  The manifest of the v0.20.0 release has the Sepolia addresses of the earlier deployment. Sepolia
+  was deployed again on 2026-11-27. Until the next release publishes the new manifest, check Sepolia
+  against the manifest on `main`: `interfold config check --chain sepolia --manifest-url
+  https://raw.githubusercontent.com/theinterfold/interfold/main/deployments/manifest.json`.
+</Callout>
 
 ## Watch the node
 
@@ -695,7 +712,7 @@ The key/value store holds the key shares of the node, and the chain cannot resto
 </Callout>
 
 Do this procedure one time for each node, when the node serves no active E3. An earlier image uses
-storage schema 7 or earlier, and v0.19.0 uses schema 8. The procedure therefore resets the state
+storage schema 7 or earlier, and v0.19.x uses schema 8. The procedure therefore resets the state
 after the copy. The reset keeps the operator key and the libp2p keypair. See
 [Reset node state](/operate/upgrades#reset-node-state).
 
@@ -716,7 +733,7 @@ new_image() {
 1. Set the image of the new release, and pull it. The helper and the later steps use this variable.
 
    ```bash
-   export CIPHERNODE_IMAGE='ghcr.io/theinterfold/ciphernode:0.19.0'
+   export CIPHERNODE_IMAGE='ghcr.io/theinterfold/ciphernode:0.19.1'
    docker pull "$CIPHERNODE_IMAGE"
    ```
 
@@ -921,8 +938,8 @@ run `interfold node reset-data`, which keeps the wallet key.
 
 A full node can receive an E3 event before the actor that consumes it starts. The request router
 keeps these events in order for recipients declared by the installed extensions. Each E3 has a limit
-of 4,096 deferred entries and 1 GiB of accounted bytes. The router has a shared limit of 16,384
-entries and 3 GiB. Each recipient copy counts toward both limits, including shared payload bytes.
+of 5,552 deferred entries and 2 GiB of accounted bytes. The router has a shared limit of 22,208
+entries and 6 GiB. Each recipient copy counts toward both limits, including shared payload bytes.
 
 Each entry reserves its encoded bytes, nested inline storage, and 64 bytes per allocation candidate.
 The reservations cover strings, byte buffers, collections, their elements, and shared payload
@@ -931,17 +948,17 @@ payload byte. Shared bytes retain no spare capacity, and deferred copies compact
 shared keys and threshold shares. Each entry also reserves twice its inline event size for queue
 capacity.
 
-These limits cover four concurrent E3s with the largest supported committee (N=19, H=14) and the
-secure 8192-degree preset. The slashing recipients start at committee finalization. Keyshare and
-public-key recipients start at local selection. Only the plaintext recipient retains the complete
-local DKG history until ciphertext output arrives.
+The limits cover four concurrent E3s with the `medium` committee (N=45, H=34) and the secure
+8192-degree preset, the largest combination. The slashing recipients start at committee
+finalization. Keyshare and public-key recipients start at local selection. Only the plaintext
+recipient retains the complete local DKG history until ciphertext output arrives.
 
-The late-recipient allowance is 1,536 records and 640 MiB per E3. It includes the C1–C3 witnesses,
+The late-recipient allowance is 2,992 records and 1,280 MiB per E3. It includes the C1–C3 witnesses,
 the complete request payloads retained by computation failures, C4 inputs, peer shares, and document
-envelopes. Four such histories use 2.5 GiB, leaving 512 MiB of margin below the shared byte limit.
+envelopes. Four such histories use 5 GiB, leaving 1 GiB of margin below the shared byte limit.
 
-The 3 GiB ceiling includes allocation reservations, but it does not measure exact resident memory.
-In an 8 GiB memory budget, allow another 1.5 GiB for fragmentation, freed storage, and an in-flight
+The 6 GiB ceiling includes allocation reservations, but it does not measure exact resident memory.
+In a 12.5 GiB memory budget, allow another 3 GiB for fragmentation, freed storage, and an in-flight
 event. The remaining 3.5 GiB covers other actors, the process baseline, and the system. The router
 memory regression checks this allowance with contiguous and separately allocated small payloads.
 These are buffer allowances, not total node memory requirements or limits on incoming-event

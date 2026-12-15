@@ -5,6 +5,7 @@
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
 mod backend;
+mod chonk;
 mod circuits;
 mod config;
 mod error;
@@ -16,15 +17,19 @@ mod traits;
 mod witness;
 
 pub use backend::{BBPath, SetupStatus, ZkBackend};
-pub use circuits::aggregation::c3_accumulator::generate_sequential_c3_fold;
-pub use circuits::aggregation::c6_accumulator::generate_sequential_c6_fold;
+pub use circuits::aggregation::c2_chain::{final_circuit_inputs, ChunkCircuits};
+pub use circuits::aggregation::c3_chonk::generate_c3_chonk_chain;
+pub use circuits::aggregation::c4_chain::{final_share_decryption_inputs, LimbCircuits};
+pub use circuits::aggregation::c6_chonk::generate_c6_chonk_root;
+pub use circuits::aggregation::chain_keys::chunk_circuits;
 pub use circuits::aggregation::node_dkg_fold::{
     prove_decryption_aggregation_jobs, prove_dkg_aggregation, prove_node_dkg_fold,
     DecryptionAggregationJob, DkgAggregationInput, FoldProveStepTiming, NodeDkgFoldInput,
     NodeDkgFoldProveResult,
 };
 pub use circuits::aggregation::nodes_fold_accumulator::{
-    generate_nodes_fold_step, generate_sequential_nodes_fold,
+    generate_nodes_fold_step, generate_sequential_nodes_fold, nodes_fold_step_len,
+    NODES_FOLD_LEAVES,
 };
 pub use circuits::dkg::pk::PkCircuit;
 pub use circuits::dkg::share_computation::ShareComputationCircuit;
@@ -43,3 +48,5 @@ pub use proof::{DkgFoldAggCommits, Proof};
 pub use prover::{Cancel, ZkProver};
 pub use traits::Provable;
 pub use witness::{input_map, CompiledCircuit, WitnessGenerator};
+mod retained_journal;
+pub mod synchronized;

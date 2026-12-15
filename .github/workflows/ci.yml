@@ -41,9 +41,12 @@ env:
 permissions:
   contents: read
 
-# The migrated jobs use RunsOn only for protected branch events.
-# Pull requests keep their previous runner targets, including enclave-ci where configured.
-# Each RunsOn label embeds run id, attempt, and job ID so jobs never share runners.
+# RunsOn runs trusted work only. The jobs that also run on ubuntu-latest use it for protected branch
+# events. The integration jobs need a 32-core runner, which GitHub bills per minute even for a public
+# repository, so they use RunsOn for every run except a pull request from a fork. A fork pull
+# request keeps the enclave-ci runner: its code must not run on the project's AWS account.
+# Each RunsOn label embeds run id, attempt, and job ID so jobs never share runners. The 32-core
+# label asks for the memory of the enclave-ci runner and a root volume that holds the Rust target.
 jobs:
   detect_changes:
     timeout-minutes: 5
@@ -73,10 +76,44 @@ jobs:
       dappnode: ${{ steps.jobs.outputs.dappnode }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+      # A pull request whose base branch is the head of another open pull request is inside a stack.
+      # Every push to a lower branch is merged or rebased into each branch above it, so the 32-core
+      # jobs would run once per layer. They run only at the bottom of a stack (base main or another
+      # trunk), at the top of a native GitHub stack, and for every other event. Run the workflow
+      # manually on a branch to force them on any layer.
+      - name: Locate the pull request in its stack
+        id: stack
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          STACK_POSITION: ${{ github.event.pull_request.stack.position }}
+          STACK_SIZE: ${{ github.event.pull_request.stack.size }}
+        run: |
+          heavy=true
+          top=false
+          if [ "$EVENT_NAME" = pull_request ]; then
+            # In a native stack, github.base_ref is the stack base (main) on every layer. The REST
+            # API still reports the branch each layer targets.
+            base="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.base.ref')" || base=
+            if [ -n "$STACK_SIZE" ] && [ "$STACK_SIZE" -gt 1 ] && [ "$STACK_POSITION" = "$STACK_SIZE" ]; then
+              # The top of a native stack holds every layer: it tests what a whole-stack merge lands.
+              top=true
+            elif [ -n "$base" ] && [ -n "$(gh pr list --repo "$REPO" --head "$base" --state open --json number --jq '.[0].number')" ]; then
+              heavy=false
+            fi
+          fi
+          echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
+          echo "top=$top" >> "$GITHUB_OUTPUT"
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         if: ${{ !inputs.release_candidate }}
         id: filter
         with:
+          # The top of a stack compares the whole stack with its trunk. Its own pull request diff
+          # holds only the top layer. An empty token makes the filter use git and honor `base`.
+          token: ${{ steps.stack.outputs.top != 'true' && github.token || '' }}
+          base: ${{ steps.stack.outputs.top == 'true' && github.event.pull_request.stack.base.ref || '' }}
           # Required for the '!' exclusions below. The default 'some' quantifier
           # IGNORES negated patterns — worse, a bare '!**/*.md' rule under 'some'
           # matches every non-markdown file, turning every filter always-true.
@@ -186,6 +223,8 @@ jobs:
         if: ${{ !inputs.release_candidate }}
         id: circuit_filter
         with:
+          token: ${{ steps.stack.outputs.top != 'true' && github.token || '' }}
+          base: ${{ steps.stack.outputs.top == 'true' && github.event.pull_request.stack.base.ref || '' }}
           predicate-quantifier: 'some-with-excludes'
           filters: .github/filters/circuits.yml
       - name: Compute job filters
@@ -195,6 +234,7 @@ jobs:
           CONTRACTS="${{ steps.filter.outputs.contracts }}"
           BINDINGS="${{ steps.filter.outputs.bindings }}"
           CIRCUITS="${{ steps.circuit_filter.outputs.circuits }}"
+          SYNC_PROOF_TOOLS="${{ steps.circuit_filter.outputs.sync_proof_tools }}"
           VERIFIERS="${{ steps.circuit_filter.outputs.verifiers }}"
           CRYPTO_CONFIG="${{ steps.circuit_filter.outputs.crypto_config }}"
           TEMPLATES="${{ steps.filter.outputs.templates }}"
@@ -208,11 +248,14 @@ jobs:
           OPENVM_WORKER="${{ steps.filter.outputs.openvm_worker }}"
           OPENVM_GUEST="${{ steps.filter.outputs.openvm_guest }}"
           FORCE="${{ github.event_name == 'workflow_dispatch' || inputs.release_candidate }}"
+          HEAVY="${{ steps.stack.outputs.heavy }}"
 
           any() { for v in "$@"; do [ "$v" = "true" ] && echo "true" && return; done; echo "false"; }
+          # The six jobs on the 32-core runner. See the stack step above.
+          heavy() { if [ "$HEAVY" = "true" ]; then any "$@"; else echo "false"; fi; }
 
           echo "rust_unit_tests=$(any $FORCE $RUST $CONTRACTS $CIRCUITS $BINDINGS $CI $TOOLING)" >> $GITHUB_OUTPUT
-          echo "ciphernode_e2e=$(any $FORCE $RUST $CONTRACTS $CIRCUITS $INTEGRATION $CI $TOOLING)" >> $GITHUB_OUTPUT
+          echo "ciphernode_e2e=$(heavy $FORCE $RUST $CONTRACTS $CIRCUITS $INTEGRATION $CI $TOOLING)" >> $GITHUB_OUTPUT
           echo "build_sdk=$(any $FORCE $RUST $CONTRACTS $SDK $REACT $INTEGRATION $CIRCUITS $CI $TEMPLATES $TOOLING)" >> $GITHUB_OUTPUT
           # build_sdk also runs for React, integration, and template changes: it builds React, and
           # the integration and template jobs need its artifacts. Those changes cannot alter the SDK
@@ -221,8 +264,8 @@ jobs:
           # template_integration is the repo's cross-cutting end-to-end test: it
           # runs a full E3 round against real ciphernodes, so it must run on any
           # change to the stack it drives, not just template changes.
-          echo "templates=$(any $FORCE $TEMPLATES $RUST $CONTRACTS $CIRCUITS $SDK $CI $TOOLING)" >> $GITHUB_OUTPUT
-          echo "zk=$(any $FORCE $RUST $CIRCUITS $CI $TOOLING)" >> $GITHUB_OUTPUT
+          echo "templates=$(heavy $FORCE $TEMPLATES $RUST $CONTRACTS $CIRCUITS $SDK $CI $TOOLING)" >> $GITHUB_OUTPUT
+          echo "zk=$(any $FORCE $RUST $CONTRACTS $CIRCUITS $SYNC_PROOF_TOOLS $CI $TOOLING)" >> $GITHUB_OUTPUT
           echo "contracts=$(any $FORCE $CONTRACTS $CI $TOOLING)" >> $GITHUB_OUTPUT
           # The rust jobs already compile the workspace, so the image build only
           # needs to run when the Dockerfiles or their build context change.
@@ -239,9 +282,9 @@ jobs:
           echo "crypto_sources=$(any $FORCE $CIRCUITS $VERIFIERS $CRYPTO_CONFIG)" >> $GITHUB_OUTPUT
           # nargo reads only the circuit paths, so Rust and tooling changes skip the Noir checks.
           echo "noir_checks=$(any $FORCE $CIRCUITS $CI)" >> $GITHUB_OUTPUT
-          echo "integration_prebuild=$(any $FORCE $RUST $CONTRACTS $CIRCUITS $INTEGRATION $CI $TOOLING)" >> $GITHUB_OUTPUT
-          echo "zk_prover_integration=$(any $FORCE $RUST $CIRCUITS $CI $TOOLING)" >> $GITHUB_OUTPUT
-          echo "build_interfold_cli=$(any $FORCE $RUST $CONTRACTS $CIRCUITS $INTEGRATION $TEMPLATES $SDK $CI $TOOLING)" >> $GITHUB_OUTPUT
+          echo "integration_prebuild=$(heavy $FORCE $RUST $CONTRACTS $CIRCUITS $INTEGRATION $CI $TOOLING)" >> $GITHUB_OUTPUT
+          echo "zk_prover_integration=$(heavy $FORCE $RUST $CIRCUITS $CI $TOOLING)" >> $GITHUB_OUTPUT
+          echo "build_interfold_cli=$(heavy $FORCE $RUST $CONTRACTS $CIRCUITS $INTEGRATION $TEMPLATES $SDK $CI $TOOLING)" >> $GITHUB_OUTPUT
 
       - name: Check the hook scripts
         run: node --test scripts/hooks/*.test.mjs
@@ -418,6 +461,14 @@ jobs:
         if: matrix.suite == 'doc'
         run: cargo test --doc
 
+      - name: Check BFV and circuit identities and synchronized key transport
+        if: matrix.suite == 'doc'
+        run: |
+          cargo test --locked \
+            -p e3-zk-config --test circuit_identity \
+            -p e3-fhe-params --features e3-fhe-params/abi-encoding --test profile_identity \
+            -p e3-trbfv --test synchronized
+
       - name: Check SDK capability exports
         if: matrix.suite == 'lib' && matrix.partition == 1
         run: |
@@ -435,6 +486,10 @@ jobs:
       - name: Run circuit benchmark unit tests
         if: matrix.suite == 'doc'
         run: pnpm test:circuit-bench
+
+      - name: Run network scenario barrier regressions
+        if: matrix.suite == 'doc'
+        run: cargo test --locked -p e3-net --bin p2p_test
 
       # `parallel` is off by default, so the library tests compile the sequential fallback of
       # `recompute_commitments` and the rayon body of that function ships untested. This step is
@@ -456,8 +511,10 @@ jobs:
     if: needs.detect_changes.outputs.zk_prover_integration == 'true'
     timeout-minutes: 60
     runs-on:
-      group: enclave-ci
-      labels: [enclave-ci-runner]
+      ${{ github.repository == 'theinterfold/interfold' && (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      format('runs-on={0}-{1}-{2}/runner=32cpu-linux-x64/ram=128/volume=120gb', github.run_id, github.run_attempt, 'zk_prover_integration')
+      || 'enclave-ci-runner' }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
 
@@ -674,8 +731,10 @@ jobs:
     if: needs.detect_changes.outputs.integration_prebuild == 'true'
     timeout-minutes: 45
     runs-on:
-      group: enclave-ci
-      labels: [enclave-ci-runner]
+      ${{ github.repository == 'theinterfold/interfold' && (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      format('runs-on={0}-{1}-{2}/runner=32cpu-linux-x64/ram=128/volume=120gb', github.run_id, github.run_attempt, 'integration_prebuild')
+      || 'enclave-ci-runner' }}
     steps:
       - name: 'Check out the repo'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6
@@ -756,8 +815,10 @@ jobs:
     if: needs.detect_changes.outputs.ciphernode_e2e == 'true'
     timeout-minutes: 45
     runs-on:
-      group: enclave-ci
-      labels: [enclave-ci-runner]
+      ${{ github.repository == 'theinterfold/interfold' && (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      format('runs-on={0}-{1}-{2}-{3}/runner=32cpu-linux-x64/ram=128/volume=120gb', github.run_id, github.run_attempt,
+      'ciphernode_integration_test', matrix.scenario) || 'enclave-ci-runner' }}
     # tests/integration/v2.sh through `interfold nodes up`, with placeholder proofs; `cli-restart`
     # restarts the decryption aggregator once the committee publishes its key.
     strategy:
@@ -808,8 +869,10 @@ jobs:
     if: needs.detect_changes.outputs.build_interfold_cli == 'true'
     timeout-minutes: 20
     runs-on:
-      group: enclave-ci
-      labels: [enclave-ci-runner]
+      ${{ github.repository == 'theinterfold/interfold' && (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      format('runs-on={0}-{1}-{2}/runner=32cpu-linux-x64/ram=128/volume=120gb', github.run_id, github.run_attempt, 'build_interfold_cli') ||
+      'enclave-ci-runner' }}
     permissions:
       contents: read
       actions: write
@@ -905,6 +968,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check:crypto-config
       - run: pnpm test:circuit-tooling
+      - run: python3 scripts/circuits/qualification_guard_test.py
 
   build_circuits:
     needs: [detect_changes]
@@ -1001,7 +1065,7 @@ jobs:
 
   # Proves with the newest published circuit set without a local SOURCE_HASH match.
   # Source builds still compile and check their selected pair. Releases verify the complete matrix.
-  # The proof suites run in two legs; the correlated node test alone sets the floor.
+  # Run the offline x3 graphs, DKG provenance and the node/Anvil recovery rehearsal on separate runners.
   zk_prover_e2e:
     needs: [detect_changes]
     if: needs.detect_changes.outputs.zk == 'true'
@@ -1011,8 +1075,9 @@ jobs:
       github.ref == 'refs/heads/dev') && format('runs-on={0}-{1}-{2}-{3}/runner=4cpu-linux-x64/ram=16', github.run_id, github.run_attempt,
       'zk_prover_e2e', matrix.leg) || 'ubuntu-latest' }}
     strategy:
+      fail-fast: false
       matrix:
-        leg: [suites, node-fold]
+        leg: [suites, node-fold, sync-dkg-proofs, sync-dkg-provenance, sync-dkg-recovery]
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
 
@@ -1065,10 +1130,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Non-release proof suites reuse the published branch tip.
-      - name: Pull the published circuits
+      # Other development branches can publish incompatible circuit ABIs on the same artifact branch.
+      - name: Pull circuits matching the checkout verifier catalogue
         timeout-minutes: 10
-        run: pnpm store:circuits pull --latest
+        run: pnpm store:circuits pull --compatible
 
       - name: Hydrate the insecure-64/minimum circuits
         run: pnpm build:circuits --preset insecure-64 --committee minimum --hydrate-bin-only --no-clean-targets
@@ -1110,6 +1175,66 @@ jobs:
       - name: Check C6/C7 witness and ABI compatibility
         if: matrix.leg == 'suites'
         run: cargo test --locked -p e3-zk-prover --test witness_compatibility -- --include-ignored --nocapture
+
+      - name: Compare synchronized PRF masks with pinned fhe.rs
+        if: matrix.leg == 'sync-dkg-proofs'
+        run: pnpm test:sync-prf
+
+      - name: Check secure x3 request pins against their sources
+        if: matrix.leg == 'sync-dkg-proofs'
+        run: pnpm check:crypto-bindings
+
+      - name: Rebuild the secure Minimum C7 recursive key shared with x3
+        if: matrix.leg == 'sync-dkg-proofs'
+        working-directory: circuits/bin/synchronized_secure/threshold/decrypted_shares_aggregation
+        run: |
+          nargo compile
+          out=$(mktemp -d)
+          bb write_vk -t noir-recursive -b target/decrypted_shares_aggregation.json -o "$out"
+          manifest="$GITHUB_WORKSPACE/circuits/qualification/sync-secure-8192/minimum/manifest.json"
+          key=$(jq -er '.circuits[] | select(.role == "decrypted_shares_aggregation" and .target == "noir-recursive") | .vkSha256' "$manifest")
+          echo "$key  $out/vk" | sha256sum --check
+          pins="$GITHUB_WORKSPACE/circuits/experiments/sync-prf-x3/request-pins/minimum.json"
+          test "0x$(xxd -p -c 32 "$out/vk_hash")" = "$(jq -er .c7 "$pins")"
+
+      - name: Prove and independently replay the offline degree-64 Micro and Small x3 graphs
+        if: matrix.leg == 'sync-dkg-proofs'
+        env:
+          E3_ZK_PROVER_SKIP_FIXTURE_BUILD: '1'
+          E3_SYNC_CANDIDATE_PROFILE: sync-x3-insecure-64
+        run: |
+          export E3_CUSTOM_BB="$(command -v bb)"
+          cargo build --locked -p e3-zk-benchmarks --example sync_x3
+          for committee in micro small; do
+            export E3_SYNC_CANDIDATE_COMMITTEE="$committee" E3_X3_EXPORT="$RUNNER_TEMP/$committee-x3-64"
+            for action in prove verify; do
+              target/debug/examples/sync_x3 --committee "$committee" "$action" "$E3_SYNC_CANDIDATE_PROFILE" "$E3_X3_EXPORT"
+            done
+            pnpm exec tsx scripts/circuits/render-sync-honk.ts "$E3_X3_EXPORT"
+            pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts test mocha --no-compile test/SynchronizedX3Decryption.spec.ts
+          done
+
+      # Secure degree-8192 C6 proofs exceed the 16 GiB runner; run those two tests explicitly.
+      - name: Prove synchronized DKG leaves and provenance and verify their publication in Solidity
+        if: matrix.leg == 'sync-dkg-provenance'
+        run: |
+          E3_CUSTOM_BB=$(command -v bb) pnpm rust:test:sync-dkg:proofs \
+            --skip x3_native_partials_match_c6_proofs \
+            --skip threshold_decryption::native_partials_match_c4_c6_and_c7_proofs
+
+      - name: Install Anvil for recovered synchronized publication
+        if: matrix.leg == 'sync-dkg-recovery'
+        uses: foundry-rs/foundry-toolchain@908c540300062bd5a7e473851cdb4282204cee09 # v1
+
+      - name: Build registry and controller artifacts
+        if: matrix.leg == 'sync-dkg-recovery'
+        run: pnpm evm:build
+
+      - name: Prove Minimum x3 worker contributions, reopen the collector and publish plaintext on Anvil
+        if: matrix.leg == 'sync-dkg-recovery'
+        env:
+          BENCHMARK_MODE: sync-x3-insecure-64
+        run: E3_CUSTOM_BB=$(command -v bb) pnpm rust:test:sync-dkg:qualification
 
       - name: Run ZK prover e2e tests
         if: matrix.leg == 'suites'
@@ -1353,8 +1478,10 @@ jobs:
     if: needs.detect_changes.outputs.templates == 'true'
     timeout-minutes: 30
     runs-on:
-      group: enclave-ci
-      labels: [enclave-ci-runner]
+      ${{ github.repository == 'theinterfold/interfold' && (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      format('runs-on={0}-{1}-{2}/runner=32cpu-linux-x64/ram=128/volume=120gb', github.run_id, github.run_attempt, 'template_integration')
+      || 'enclave-ci-runner' }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
         with:

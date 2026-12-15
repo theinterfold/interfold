@@ -146,6 +146,113 @@ pub async fn setup_compiled_circuit_for_committee(
     }
 }
 
+/// Sets up the final C2 and C4 circuits in every variant and the chunk and limb circuits they are
+/// proven through in the `default` variant only, as `pnpm build:circuits` publishes them.
+#[allow(dead_code)]
+pub async fn setup_chunked_dkg_circuits(backend: &ZkBackend) {
+    for circuit in [
+        CircuitName::SkShareComputation,
+        CircuitName::ESmShareComputation,
+        CircuitName::DkgShareDecryption,
+    ] {
+        setup_compiled_circuit(backend, circuit.group(), circuit.as_str()).await;
+    }
+    setup_default_recursive_circuits(
+        backend,
+        &[
+            CircuitName::SkShareComputationChain,
+            CircuitName::SkShareComputationChainLast,
+            CircuitName::ESmShareComputationChain,
+            CircuitName::ESmShareComputationChainLast,
+            CircuitName::DkgShareDecryptionLimb0,
+            CircuitName::DkgShareDecryptionLimb1,
+            CircuitName::DkgShareDecryptionLimb2,
+        ],
+    )
+    .await;
+}
+
+/// Installs the C3 Chonk circuits: the four stack circuits from the `chonk` workspace, then the
+/// tube and accumulate rollups.
+#[allow(dead_code)]
+pub async fn setup_c3_chonk_circuits(backend: &ZkBackend) {
+    setup_default_recursive_circuits(
+        backend,
+        &[
+            CircuitName::C3ChonkApp,
+            CircuitName::C3ChonkInitKernel,
+            CircuitName::C3ChonkTailKernel,
+            CircuitName::C3ChonkHidingKernel,
+        ],
+    )
+    .await;
+    for circuit in [CircuitName::C3ChonkTube, CircuitName::C3ChonkAccumulate] {
+        setup_recursive_aggregation_fold_circuit(backend, circuit).await;
+    }
+}
+
+/// Installs the C6 Chonk circuits: the four stack circuits from the `chonk` workspace, then the
+/// tube and root rollups, and the C6 tree anchor.
+#[allow(dead_code)]
+pub async fn setup_c6_chonk_circuits(backend: &ZkBackend) {
+    setup_default_recursive_circuits(
+        backend,
+        &[
+            CircuitName::C6ChonkApp,
+            CircuitName::C6ChonkInitKernel,
+            CircuitName::C6ChonkTailKernel,
+            CircuitName::C6ChonkHidingKernel,
+        ],
+    )
+    .await;
+    for circuit in [CircuitName::C6ChonkTube, CircuitName::C6ChonkRoot] {
+        setup_recursive_aggregation_fold_circuit(backend, circuit).await;
+    }
+    // The C6 tree anchor keeps the retired `c6_fold` artifact path.
+    let anchor = backend
+        .circuits_dir
+        .join("insecure-64")
+        .join("minimum")
+        .join("default")
+        .join(CircuitName::C6Fold.dir_path());
+    fs::create_dir_all(&anchor).await.unwrap();
+    fs::copy(
+        circuits_build_root().join("recursive_aggregation/c6_fold/target/c6_fold.vk_tree_hash"),
+        anchor.join("c6_fold.vk_tree_hash"),
+    )
+    .await
+    .expect("C6 VK-tree anchor; run pnpm build:circuits");
+}
+
+/// Installs `circuits` in the `default` variant only, from their workspace's shared target
+/// directory.
+async fn setup_default_recursive_circuits(backend: &ZkBackend, circuits: &[CircuitName]) {
+    for circuit in circuits {
+        let pkg = circuit.as_str();
+        let target_dir = circuits_build_root().join(circuit.group()).join("target");
+        let default_dir = backend
+            .circuits_dir
+            .join("insecure-64")
+            .join("minimum")
+            .join("default")
+            .join(circuit.group())
+            .join(pkg);
+        fs::create_dir_all(&default_dir).await.unwrap();
+        for (from, to) in [
+            ("json", "json"),
+            ("vk_recursive", "vk"),
+            ("vk_recursive_hash", "vk_hash"),
+        ] {
+            let source = target_dir.join(format!("{pkg}.{from}"));
+            fs::copy(&source, default_dir.join(format!("{pkg}.{to}")))
+                .await
+                .unwrap_or_else(|e| {
+                    panic!("{}: {e} (run `pnpm build:circuits`)", source.display())
+                });
+        }
+    }
+}
+
 /// Stages a `recursive_aggregation/*` fold binary for [`CircuitVariant::Default`] (`noir-recursive-no-zk`).
 ///
 /// `pnpm build:circuits` writes `{package}.vk_recursive` (+ `_hash`) under `circuits/bin/recursive_aggregation/<name>/target/`.
@@ -193,7 +300,7 @@ pub async fn setup_recursive_aggregation_fold_circuit(backend: &ZkBackend, circu
         .unwrap();
     }
 
-    if matches!(circuit, CircuitName::NodesFold | CircuitName::C6Fold) {
+    if circuit == CircuitName::NodesFold {
         fs::copy(
             target_dir.join(format!("{pkg}.vk_tree_hash")),
             default_dir.join(format!("{pkg}.vk_tree_hash")),

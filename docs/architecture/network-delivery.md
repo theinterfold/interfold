@@ -19,6 +19,12 @@ chain-independent aggregate zero cannot arrive through peer history. Validate be
 admission. Most protocol payloads still lack explicit per-type schema versions; later domain
 admission checks signatures/committee statements.
 
+Synchronized join envelopes use the same gossip/history forwarding policy. Transport authenticates
+delivery, not an E3 dealer slot: the recipient owner verifies the separate join signature against
+canonical committee membership before retaining the row. Native recipient intent and local setup
+verdicts are excluded from both peer channels. See [DKG](dkg.md) for roster/proof authority and
+[upgrades](upgrades.md) for the 6/5 wire cutover; synchronized runtime admission remains disabled.
+
 Bound inbound connections before admission. One IPv4 address or IPv6 /56 holds at most **8** pending
 or established inbound connections; loopback is exempt. At most **16** inbound connections wait for
 Identify; a new one over that closes the oldest waiting connection of the address group with the
@@ -49,12 +55,15 @@ connections.
 
 ## Gossip identity and overload
 
-Periodic retransmission uses a fresh transport delivery ID but the same embedded protocol event ID.
-Libp2p may transmit again; EventBus and stored-event identity still deduplicate the fact. Do not
-accept or forward IDs retained in the six-hour seen window. Stored-event retention is also bounded;
-rejected handoff releases its reservation and append failure stops the node.
+A node gossips only the forwardable events that it created; gossipsub relays them to the mesh. It
+never gossips an event from the network again, including the history that startup fetched: a peer
+that forgot the event would store another copy. Periodic retransmission uses a fresh transport
+delivery ID but the same embedded protocol event ID. Libp2p may transmit again; EventBus and
+stored-event identity still deduplicate the fact. Do not accept or forward IDs retained in the
+six-hour seen window. Stored-event retention is also bounded; rejected handoff releases its
+reservation and append failure stops the node.
 
-Capacity follows four concurrent N=19/H=14 E3s with 2x margin plus retry bursts. Peers borrow idle
+Capacity follows four concurrent N=45/H=34 E3s with 2x margin plus retry bursts. Peers borrow idle
 capacity. At pressure a peer at fair share evicts its own oldest ID; a peer below share reclaims
 from the largest owner. Early eviction increments `seen_ids_early_evictions_total` in bounded WARN
 logs. Retention may shorten, but new valid protocol inputs must not be rate-throttled away. The
@@ -76,21 +85,28 @@ events, `StartupBufferReleased` triggers storage flush before history replies vo
 
 ## Historical sync and coverage
 
-Startup peer history is bounded across **all aggregates, retries, and peer-list waits**: 512 pages,
-50,000 events, 128 MiB, and five minutes per attempt, without an operator override. Missing required
-sources or exhausted budget fails full-node startup; bootstrap explicitly permits absent peer
-history. After required sources exist, exhaustion while seeking optional coverage hints stops that
-extra search rather than discarding the collected sources. Reset can recover only still-available
-chain/peer facts, not a deleted secret share or every historical gossip event.
+Startup peer history has a **five-minute deadline across all aggregates, retries, and peer-list
+waits**, and holds at most **50,000 events and 128 MiB**: the merged history plus the source in
+progress, without an operator override. A peer stores an event again each time it reaches the peer
+after the peer forgot it, and serves every copy; the fetch keeps one copy of each event, and only
+kept history counts; a later source's earlier copy of a kept event only moves it. A source that
+passes the kept limit fails like any other source. Startup hands the merged history over as one
+local record, which the event log stores as a blob when it passes the 32 MiB inline limit. That
+record stays beside the stored events for as long as the log, so every startup whose fetched history
+passes the limit keeps one more blob. Missing required sources or the passed deadline fails
+full-node startup; bootstrap explicitly permits absent peer history. After required sources exist,
+the deadline stops the optional search for coverage hints rather than discarding the collected
+sources. Reset can recover only still-available chain/peer facts, not a deleted secret share or
+every historical gossip event.
 
 Fetch an aggregate from two admitted sources when available, or its sole connected peer. Page each
 source from the requested timestamp and union by event ID with earliest time. Require
-payload-derived IDs, equal payloads for repeated IDs, advancing cursors, and no events before the
-requested boundary. Compare timestamp claims against retained local records and historical EVM
-inputs (including quarantined legacy records that still occupy timestamps). Different IDs/payload
-digests at one claimed timestamp fail rather than collide later in EventStore. The local claim scan
-is also bounded. Replace bad sources; give replaceable slow peers bounded opportunities so they
-cannot consume the entire attempt.
+payload-derived IDs, equal payloads for repeated IDs, advancing cursors, strictly increasing event
+times within a source, and no events before the requested boundary. Compare timestamp claims against
+retained local records and historical EVM inputs (including quarantined legacy records that still
+occupy timestamps). Different IDs/payload digests at one claimed timestamp fail rather than collide
+later in EventStore. The local claim scan is also bounded. Replace bad sources; give replaceable
+slow peers bounded opportunities so they cannot consume the entire attempt.
 
 History serving uses timestamp-index order, not physical log order: older remote timestamps can
 follow newer log records. Storage pages are count/decoded-byte bounded, admit one larger record for
@@ -154,15 +170,15 @@ failures do not retry.
 Ingress never awaits a long DHT fetch. Keep propagation-peer attribution transiently through
 buffering, not in document identity/serialized metadata. An early notification is keyed by
 peer/document/party filter, keeps latest expiry, and is rechecked after selection. Allowed filters
-are empty or one party. The early queue allows 3,040 notifications (four N=19 rounds, 2x margin);
+are empty or one party. The early queue allows 16,560 notifications (four N=45 rounds, 2x margin);
 prune expiry on new ingress.
 
-Document fetches use at most **8 active reads, 512 queued documents, 128 announcers per document**.
-A due peer with fewest active reads gets the next slot, rotating ties; a lone peer may use all
-capacity. One GET attempt releases its slot within 90 seconds; retries return to the fair queue with
-backoff until success, E3 closure, or notification expiry, not an arbitrary six-failure limit.
-Duplicate announcements do not advance retry deadlines. A document has at most one fetch and can use
-any retained announcer; at capacity replace oldest announcers after the first. Assign queue
+Document fetches use at most **8 active reads, 2,048 queued documents, 128 announcers per
+document**. A due peer with fewest active reads gets the next slot, rotating ties; a lone peer may
+use all capacity. One GET attempt releases its slot within 90 seconds; retries return to the fair
+queue with backoff until success, E3 closure, or notification expiry, not an arbitrary six-failure
+limit. Duplicate announcements do not advance retry deadlines. A document has at most one fetch and
+can use any retained announcer; at capacity replace oldest announcers after the first. Assign queue
 ownership to the least-loaded retained announcer, including retry; move shared work before eviction.
 A busy peer cannot evict shared work while another announcer has no queue. No per-peer cap wastes
 idle global capacity; pressure can reclaim from largest owners, otherwise replace only the peer's
@@ -174,7 +190,7 @@ those bytes. A forged/expired notification cannot displace correct metadata or a
 record for the wrong key. Suppress duplicate documents.
 
 Inbound puts cannot replace a locally published record or shorten a replica's expiry; no expiry
-means unlimited lifetime. Replica ledger bounds inbound storage at 160 per sender, 3,040 total, and
+means unlimited lifetime. Replica ledger bounds inbound storage at 368 per sender, 16,560 total, and
 2 GiB value bytes. Under pressure evict expired first, then sender's oldest at sender limit;
 globally, donor over fair share in the short dimension loses oldest records until enough room.
 Refuse only if eligible evictions cannot make room. Local/restored publications are never evicted

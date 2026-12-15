@@ -39,6 +39,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "actix"
+version = "0.13.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "de7fa236829ba0841304542f7614c42b80fca007455315c45c785ccfa873a85b"
+dependencies = [
+ "actix-macros",
+ "actix-rt",
+ "actix_derive",
+ "bitflags 2.10.0",
+ "bytes",
+ "crossbeam-channel",
+ "futures-core",
+ "futures-sink",
+ "futures-task",
+ "futures-util",
+ "log",
+ "once_cell",
+ "parking_lot 0.12.5",
+ "pin-project-lite",
+ "smallvec",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "actix-codec"
 version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -216,6 +241,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f591380e2e68490b5dfaf1dd1aa0ebe78d84ba7067078512b4ea6e4492d622b8"
 dependencies = [
  "actix-router",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
+name = "actix_derive"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6ac1e58cded18cb28ddc17143c4dea5345b3ad575e14f32f66e4054a56eb271"
+dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
@@ -1728,6 +1764,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "async-attributes"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3203e79f4dd9bdda415ed03cf14dae5a2bf775c683a00f94e9cd1faf0f596e5"
+dependencies = [
+ "quote",
+ "syn 1.0.109",
+]
+
+[[package]]
 name = "async-channel"
 version = "1.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1883,6 +1929,7 @@ version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "730294c1c08c2e0f85759590518f6333f0d5a0a766a27d519c1b244c3dfd8a24"
 dependencies = [
+ "async-attributes",
  "async-channel 1.9.0",
  "async-global-executor",
  "async-io",
@@ -2165,6 +2212,12 @@ dependencies = [
 
 [[package]]
 name = "bit-vec"
+version = "0.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "02b4ff8b16e6076c3e14220b39fbc1fabb6737522281a388998046859400895f"
+
+[[package]]
+name = "bit-vec"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
@@ -2317,6 +2370,15 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "bloom"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d00ac8e5056d6d65376a3c1aa5c7c34850d6949ace17f0266953a254eb3d6fe8"
+dependencies = [
+ "bit-vec 0.4.4",
 ]
 
 [[package]]
@@ -3497,8 +3559,50 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "e3-aggregator"
+version = "0.20.0"
+dependencies = [
+ "actix",
+ "alloy",
+ "anyhow",
+ "async-trait",
+ "bincode",
+ "e3-bfv-client",
+ "e3-committee",
+ "e3-committee-hash",
+ "e3-data",
+ "e3-event-system",
+ "e3-events",
+ "e3-evm",
+ "e3-fhe",
+ "e3-fhe-params",
+ "e3-polynomial",
+ "e3-polynomial-fhe",
+ "e3-request",
+ "e3-sortition",
+ "e3-sync",
+ "e3-task-pool",
+ "e3-test-support",
+ "e3-trbfv",
+ "e3-utils",
+ "e3-zk-config",
+ "e3-zk-prover",
+ "e3-zk-witness",
+ "fhe",
+ "fhe-math",
+ "fhe-traits",
+ "futures",
+ "rand 0.9.5",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "e3-bfv-client"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "e3-fhe-params",
@@ -3512,7 +3616,7 @@ dependencies = [
 
 [[package]]
 name = "e3-bfv-test-support"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "fhe",
  "fhe-traits",
@@ -3520,42 +3624,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "e3-blobs"
-version = "0.20.0-dev.3"
+name = "e3-ciphernode-builder"
+version = "0.20.0"
 dependencies = [
- "alloy-primitives",
- "e3-protocol",
- "tempfile",
- "thiserror 1.0.69",
-]
-
-[[package]]
-name = "e3-chain"
-version = "0.20.0-dev.3"
-dependencies = [
+ "actix",
  "alloy",
- "alloy-primitives",
- "alloy-sol-types",
- "e3-blobs",
+ "anyhow",
+ "async-trait",
+ "bincode",
+ "derivative",
+ "e3-aggregator",
+ "e3-ciphernode-config",
  "e3-committee",
- "e3-data-availability",
+ "e3-crypto",
+ "e3-data",
+ "e3-event-system",
+ "e3-events",
  "e3-evm",
- "e3-evm-contracts",
- "e3-evm-transactions",
- "e3-protocol",
+ "e3-evm-config",
+ "e3-fhe",
+ "e3-fhe-params",
+ "e3-keyshare",
+ "e3-logger",
+ "e3-multithread",
+ "e3-net",
+ "e3-request",
+ "e3-slashing",
+ "e3-sortition",
+ "e3-sync",
+ "e3-task-pool",
+ "e3-test-support",
+ "e3-utils",
+ "e3-zk-prover",
  "futures",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 1.0.69",
+ "libp2p",
  "tokio",
- "tokio-tungstenite",
  "tracing",
 ]
 
 [[package]]
 name = "e3-ciphernode-config"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "alloy-primitives",
  "anyhow",
@@ -3571,39 +3680,42 @@ dependencies = [
 
 [[package]]
 name = "e3-cli"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
+ "actix",
  "alloy",
  "anyhow",
- "bincode",
+ "chrono",
  "clap",
  "compile-time",
  "dialoguer",
  "dirs 5.0.1",
+ "e3-ciphernode-builder",
  "e3-ciphernode-config",
  "e3-console",
  "e3-crypto",
  "e3-daemon-server",
- "e3-engine",
+ "e3-dashboard",
  "e3-entrypoint",
+ "e3-event-system",
+ "e3-events",
  "e3-evm",
  "e3-evm-config",
  "e3-evm-contracts",
  "e3-evm-transactions",
+ "e3-fhe-params",
  "e3-init",
- "e3-journal",
  "e3-logger",
- "e3-node",
- "e3-protocol",
+ "e3-trbfv",
  "e3-utils",
  "e3-zk-prover",
  "figment",
  "flate2",
  "hex",
  "indicatif 0.17.11",
- "libp2p",
  "opentelemetry",
  "opentelemetry-otlp",
+ "opentelemetry-stdout",
  "opentelemetry_sdk",
  "path-clean",
  "petname",
@@ -3615,7 +3727,6 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "shellexpand",
- "sled",
  "tar",
  "tempfile",
  "tokio",
@@ -3629,7 +3740,7 @@ dependencies = [
 
 [[package]]
 name = "e3-committee"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "bincode",
@@ -3639,7 +3750,7 @@ dependencies = [
 
 [[package]]
 name = "e3-committee-hash"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "alloy",
  "hex",
@@ -3648,7 +3759,7 @@ dependencies = [
 
 [[package]]
 name = "e3-compute-provider"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "ark-bn254 0.4.0",
  "ark-ff 0.4.2",
@@ -3675,14 +3786,14 @@ dependencies = [
 
 [[package]]
 name = "e3-console"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "tokio",
 ]
 
 [[package]]
 name = "e3-crypto"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3700,7 +3811,7 @@ dependencies = [
 
 [[package]]
 name = "e3-daemon-server"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "e3-ciphernode-config",
@@ -3713,8 +3824,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "e3-dashboard"
+version = "0.20.0"
+dependencies = [
+ "actix-web",
+ "alloy",
+ "anyhow",
+ "e3-event-system",
+ "e3-events",
+ "e3-evm",
+ "e3-evm-config",
+ "e3-logger",
+ "e3-net",
+ "e3-utils",
+ "futures",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "e3-data"
+version = "0.20.0"
+dependencies = [
+ "actix",
+ "alloy-primitives",
+ "anyhow",
+ "async-trait",
+ "bincode",
+ "commitlog",
+ "e3-events",
+ "e3-hamt",
+ "e3-utils",
+ "e3-zk-config",
+ "once_cell",
+ "serde",
+ "sha2 0.10.9",
+ "sled",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "e3-data-availability"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-types",
@@ -3729,29 +3885,47 @@ dependencies = [
 ]
 
 [[package]]
-name = "e3-engine"
-version = "0.20.0-dev.3"
-dependencies = [
- "bincode",
- "e3-protocol",
- "serde",
- "thiserror 1.0.69",
-]
-
-[[package]]
 name = "e3-entrypoint"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
+ "actix",
  "actix-web",
+ "alloy",
+ "alloy-primitives",
  "anyhow",
+ "bincode",
+ "clap",
  "commitlog",
+ "dirs 5.0.1",
+ "e3-aggregator",
+ "e3-ciphernode-builder",
  "e3-ciphernode-config",
  "e3-crypto",
+ "e3-daemon-server",
+ "e3-data",
+ "e3-event-system",
+ "e3-events",
+ "e3-evm",
+ "e3-fhe",
+ "e3-keyshare",
+ "e3-logger",
+ "e3-net",
+ "e3-request",
+ "e3-sortition",
+ "e3-sync",
+ "e3-test-support",
+ "e3-utils",
+ "e3-zk-prover",
+ "hex",
  "libc",
  "libp2p",
+ "phf",
  "rand 0.9.5",
+ "rand_chacha 0.9.0",
  "reqwest",
  "serde",
+ "serde_json",
+ "serde_yaml",
  "sled",
  "tempfile",
  "tokio",
@@ -3760,29 +3934,110 @@ dependencies = [
 ]
 
 [[package]]
-name = "e3-evm"
-version = "0.20.0-dev.3"
+name = "e3-event-system"
+version = "0.20.0"
 dependencies = [
+ "actix",
+ "anyhow",
+ "bincode",
+ "e3-data",
+ "e3-events",
+ "e3-sync",
+ "e3-test-support",
+ "e3-utils",
+ "once_cell",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "e3-events"
+version = "0.20.0"
+dependencies = [
+ "actix",
  "alloy",
+ "alloy-primitives",
+ "anyhow",
+ "bincode",
+ "bs58",
+ "chrono",
+ "derivative",
+ "e3-committee",
+ "e3-committee-hash",
+ "e3-crypto",
+ "e3-events",
+ "e3-evm-contracts",
+ "e3-fhe-params",
+ "e3-test-support",
+ "e3-trbfv",
+ "e3-utils",
+ "e3-zk-config",
+ "futures-util",
+ "hex",
+ "proptest",
+ "rand 0.9.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "e3-evm"
+version = "0.20.0"
+dependencies = [
+ "actix",
+ "alloy",
+ "alloy-dyn-abi",
+ "alloy-primitives",
  "anyhow",
  "async-trait",
  "base64 0.22.1",
+ "bincode",
+ "bloom",
+ "e3-bfv-client",
+ "e3-ciphernode-config",
+ "e3-committee",
+ "e3-committee-hash",
+ "e3-crypto",
+ "e3-data",
+ "e3-data-availability",
+ "e3-event-system",
+ "e3-events",
  "e3-evm",
  "e3-evm-config",
  "e3-evm-contracts",
+ "e3-evm-transactions",
+ "e3-fhe-params",
+ "e3-request",
+ "e3-sortition",
+ "e3-sync",
+ "e3-test-support",
+ "e3-trbfv",
+ "e3-utils",
+ "e3-zk-config",
+ "futures-util",
  "hex",
+ "num-bigint 0.5.1",
  "serde",
  "serde_json",
+ "sled",
  "tempfile",
  "tokio",
  "tower 0.5.3",
  "tracing",
+ "tracing-subscriber",
  "url",
+ "zeroize",
 ]
 
 [[package]]
 name = "e3-evm-client"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "alloy",
  "anyhow",
@@ -3803,17 +4058,19 @@ dependencies = [
 
 [[package]]
 name = "e3-evm-config"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "alloy-primitives",
  "anyhow",
+ "e3-events",
  "serde",
+ "tracing",
  "url",
 ]
 
 [[package]]
 name = "e3-evm-contracts"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "alloy-contract",
  "alloy-json-abi",
@@ -3825,18 +4082,42 @@ dependencies = [
 
 [[package]]
 name = "e3-evm-transactions"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "alloy",
 ]
 
 [[package]]
+name = "e3-fhe"
+version = "0.20.0"
+dependencies = [
+ "actix",
+ "anyhow",
+ "async-trait",
+ "bincode",
+ "e3-bfv-client",
+ "e3-data",
+ "e3-events",
+ "e3-fhe-params",
+ "e3-request",
+ "e3-utils",
+ "fhe",
+ "fhe-traits",
+ "fhe-util",
+ "rand 0.9.5",
+ "rand_chacha 0.9.0",
+ "serde",
+ "tracing",
+]
+
+[[package]]
 name = "e3-fhe-params"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "alloy-dyn-abi",
  "alloy-primitives",
  "anyhow",
+ "bincode",
  "clap",
  "e3-committee",
  "fhe",
@@ -3854,7 +4135,7 @@ dependencies = [
 
 [[package]]
 name = "e3-fs"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3866,8 +4147,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "e3-hamt"
+version = "0.20.0"
+
+[[package]]
 name = "e3-indexer"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "alloy",
  "async-trait",
@@ -3883,6 +4168,7 @@ dependencies = [
  "fhe-traits",
  "rand 0.9.5",
  "serde",
+ "serde_json",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
@@ -3890,7 +4176,7 @@ dependencies = [
 
 [[package]]
 name = "e3-init"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "async-recursion",
@@ -3908,22 +4194,37 @@ dependencies = [
 ]
 
 [[package]]
-name = "e3-jobs"
-version = "0.20.0-dev.3"
+name = "e3-keyshare"
+version = "0.20.0"
 dependencies = [
- "alloy-primitives",
+ "actix",
+ "alloy",
+ "anyhow",
+ "async-trait",
  "bincode",
+ "e3-aggregator",
  "e3-bfv-client",
- "e3-blobs",
  "e3-committee",
  "e3-committee-hash",
  "e3-crypto",
+ "e3-data",
+ "e3-event-system",
+ "e3-events",
+ "e3-evm",
+ "e3-evm-config",
+ "e3-evm-contracts",
+ "e3-fhe",
  "e3-fhe-params",
+ "e3-multithread",
  "e3-polynomial",
  "e3-polynomial-fhe",
- "e3-protocol",
+ "e3-request",
+ "e3-sync",
+ "e3-task-pool",
+ "e3-test-support",
  "e3-trbfv",
  "e3-utils",
+ "e3-zk-build",
  "e3-zk-config",
  "e3-zk-prover",
  "e3-zk-witness",
@@ -3934,26 +4235,36 @@ dependencies = [
  "rand 0.9.5",
  "rand_chacha 0.9.0",
  "rand_core 0.9.5",
- "rayon",
  "serde",
- "thiserror 1.0.69",
+ "serde_json",
+ "tempfile",
  "tokio",
+ "toml",
+ "tracing",
  "zeroize",
 ]
 
 [[package]]
-name = "e3-journal"
-version = "0.20.0-dev.3"
+name = "e3-layout-lock"
+version = "0.20.0"
 dependencies = [
- "e3-engine",
- "redb",
- "tempfile",
+ "bincode",
+ "e3-utils",
+ "hex",
+ "serde",
+ "sha2 0.10.9",
 ]
 
 [[package]]
 name = "e3-logger"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
+ "actix",
+ "alloy",
+ "base64 0.22.1",
+ "e3-events",
+ "e3-utils",
+ "e3-zk-config",
  "serde",
  "serde_json",
  "tracing",
@@ -3961,44 +4272,67 @@ dependencies = [
 ]
 
 [[package]]
-name = "e3-node"
-version = "0.20.0-dev.3"
+name = "e3-multithread"
+version = "0.20.0"
 dependencies = [
+ "actix",
  "alloy",
- "alloy-primitives",
- "alloy-signer",
- "alloy-signer-local",
- "alloy-sol-types",
+ "anyhow",
+ "e3-bfv-client",
+ "e3-committee",
+ "e3-committee-hash",
+ "e3-crypto",
+ "e3-events",
+ "e3-fhe-params",
+ "e3-request",
+ "e3-task-pool",
+ "e3-trbfv",
+ "e3-utils",
+ "e3-zk-config",
+ "e3-zk-prover",
+ "rand 0.9.5",
+ "rand_chacha 0.9.0",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "e3-net"
+version = "0.20.0"
+dependencies = [
+ "actix",
  "anyhow",
  "async-trait",
  "bincode",
- "e3-blobs",
- "e3-chain",
+ "chrono",
+ "derivative",
  "e3-ciphernode-config",
  "e3-crypto",
- "e3-data-availability",
- "e3-engine",
- "e3-entrypoint",
- "e3-evm-contracts",
- "e3-jobs",
- "e3-journal",
- "e3-p2p",
- "e3-protocol",
+ "e3-data",
+ "e3-event-system",
+ "e3-events",
+ "e3-layout-lock",
+ "e3-request",
+ "e3-sync",
+ "e3-trbfv",
  "e3-utils",
- "e3-zk-prover",
  "futures",
+ "hex",
+ "libp2p",
+ "rand 0.9.5",
  "serde",
+ "serde_bytes",
  "serde_json",
- "tempfile",
- "thiserror 1.0.69",
+ "sha2 0.10.9",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
 name = "e3-openvm-host"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "e3-compute-provider",
@@ -4010,7 +4344,7 @@ dependencies = [
 
 [[package]]
 name = "e3-openvm-types"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "bincode",
  "e3-compute-provider",
@@ -4018,28 +4352,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "e3-p2p"
-version = "0.20.0-dev.3"
-dependencies = [
- "alloy-primitives",
- "alloy-signer",
- "e3-blobs",
- "e3-protocol",
- "e3-utils",
- "futures",
- "libp2p",
- "serde",
- "serde_bytes",
- "sha2 0.10.9",
- "tempfile",
- "thiserror 1.0.69",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "e3-polynomial"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "num-bigint 0.5.1",
  "num-integer",
@@ -4050,7 +4364,7 @@ dependencies = [
 
 [[package]]
 name = "e3-polynomial-fhe"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "e3-polynomial",
  "fhe-math",
@@ -4059,7 +4373,7 @@ dependencies = [
 
 [[package]]
 name = "e3-program-runner"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "e3-compute-provider",
@@ -4070,7 +4384,7 @@ dependencies = [
 
 [[package]]
 name = "e3-program-server"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "actix-web",
  "alloy-primitives",
@@ -4088,23 +4402,44 @@ dependencies = [
 ]
 
 [[package]]
-name = "e3-protocol"
-version = "0.20.0-dev.3"
+name = "e3-request"
+version = "0.20.0"
 dependencies = [
- "alloy-primitives",
- "alloy-signer",
- "alloy-signer-local",
- "alloy-sol-types",
+ "actix",
+ "alloy",
+ "anyhow",
+ "async-trait",
  "bincode",
+ "e3-bfv-client",
  "e3-committee",
- "hex",
+ "e3-committee-hash",
+ "e3-crypto",
+ "e3-data",
+ "e3-events",
+ "e3-fhe-params",
+ "e3-trbfv",
+ "e3-utils",
+ "e3-zk-config",
  "serde",
- "thiserror 1.0.69",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]
 name = "e3-safe"
-version = "0.20.0-dev.3"
+version = "0.20.0-dev.2"
+source = "git+https://github.com/theinterfold/interfold?rev=ab6b9c943b6d23eda8d0ba5f2efd9039635acfa4#ab6b9c943b6d23eda8d0ba5f2efd9039635acfa4"
+dependencies = [
+ "ark-bn254 0.5.0",
+ "ark-ff 0.5.0",
+ "hex",
+ "sha3",
+ "taceo-poseidon2",
+]
+
+[[package]]
+name = "e3-safe"
+version = "0.20.0"
 dependencies = [
  "ark-bn254 0.5.0",
  "ark-ff 0.5.0",
@@ -4121,7 +4456,7 @@ dependencies = [
 
 [[package]]
 name = "e3-sdk"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "e3-bfv-client",
  "e3-evm-client",
@@ -4130,24 +4465,91 @@ dependencies = [
 ]
 
 [[package]]
-name = "e3-sim"
-version = "0.20.0-dev.3"
+name = "e3-slashing"
+version = "0.20.0"
 dependencies = [
- "alloy-primitives",
+ "actix",
+ "alloy",
+ "anyhow",
+ "async-trait",
+ "bincode",
+ "chrono",
  "e3-committee",
- "e3-crypto",
- "e3-engine",
- "e3-jobs",
- "e3-protocol",
+ "e3-data",
+ "e3-event-system",
+ "e3-events",
+ "e3-fhe-params",
+ "e3-layout-lock",
+ "e3-request",
+ "e3-utils",
+ "e3-zk-config",
+ "hex",
+ "serde",
+ "sha2 0.10.9",
+ "tracing",
+]
+
+[[package]]
+name = "e3-sortition"
+version = "0.20.0"
+dependencies = [
+ "actix",
+ "alloy",
+ "anyhow",
+ "async-trait",
+ "bincode",
+ "e3-committee",
+ "e3-data",
+ "e3-event-system",
+ "e3-events",
+ "e3-fhe-params",
+ "e3-request",
+ "e3-sync",
+ "e3-utils",
+ "num",
+ "num-bigint 0.5.1",
  "rand 0.9.5",
- "rand_chacha 0.9.0",
+ "serde",
+ "tempfile",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "e3-sync"
+version = "0.20.0"
+dependencies = [
+ "actix",
+ "anyhow",
+ "bincode",
+ "e3-data",
+ "e3-event-system",
+ "e3-events",
+ "e3-request",
+ "e3-utils",
+ "hex",
+ "serde",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "e3-task-pool"
+version = "0.20.0"
+dependencies = [
+ "rayon",
+ "thiserror 1.0.69",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "e3-test-support"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
+ "libc",
  "rand 0.9.5",
  "rand_chacha 0.9.0",
  "tokio",
@@ -4157,39 +4559,57 @@ dependencies = [
 
 [[package]]
 name = "e3-tests"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
- "clap",
- "e3-bfv-client",
- "e3-fhe-params",
- "fhe",
- "fhe-traits",
- "hex",
- "rand 0.9.5",
- "rand_chacha 0.9.0",
-]
-
-[[package]]
-name = "e3-trbfv"
-version = "0.20.0-dev.3"
-dependencies = [
+ "actix",
+ "alloy",
+ "alloy-primitives",
  "anyhow",
+ "async-std",
+ "base64 0.22.1",
  "bincode",
- "derivative",
+ "clap",
+ "e3-aggregator",
  "e3-bfv-client",
  "e3-bfv-test-support",
+ "e3-ciphernode-builder",
+ "e3-ciphernode-config",
+ "e3-committee",
  "e3-crypto",
+ "e3-data",
+ "e3-event-system",
+ "e3-events",
+ "e3-evm",
+ "e3-evm-config",
+ "e3-fhe",
  "e3-fhe-params",
+ "e3-keyshare",
+ "e3-layout-lock",
+ "e3-logger",
+ "e3-multithread",
+ "e3-net",
+ "e3-request",
+ "e3-sdk",
+ "e3-sortition",
+ "e3-sync",
  "e3-test-support",
+ "e3-trbfv",
  "e3-utils",
+ "e3-zk-build",
+ "e3-zk-config",
+ "e3-zk-prover",
  "fhe",
- "fhe-math",
  "fhe-traits",
- "ndarray",
+ "fhe-util",
+ "hex",
+ "libp2p",
  "num-bigint 0.5.1",
- "petname",
  "rand 0.9.5",
+ "rand_chacha 0.9.0",
  "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -4197,9 +4617,52 @@ dependencies = [
 ]
 
 [[package]]
-name = "e3-utils"
-version = "0.20.0-dev.3"
+name = "e3-trbfv"
+version = "0.20.0"
 dependencies = [
+ "alloy",
+ "anyhow",
+ "bincode",
+ "derivative",
+ "e3-bfv-client",
+ "e3-bfv-test-support",
+ "e3-committee",
+ "e3-committee-hash",
+ "e3-crypto",
+ "e3-events",
+ "e3-fhe",
+ "e3-fhe-params",
+ "e3-polynomial",
+ "e3-polynomial-fhe",
+ "e3-test-support",
+ "e3-utils",
+ "e3-zk-build",
+ "e3-zk-config",
+ "e3-zk-prover",
+ "e3-zk-witness",
+ "fhe",
+ "fhe-math",
+ "fhe-traits",
+ "ndarray",
+ "num-bigint 0.5.1",
+ "petname",
+ "rand 0.9.5",
+ "rand_chacha 0.9.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "zeroize",
+]
+
+[[package]]
+name = "e3-utils"
+version = "0.20.0"
+dependencies = [
+ "actix",
  "anyhow",
  "bincode",
  "e3-utils-derive",
@@ -4213,7 +4676,7 @@ dependencies = [
 
 [[package]]
 name = "e3-utils-derive"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "hex",
  "proc-macro2",
@@ -4223,7 +4686,7 @@ dependencies = [
 
 [[package]]
 name = "e3-wasm"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "e3-bfv-client",
  "e3-fhe-params",
@@ -4236,13 +4699,14 @@ dependencies = [
 
 [[package]]
 name = "e3-zk-benchmarks"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "acir",
  "anyhow",
  "chrono",
  "clap",
  "e3-committee",
+ "e3-events",
  "e3-fhe-params",
  "e3-zk-build",
  "e3-zk-config",
@@ -4261,7 +4725,7 @@ dependencies = [
 
 [[package]]
 name = "e3-zk-build"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "alloy-primitives",
  "anyhow",
@@ -4271,6 +4735,7 @@ dependencies = [
  "clap",
  "e3-committee",
  "e3-fhe-params",
+ "e3-safe 0.20.0",
  "e3-zk-config",
  "e3-zk-witness",
  "fhe",
@@ -4285,8 +4750,9 @@ dependencies = [
 
 [[package]]
 name = "e3-zk-config"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
+ "alloy-primitives",
  "ark-bn254 0.5.0",
  "ark-ff 0.5.0",
  "bincode",
@@ -4300,29 +4766,47 @@ dependencies = [
  "num-traits",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 1.0.69",
 ]
 
 [[package]]
 name = "e3-zk-prover"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "acir",
+ "actix",
+ "acvm",
  "alloy",
  "anyhow",
  "ark-bn254 0.5.0",
  "ark-ff 0.5.0",
+ "async-trait",
  "base64 0.22.1",
+ "bincode",
  "bn254_blackbox_solver",
  "chrono",
- "derivative",
  "directories",
+ "e3-bfv-client",
  "e3-committee",
  "e3-committee-hash",
+ "e3-crypto",
+ "e3-data",
+ "e3-event-system",
+ "e3-events",
+ "e3-evm",
  "e3-fhe-params",
+ "e3-layout-lock",
+ "e3-net",
  "e3-polynomial",
  "e3-polynomial-fhe",
+ "e3-request",
+ "e3-slashing",
+ "e3-sortition",
+ "e3-sync",
+ "e3-task-pool",
  "e3-test-support",
+ "e3-trbfv",
  "e3-utils",
  "e3-zk-config",
  "e3-zk-samples",
@@ -4342,9 +4826,12 @@ dependencies = [
  "num-traits",
  "paste",
  "rand 0.9.5",
+ "rand_chacha 0.9.0",
  "rayon",
  "reqwest",
+ "rmp-serde",
  "serde",
+ "serde_bytes",
  "serde_json",
  "sha2 0.10.9",
  "tar",
@@ -4359,12 +4846,14 @@ dependencies = [
 
 [[package]]
 name = "e3-zk-samples"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
+ "anyhow",
  "e3-committee",
  "e3-fhe-params",
  "e3-polynomial",
  "e3-polynomial-fhe",
+ "e3-trbfv",
  "e3-zk-config",
  "e3-zk-witness",
  "fhe",
@@ -4374,12 +4863,13 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-traits",
  "rand 0.9.5",
+ "serde_json",
  "zeroize",
 ]
 
 [[package]]
 name = "e3-zk-witness"
-version = "0.20.0-dev.3"
+version = "0.20.0"
 dependencies = [
  "anyhow",
  "ark-bn254 0.5.0",
@@ -4388,7 +4878,7 @@ dependencies = [
  "e3-fhe-params",
  "e3-polynomial",
  "e3-polynomial-fhe",
- "e3-safe",
+ "e3-safe 0.20.0",
  "e3-zk-config",
  "e3-zk-samples",
  "fhe",
@@ -4406,6 +4896,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 1.0.69",
+ "zeroize",
 ]
 
 [[package]]
@@ -4706,11 +5197,13 @@ dependencies = [
 
 [[package]]
 name = "fhe"
-version = "0.6.0"
-source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.6.0#30cce84140a0fa7ce7a39e40f4882dc0fef81820"
+version = "0.8.0"
+source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f4425176ba828f46682bddf68d86ea45a"
 dependencies = [
+ "ark-ff 0.5.0",
  "bincode",
  "doc-comment",
+ "e3-safe 0.20.0-dev.2",
  "fhe-math",
  "fhe-traits",
  "fhe-util",
@@ -4732,8 +5225,8 @@ dependencies = [
 
 [[package]]
 name = "fhe-math"
-version = "0.6.0"
-source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.6.0#30cce84140a0fa7ce7a39e40f4882dc0fef81820"
+version = "0.8.0"
+source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f4425176ba828f46682bddf68d86ea45a"
 dependencies = [
  "ethnum",
  "fhe-traits",
@@ -4756,16 +5249,16 @@ dependencies = [
 
 [[package]]
 name = "fhe-traits"
-version = "0.6.0"
-source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.6.0#30cce84140a0fa7ce7a39e40f4882dc0fef81820"
+version = "0.8.0"
+source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f4425176ba828f46682bddf68d86ea45a"
 dependencies = [
  "rand 0.9.5",
 ]
 
 [[package]]
 name = "fhe-util"
-version = "0.6.0"
-source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.6.0#30cce84140a0fa7ce7a39e40f4882dc0fef81820"
+version = "0.8.0"
+source = "git+https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f4425176ba828f46682bddf68d86ea45a"
 dependencies = [
  "num-bigint-dig",
  "num-traits",
@@ -7828,6 +8321,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "opentelemetry-stdout"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7e27d446dabd68610ef0b77d07b102ecde827a4596ea9c01a4d3811e945b286"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "opentelemetry",
+ "opentelemetry_sdk",
+]
+
+[[package]]
 name = "opentelemetry_sdk"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8939,15 +9444,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3edd4d5d42c92f0a659926464d4cce56b562761267ecf0f469d85b7de384175"
 
 [[package]]
-name = "redb"
-version = "4.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b317ef681e18f6091efbfab532eaf924a135c492d9d0299d0fbfae07e92a39b"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "redox_syscall"
 version = "0.2.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9631,6 +10127,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "scc"
+version = "2.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46e6f046b7fef48e2660c57ed794263155d713de679057f2d0c169bfc6e756cc"
+dependencies = [
+ "sdd",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9699,6 +10204,12 @@ dependencies = [
  "salsa20",
  "sha2 0.10.9",
 ]
+
+[[package]]
+name = "sdd"
+version = "3.0.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "490dcfcbfef26be6800d11870ff2df8774fa6e86d047e3e8c8a76b25655e41ca"
 
 [[package]]
 name = "sec1"
@@ -9982,6 +10493,31 @@ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
  "base16ct 1.0.0",
  "serde",
+]
+
+[[package]]
+name = "serial_test"
+version = "3.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b258109f244e1d6891bf1053a55d63a5cd4f8f4c30cf9a1280989f80e7a1fa9"
+dependencies = [
+ "futures",
+ "log",
+ "once_cell",
+ "parking_lot 0.12.5",
+ "scc",
+ "serial_test_derive",
+]
+
+[[package]]
+name = "serial_test_derive"
+version = "3.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d69265a08751de7844521fd15003ae0a888e035773ba05695c5c759a6f89eef"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]

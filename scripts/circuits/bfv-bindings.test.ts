@@ -63,9 +63,11 @@ test('deployment routes retain chain policy and order while projecting owner met
       ['insecure-64', 'minimum'],
       ['insecure-64', 'micro'],
       ['insecure-64', 'small'],
+      ['insecure-64', 'medium'],
       ['secure-8192', 'minimum'],
       ['secure-8192', 'micro'],
       ['secure-8192', 'small'],
+      ['secure-8192', 'medium'],
     ],
   )
   assert.deepEqual(
@@ -126,7 +128,7 @@ test('generated parameters retain independent ABI and configuration-ID vectors',
       vector.cryptoConfigId,
     )
   }
-  assert.equal(bfvPresetForParamSet(1), undefined)
+  for (const historical of [0, 1, 2]) assert.equal(bfvPresetForParamSet(historical), undefined)
   assert.equal(bfvPresetForParamSet(256), undefined)
   assert.equal(bfvPresetForParamSet('0' as unknown as number), undefined)
   assert.deepEqual(BFV_PARAMS.insecure64, BFV_PRESETS['insecure-64'].threshold)
@@ -354,13 +356,14 @@ test('the dependency-free committee gate compares binding values, not consumer i
       'packages/interfold-contracts/scripts/protocol/constants.ts',
       'packages/interfold-contracts/scripts/utils.ts',
       'packages/interfold-contracts/contracts/lib/BfvProtocol.sol',
+      'packages/interfold-contracts/contracts/lib/ActiveCryptoConfig.sol',
       'packages/interfold-contracts/tasks/interfold.ts',
       'packages/interfold-sdk/src/utils.ts',
       'crates/bfv/params/src/constants.rs',
       'crates/committee/src/lib.rs',
       'crates/evm/client/src/contracts.rs',
       'circuits/lib/src/configs/committee/active.nr',
-      ...['minimum', 'micro', 'small'].map((committee) => `circuits/lib/src/configs/committee/${committee}/mod.nr`),
+      ...['minimum', 'micro', 'small', 'medium'].map((committee) => `circuits/lib/src/configs/committee/${committee}/mod.nr`),
       ...['insecure', 'secure'].map((preset) => `circuits/lib/src/configs/${preset}/threshold.nr`),
     ]
     for (const file of files) {
@@ -392,19 +395,41 @@ test('the dependency-free committee gate compares binding values, not consumer i
     stale.bfv.profiles[0].configurations[0].cryptoConfigId = `0x${'00'.repeat(32)}`
     writeFileSync(binding, JSON.stringify(stale))
     assert.throws(check, /SS_INSECURE_64_MINIMUM config ID must match/)
-    // A binding that cannot be read, or that drops an admitted configuration, must not leave the
+    // A binding that cannot be read, or that drops a configuration, must not leave the
     // configuration-ID comparison with nothing to compare.
     const unreadable = JSON.parse(source)
     delete unreadable.bfv.profiles
     writeFileSync(binding, JSON.stringify(unreadable))
-    assert.throws(check, /could not read the admitted configurations/)
+    assert.throws(check, /could not read the profile configurations/)
     const dropped = JSON.parse(source)
     const secure = dropped.bfv.profiles.find((profile: { profile: string }) => profile.profile === 'ss-secure-8192')
     secure.configurations = secure.configurations.filter((configuration: { committee: string }) => configuration.committee !== 'small')
     writeFileSync(binding, JSON.stringify(dropped))
     assert.throws(check, /must match the \*_CONFIG_ID constants/)
     writeFileSync(binding, source)
-    for (const committee of ['minimum', 'micro', 'small']) {
+    const changedDisabled = JSON.parse(source)
+    const synchronized = changedDisabled.bfv.profiles.find((profile: { protocol: string }) => profile.protocol === 'synchronized')
+    assert.ok(synchronized)
+    synchronized.configurations[0].cryptoConfigId = `0x${'00'.repeat(32)}`
+    writeFileSync(binding, JSON.stringify(changedDisabled))
+    assert.throws(check, /SYNC_INSECURE_64_MINIMUM config ID must match/)
+    for (const protocol of ['secret-shared', 'synchronized']) {
+      const changed = JSON.parse(source)
+      const configuration = changed.bfv.profiles.find((profile: { protocol: string }) => profile.protocol === protocol).configurations[0]
+      configuration.admissionEnabled = !configuration.admissionEnabled
+      writeFileSync(binding, JSON.stringify(changed))
+      assert.throws(check, /admitted configurations must match the request configuration identities/)
+    }
+    writeFileSync(binding, source)
+    const active = join(temp, 'packages/interfold-contracts/contracts/lib/ActiveCryptoConfig.sol')
+    const originalActive = readFileSync(active, 'utf8')
+    writeFileSync(
+      active,
+      originalActive.replaceAll('BfvProtocol.SS_INSECURE_64_MINIMUM_CONFIG_ID', 'BfvProtocol.SYNC_INSECURE_64_MINIMUM_CONFIG_ID'),
+    )
+    assert.throws(check, /admitted configurations must match the request configuration identities/)
+    writeFileSync(active, originalActive)
+    for (const committee of ['minimum', 'micro', 'small', 'medium']) {
       const changed = JSON.parse(source)
       changed.committees.find((record) => record.name === committee).h += 1
       writeFileSync(binding, JSON.stringify(changed))
@@ -441,13 +466,13 @@ test('the packed BFV subpath builds browser-targeted bundles, ESM, CJS, and decl
     execFileSync('tar', ['-xzf', join(temp, archive), '--strip-components=1', '-C', installed])
     const profiles = JSON.parse(readFileSync(join(root, 'crates/bfv/params/tests/fixtures/bfv_profiles.json'), 'utf8'))
     const secure = profiles.profiles.find((v: { profile: string }) => v.profile === 'ss-secure-8192')
-    const check = `if (bfv.bfvConfiguration('ss-secure-8192', 0).configId !== ${JSON.stringify(secure.configurations[0].cryptoConfigId)}) throw new Error('wrong ID'); if (typeof bfv.bfvPresetForParamSet(2).threshold.degree !== 'bigint') throw new Error('lost integer type'); if (bfv.decryptionAggregatorLayout(4).publicInputsLength !== 73) throw new Error('wrong layout');`
+    const check = `if (bfv.bfvConfiguration('ss-secure-8192', 0).configId !== ${JSON.stringify(secure.configurations[0].cryptoConfigId)}) throw new Error('wrong ID'); if (typeof bfv.bfvPresetForParamSet(3).threshold.degree !== 'bigint') throw new Error('lost integer type'); if (bfv.decryptionAggregatorLayout(4).publicInputsLength !== 73) throw new Error('wrong layout');`
     execFileSync(process.execPath, ['--input-type=module', '-e', `import * as bfv from '@interfold/contracts/bfv'; ${check}`], {
       cwd: temp,
       stdio: 'pipe',
     })
     execFileSync(process.execPath, ['-e', `const bfv = require('@interfold/contracts/bfv'); ${check}`], { cwd: temp, stdio: 'pipe' })
-    const consumer = `const degree: bigint = bfv.bfvPresetForParamSet(2)!.threshold.degree; const id: \`0x\${string}\` = bfv.bfvConfiguration('ss-secure-8192', 0).configId; void degree; void id;
+    const consumer = `const degree: bigint = bfv.bfvPresetForParamSet(3)!.threshold.degree; const id: \`0x\${string}\` = bfv.bfvConfiguration('ss-secure-8192', 0).configId; void degree; void id;
 // @ts-expect-error unknown preset keys are not supported
 bfv.BFV_PRESETS.missing;
 // @ts-expect-error unknown profile names are not supported

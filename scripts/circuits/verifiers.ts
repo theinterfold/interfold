@@ -177,10 +177,10 @@ class VerifierGenerator {
     const mode = this.options.check ? 'Checking' : 'Generating'
     console.log(`🔮 ${mode} Solidity verifiers from Noir circuits...\n`)
 
+    const targetPreset = this.targetPreset()
+    if (!ALL_PRESETS.some((preset) => preset === targetPreset)) throw new Error(`Unsupported verifier preset: ${targetPreset}`)
     this.checkTool('nargo --version', 'nargo')
     this.checkTool('bb --version', 'bb')
-
-    const targetPreset = this.targetPreset()
 
     const targetCommittee = this.targetCommittee()
 
@@ -376,11 +376,11 @@ class VerifierGenerator {
     return { content: solidity, outputPath }
   }
 
-  renderFromKey(vkPath: string, name: string, outputPath: string): string {
+  renderFromKey(vkPath: string, name: string, outputPath: string, bb = 'bb'): string {
     const job = mkdtempSync(join(tmpdir(), 'interfold-solidity-verifier-'))
     try {
       const rawSolPath = join(job, 'verifier.sol')
-      execFileSync('bb', ['write_solidity_verifier', '-k', vkPath, '-o', rawSolPath], { stdio: 'pipe' })
+      execFileSync(bb, ['write_solidity_verifier', '-k', vkPath, '-o', rawSolPath], { stdio: 'pipe' })
       if (!existsSync(rawSolPath)) throw new Error('bb write_solidity_verifier did not produce output')
       const contractName = this.toContractName(name)
       let solidity = readFileSync(rawSolPath, 'utf-8')
@@ -799,7 +799,7 @@ Options:
   --preset <name>        BFV preset for circuits/bin (insecure-64 | secure-8192).
                          Defaults to insecure-64. Check mode compares the committed verifier
                          for the selected preset and committee.
-  --committee <name>     Committee size (minimum | micro | small). When omitted, read from
+  --committee <name>     Committee size (minimum | micro | small | medium). When omitted, read from
                          circuits/bin/.active-preset.json. Non-canonical pairs write to
                          honk/<preset>/<committee>/ so committed canonical files are not clobbered.
   --output-dir <path>    Write generated verifiers here instead of the committed honk/ dir.
@@ -830,11 +830,12 @@ if (require.main === module) {
   })
 }
 
-export function renderSolidityVerifier(root: string, key: string, circuit: string, outputPath: string): string {
+export function renderSolidityVerifier(root: string, key: string, circuit: string, outputPath: string, bb = 'bb'): string {
   return new VerifierGenerator(root, { outputDir: dirname(outputPath), check: true, compile: false }).renderFromKey(
     key,
     circuit,
     outputPath,
+    bb,
   )
 }
 

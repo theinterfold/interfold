@@ -12,7 +12,6 @@
 
 use ark_bn254::Fr as Field;
 use ark_ff::{BigInt as FieldInteger, BigInteger, PrimeField};
-use e3_fhe_params::{build_pair_for_preset, BfvPreset};
 use e3_polynomial::{CrtPolynomial, Polynomial};
 use e3_polynomial_fhe::FromFhePolynomial as _;
 use e3_safe::SafeSponge;
@@ -52,9 +51,41 @@ const DS_SHARE_COMPUTATION: [u8; 64] = [
 ];
 
 /// String: "SHARE_ENCRYPTION"
-const DS_SHARE_ENCRYPTION: [u8; 64] = [
+pub(crate) const DS_SHARE_ENCRYPTION: [u8; 64] = [
     0x53, 0x48, 0x41, 0x52, 0x45, 0x5f, 0x45, 0x4e, 0x43, 0x52, 0x59, 0x50, 0x54, 0x49, 0x4f, 0x4e,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "SHARE_COMPUTATION_CHAIN_STATE"
+pub(crate) const DS_SHARE_COMPUTATION_CHAIN_STATE: [u8; 64] = [
+    0x53, 0x48, 0x41, 0x52, 0x45, 0x5f, 0x43, 0x4f, 0x4d, 0x50, 0x55, 0x54, 0x41, 0x54, 0x49, 0x4f,
+    0x4e, 0x5f, 0x43, 0x48, 0x41, 0x49, 0x4e, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x45, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "SHARE_COMPUTATION_CHAIN_SECRET"
+pub const DS_SHARE_COMPUTATION_CHAIN_SECRET: [u8; 64] = [
+    0x53, 0x48, 0x41, 0x52, 0x45, 0x5f, 0x43, 0x4f, 0x4d, 0x50, 0x55, 0x54, 0x41, 0x54, 0x49, 0x4f,
+    0x4e, 0x5f, 0x43, 0x48, 0x41, 0x49, 0x4e, 0x5f, 0x53, 0x45, 0x43, 0x52, 0x45, 0x54, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "SHARE_COMPUTATION_CHAIN_OUTPUT"
+pub(crate) const DS_SHARE_COMPUTATION_CHAIN_OUTPUT: [u8; 64] = [
+    0x53, 0x48, 0x41, 0x52, 0x45, 0x5f, 0x43, 0x4f, 0x4d, 0x50, 0x55, 0x54, 0x41, 0x54, 0x49, 0x4f,
+    0x4e, 0x5f, 0x43, 0x48, 0x41, 0x49, 0x4e, 0x5f, 0x4f, 0x55, 0x54, 0x50, 0x55, 0x54, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+];
+
+/// String: "SHARE_DECRYPTION_CHAIN_STATE"
+pub(crate) const DS_SHARE_DECRYPTION_CHAIN_STATE: [u8; 64] = [
+    0x53, 0x48, 0x41, 0x52, 0x45, 0x5f, 0x44, 0x45, 0x43, 0x52, 0x59, 0x50, 0x54, 0x49, 0x4f, 0x4e,
+    0x5f, 0x43, 0x48, 0x41, 0x49, 0x4e, 0x5f, 0x53, 0x54, 0x41, 0x54, 0x45, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
@@ -77,7 +108,7 @@ const DS_CIPHERTEXT: [u8; 64] = [
 ];
 
 /// String: "AGGREGATED_SHARES"
-const DS_AGGREGATED_SHARES: [u8; 64] = [
+pub(crate) const DS_AGGREGATED_SHARES: [u8; 64] = [
     0x41, 0x47, 0x47, 0x52, 0x45, 0x47, 0x41, 0x54, 0x45, 0x44, 0x5f, 0x53, 0x48, 0x41, 0x52, 0x45,
     0x53, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -213,14 +244,11 @@ pub fn compute_dkg_pk_commitment(pk0: &CrtPolynomial, pk1: &CrtPolynomial, bit_p
 /// different key bytes.
 pub fn compute_dkg_pk_commitment_from_public_key_bytes(
     public_key_bytes: &[u8],
-    preset: BfvPreset,
+    config: &e3_zk_config::dkg::pk::Configs,
 ) -> Result<[u8; 32], crate::WitnessError> {
-    // `build_pair_for_preset` accepts the threshold member of a preset pair. Callers may already
-    // have resolved the DKG counterpart, so normalize either representation here.
-    let threshold_preset = preset.threshold_counterpart().unwrap_or(preset);
-    let (_, dkg_params) = build_pair_for_preset(threshold_preset)
-        .map_err(|e| crate::WitnessError::Other(format!("BFV preset pair: {e}")))?;
-    let public_key = PublicKey::from_bytes(public_key_bytes, &dkg_params)
+    // SS and synchronized profiles share threshold parameters, but not transport parameters.
+    let dkg_params = &config.params;
+    let public_key = PublicKey::from_bytes(public_key_bytes, dkg_params)
         .map_err(|e| crate::WitnessError::Other(format!("PublicKey deserialize: {e:?}")))?;
 
     let pk0 = public_key
@@ -236,11 +264,7 @@ pub fn compute_dkg_pk_commitment_from_public_key_bytes(
         .map_err(|e| crate::WitnessError::Other(format!("pk0 conversion: {e}")))?;
     let pk1 = crate::encoding::fhe_poly_to_crt_centered(pk1, moduli)
         .map_err(|e| crate::WitnessError::Other(format!("pk1 conversion: {e}")))?;
-    let commitment = compute_dkg_pk_commitment(
-        &pk0,
-        &pk1,
-        e3_fhe_params::utils::compute_modulus_bit(&dkg_params),
-    );
+    let commitment = compute_dkg_pk_commitment(&pk0, &pk1, config.pk_bit);
 
     let (_, be_bytes) = commitment.to_bytes_be();
     if be_bytes.len() > 32 {
@@ -474,9 +498,8 @@ pub fn compute_ciphertext_commitment_from_power_basis(
 
 fn ciphertext_commitment_from_packed(payload0: Vec<Field>, payload1: Vec<Field>) -> BigInt {
     let io = [0x80000000 | payload0.len() as u32, 1];
-    let commit_ct0 = compute_commitments(payload0, DS_CIPHERTEXT, io)[0];
-
-    let commit_ct1 = compute_commitments(payload1, DS_CIPHERTEXT, io)[0];
+    let commit_ct0 = packed_ciphertext_component(payload0, io);
+    let commit_ct1 = packed_ciphertext_component(payload1, io);
 
     let inputs = vec![commit_ct0, commit_ct1];
     let io = [0x80000000 | inputs.len() as u32, 1];
@@ -484,6 +507,19 @@ fn ciphertext_commitment_from_packed(payload0: Vec<Field>, payload1: Vec<Field>)
     let commitment_bytes = commitment_field.into_bigint().to_bytes_le();
 
     BigInt::from_bytes_le(num_bigint::Sign::Plus, &commitment_bytes)
+}
+
+fn packed_ciphertext_component(payload: Vec<Field>, io: [u32; 2]) -> Field {
+    compute_commitments(payload, DS_CIPHERTEXT, io)[0]
+}
+
+/// The existing component hash inside the ciphertext commitment. Synchronized C7 needs to
+/// open c0 independently, without the private c1 witness from C6.
+pub fn ciphertext_component_commitment(component: &CrtPolynomial, bit_ct: u32) -> BigInt {
+    let payload = flatten(Vec::new(), &component.limbs, bit_ct);
+    let io = [0x80000000 | payload.len() as u32, 1];
+    let digest = packed_ciphertext_component(payload, io);
+    BigInt::from_bytes_le(num_bigint::Sign::Plus, &digest.into_bigint().to_bytes_le())
 }
 
 /// Compute aggregated shares commitment (either sk_shares or e_sm_shares).
@@ -692,7 +728,7 @@ fn packing_layout(bit: u32) -> (u32, u32) {
 /// A vector of field elements containing the packed coefficients.
 /// The number of field elements is `ceil(poly.coefficients().len() / group)` where `group` is
 /// determined by the packing layout.
-fn packer(polynomial: &Polynomial, bit: u32) -> Vec<Field> {
+pub(crate) fn packer(polynomial: &Polynomial, bit: u32) -> Vec<Field> {
     packer_fixed_width(polynomial, bit).unwrap_or_else(|| packer_bigint(polynomial, bit))
 }
 
@@ -995,37 +1031,41 @@ mod tests {
     #[test]
     fn compute_dkg_pk_commitment_from_public_key_bytes_matches_circuit_inputs() {
         use crate::dkg::pk::Inputs;
-        use e3_fhe_params::{build_pair_for_preset, BfvPreset};
+        use e3_fhe_params::BfvProfile;
         use e3_zk_config::dkg::pk::Configs;
         use fhe::bfv::{PublicKey, SecretKey};
         use fhe_traits::Serialize;
 
-        let preset = BfvPreset::InsecureThreshold64;
-        let (_, dkg_params) = build_pair_for_preset(preset).unwrap();
-        let mut rng = rand::rng();
-        let secret_key = SecretKey::random(&dkg_params, &mut rng);
-        let public_key = PublicKey::new(&secret_key, &mut rng);
-        let public_key_bytes = public_key.to_bytes();
+        for profile in [BfvProfile::SsInsecure64, BfvProfile::SyncDecInsecure64] {
+            let (_, dkg_params) = profile.build_pair().unwrap();
+            let mut rng = rand::rng();
+            let secret_key = SecretKey::random(&dkg_params, &mut rng);
+            let public_key = PublicKey::new(&secret_key, &mut rng);
+            let public_key_bytes = public_key.to_bytes();
 
-        let actual =
-            compute_dkg_pk_commitment_from_public_key_bytes(&public_key_bytes, preset).unwrap();
+            let config = Configs::new(&dkg_params).unwrap();
+            let actual =
+                compute_dkg_pk_commitment_from_public_key_bytes(&public_key_bytes, &config)
+                    .unwrap();
+            let inputs = Inputs::compute(&config, &public_key).unwrap();
+            let expected = compute_dkg_pk_commitment(&inputs.pk0is, &inputs.pk1is, config.pk_bit);
+            let (_, expected_bytes) = expected.to_bytes_be();
+            let mut expected_padded = [0u8; 32];
+            expected_padded[32 - expected_bytes.len()..].copy_from_slice(&expected_bytes);
 
-        let config = Configs::new(&dkg_params).unwrap();
-        let inputs = Inputs::compute(&config, &public_key).unwrap();
-        let expected = compute_dkg_pk_commitment(&inputs.pk0is, &inputs.pk1is, config.pk_bit);
-        let (_, expected_bytes) = expected.to_bytes_be();
-        let mut expected_padded = [0u8; 32];
-        expected_padded[32 - expected_bytes.len()..].copy_from_slice(&expected_bytes);
-
-        assert_eq!(actual, expected_padded);
+            assert_eq!(actual, expected_padded);
+        }
     }
 
     #[test]
     fn compute_dkg_pk_commitment_rejects_malformed_public_key() {
-        assert!(compute_dkg_pk_commitment_from_public_key_bytes(
-            b"not a BFV public key",
-            e3_fhe_params::BfvPreset::InsecureThreshold64,
-        )
-        .is_err());
+        let (_, params) = e3_fhe_params::BfvProfile::SsInsecure64
+            .build_pair()
+            .unwrap();
+        let config = e3_zk_config::dkg::pk::Configs::new(&params).unwrap();
+        assert!(
+            compute_dkg_pk_commitment_from_public_key_bytes(b"not a BFV public key", &config,)
+                .is_err()
+        );
     }
 }

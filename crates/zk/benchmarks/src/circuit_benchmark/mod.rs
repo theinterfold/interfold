@@ -7,6 +7,8 @@ mod protocol;
 pub(crate) mod records;
 mod report;
 pub(crate) mod selection;
+mod synchronized;
+mod x3_actors;
 
 #[cfg(test)]
 mod tests;
@@ -51,6 +53,9 @@ pub(crate) struct Options {
     /// Artifact root containing preset/committee/variant directories.
     #[arg(long)]
     pub artifacts: Option<PathBuf>,
+    /// Archived synchronized Minimum candidate/ export for exact proof replay.
+    #[arg(long)]
+    pub candidate: Option<PathBuf>,
     /// New or empty output directory. Existing results are never overwritten.
     #[arg(long)]
     pub output: Option<PathBuf>,
@@ -156,6 +161,9 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
     if options.bench_compile && options.artifacts.is_some() {
         bail!("--bench-compile writes canonical dist artifacts; omit --artifacts");
     }
+    if options.witness_only && options.bench_vk {
+        bail!("--bench-vk cannot be measured with --witness-only");
+    }
     if options.command == "report" {
         let input = resolve(
             root,
@@ -186,13 +194,17 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
                 .context("replay requires --input <summary-or-run>")?,
         );
         let output = new_output(root, options)?;
-        let result = protocol::replay(
-            root,
-            &output,
-            &input,
-            options.mode.as_deref(),
-            options.committee.as_deref(),
-        );
+        let result = if options.candidate.is_some() {
+            synchronized::replay(root, &output, &input, options)
+        } else {
+            protocol::replay(
+                root,
+                &output,
+                &input,
+                options.mode.as_deref(),
+                options.committee.as_deref(),
+            )
+        };
         render_saved(&output)?;
         println!("Replay output: {}", output.display());
         return result;
@@ -204,10 +216,19 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         .unwrap_or_else(|| root.join("circuits/benchmarks/config.json"));
     let config: selection::Config = serde_json::from_slice(&fs::read(config_path)?)?;
     let mode = options.mode.as_deref().unwrap_or(&config.mode);
+    if let Ok(profile) = mode.parse::<e3_fhe_params::BfvProfile>() {
+        let selected = profile.for_new_request()?;
+        if selected.is_sync_x3() {
+            return x3_actors::execute(root, options, selected);
+        }
+    }
+    if options.candidate.is_some() {
+        bail!("--candidate is only for replaying an archived Minimum proof");
+    }
     let preset = match mode {
         "insecure" => BfvPreset::InsecureThreshold64,
         "secure" => BfvPreset::SecureThreshold8192,
-        _ => bail!("Mode must be insecure or secure"),
+        _ => bail!("Unknown benchmark mode {mode}; use insecure, secure, sync-insecure-64 or sync-secure-8192"),
     };
     let active_path = root.join("circuits/bin/.active-preset.json");
     let active: serde_json::Value = match fs::read(active_path) {
@@ -236,6 +257,20 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         bail!("Unsupported build pair: {preset_name}/{committee_name}");
     }
     let variant = selection::variant(&options.variant)?;
+    if options.command == "request"
+        && (committee != CiphernodesCommitteeSize::Minimum
+            || !options.circuit.is_empty()
+            || options.leaf_only
+            || options.witness_only
+            || options.bench_compile
+            || options.bench_vk
+            || options.skip_gates
+            || options.export_toml
+            || options.artifacts.is_some()
+            || options.variant != "recursive")
+    {
+        bail!("SS request benchmarks the complete Minimum lifecycle with the canonical SS archive; circuit and build options apply to run");
+    }
     let cases = if matches!(options.command.as_str(), "run" | "list") {
         config.select(mode, &options.circuit)?
     } else {
@@ -259,7 +294,15 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         let start = std::time::Instant::now();
         let build = e3_zk_build::Request {
             operation: e3_zk_build::Operation::Build,
-            preset: e3_zk_build::PresetSelection::Single(preset),
+            preset: e3_zk_build::PresetSelection::Single(
+                e3_fhe_params::BfvProfile::ALL
+                    .into_iter()
+                    .find(|profile| {
+                        profile.protocol() == e3_fhe_params::BfvDecryptionProtocol::SecretShared
+                            && profile.threshold_preset() == preset
+                    })
+                    .context("benchmark requires an SS profile")?,
+            ),
             committee: e3_zk_build::CommitteeSelection::Single(committee),
             groups: e3_zk_build::GroupSelection::All,
             circuits: Vec::new(),
@@ -290,13 +333,16 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
         work.path().join("prover"),
     );
     let prover = ZkProver::new(&backend);
-    let stamp =
+    let mut stamp =
         if options.command == "run" && cases.iter().all(|case| *case == selection::Case::Config) {
             // Config has its own compilation provenance, not a runtime archive identity.
             serde_json::Value::Null
         } else {
             artifacts::validate_pair(&artifact_root, preset_name, committee_name)?
         };
+    if options.command == "request" {
+        stamp["manifest_sha256"] = artifacts::digest(&artifact_root.join("checksums.json"))?.into();
+    }
     let noir_pin = noir_pin(root)?;
     let bb_version = run(Command::new(prover.bb_binary()).arg("--version"))?;
     if !e3_zk_build::reports_version(&bb_version, &backend.config.required_bb_version) {
@@ -325,7 +371,7 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
     let mut ude = None;
     let mut failures = Vec::new();
     for case in cases {
-        let mut record = records::Record::new(case, mode, variant);
+        let mut record = records::Record::new(case, mode, case.variant(variant));
         let result = leaf::benchmark(
             root,
             &output,
@@ -382,7 +428,9 @@ fn new_output(root: &Path, options: &Options) -> Result<PathBuf> {
     if output.exists() && fs::read_dir(&output)?.next().is_some() {
         bail!("Output directory is not empty: {}", output.display());
     }
-    fs::create_dir_all(output.join("raw"))?;
+    fs::create_dir_all(&output)?;
+    // Two runners can both see an empty directory; only one owns its exports.
+    fs::create_dir(output.join("raw"))?;
     Ok(output)
 }
 

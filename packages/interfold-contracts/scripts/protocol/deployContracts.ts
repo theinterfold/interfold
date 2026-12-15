@@ -76,6 +76,9 @@ export async function deployProtocolContracts(
   const registrySortition = await registrySortitionFactory.deploy();
   await registrySortition.waitForDeployment();
   const registrySortitionLib = await deployedAddress(registrySortition);
+  const publication = await ethers.deployContract("DkgPublicationLib");
+  await publication.waitForDeployment();
+  const dkgPublicationLib = await deployedAddress(publication);
 
   const registryFactory = await ethers.getContractFactory(
     RegistryFactory.abi,
@@ -83,6 +86,8 @@ export async function deployProtocolContracts(
       "npm/poseidon-solidity@0.0.5/PoseidonT3.sol:PoseidonT3": poseidonT3,
       "project/contracts/lib/RegistrySortitionLib.sol:RegistrySortitionLib":
         registrySortitionLib,
+      "project/contracts/lib/DkgPublicationLib.sol:DkgPublicationLib":
+        dkgPublicationLib,
     }),
     operator,
   );
@@ -259,6 +264,7 @@ export async function deployProtocolContracts(
       slashingEvidenceLib,
       poseidonT3,
       registrySortitionLib,
+      dkgPublicationLib,
       ...randomness,
       ciphernodeRegistry: registryProxy.proxy,
       ciphernodeRegistryImplementation,
@@ -304,16 +310,6 @@ async function deployMockCiphertextVerifier(ethers: any) {
   const verifier = await factory.deploy();
   await verifier.waitForDeployment();
   return deployedAddress(verifier);
-}
-
-function bfvHonkSource(
-  config: ActiveBfvConfig,
-  contractName: "DkgAggregatorVerifier" | "DecryptionAggregatorVerifier",
-): string {
-  if (config.preset === "insecure-64" && config.committee === "minimum") {
-    return `contracts/verifiers/bfv/honk/${contractName}.sol`;
-  }
-  return `contracts/verifiers/bfv/honk/${config.preset}/${config.committee}/${contractName}.sol`;
 }
 
 async function deployBfvVerifiers(
@@ -412,17 +408,14 @@ export async function deployBfvVerifierRoutes(
   };
 }
 
-async function deployBfvVerifierRoute(
-  ethers: any,
-  registry: string,
-  config: ActiveBfvConfig,
-  commitments: BfvVkCommitments,
-) {
-  const dkgSource = bfvHonkSource(config, "DkgAggregatorVerifier");
-  const decryptionSource = bfvHonkSource(
-    config,
-    "DecryptionAggregatorVerifier",
-  );
+async function deployHonkPair(ethers: any, preset: string, committee: string) {
+  const base = "contracts/verifiers/bfv/honk";
+  const directory =
+    preset === "insecure-64" && committee === "minimum"
+      ? base
+      : `${base}/${preset}/${committee}`;
+  const dkgSource = `${directory}/DkgAggregatorVerifier.sol`;
+  const decryptionSource = `${directory}/DecryptionAggregatorVerifier.sol`;
 
   const zkTranscriptFactory = await ethers.getContractFactory(
     `${dkgSource}:ZKTranscriptLib`,
@@ -474,10 +467,25 @@ async function deployBfvVerifierRoute(
   await decryptionAggregator.waitForDeployment();
   const decryptionAggregatorVerifier =
     await deployedAddress(decryptionAggregator);
+  return {
+    dkgAggregatorVerifier,
+    decryptionAggregatorVerifier,
+    verifierZkTranscriptLib,
+    dkgVerifierRelationsLib,
+    decryptionVerifierRelationsLib,
+  };
+}
 
+async function deployBfvVerifierRoute(
+  ethers: any,
+  registry: string,
+  config: ActiveBfvConfig,
+  commitments: BfvVkCommitments,
+) {
+  const honk = await deployHonkPair(ethers, config.preset, config.committee);
   const pkFactory = await ethers.getContractFactory("BfvPkVerifier");
   const pk = await pkFactory.deploy(
-    dkgAggregatorVerifier,
+    honk.dkgAggregatorVerifier,
     commitments.nodesFold,
     commitments.c5,
     config.h,
@@ -489,7 +497,7 @@ async function deployBfvVerifierRoute(
     "BfvDecryptionVerifier",
   );
   const decryption = await decryptionFactory.deploy(
-    decryptionAggregatorVerifier,
+    honk.decryptionAggregatorVerifier,
     registry,
     commitments.c6Fold,
     commitments.c7,
@@ -505,10 +513,6 @@ async function deployBfvVerifierRoute(
     committeeSize: config.committeeSize,
     decryptionVerifier,
     pkVerifier,
-    dkgAggregatorVerifier,
-    decryptionAggregatorVerifier,
-    verifierZkTranscriptLib,
-    dkgVerifierRelationsLib,
-    decryptionVerifierRelationsLib,
+    ...honk,
   };
 }

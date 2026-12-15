@@ -185,3 +185,27 @@ fn hash_to_bg_color(hash: u64) -> String {
 fn reset_color() -> &'static str {
     "\x1b[0m"
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use e3_fhe_params::BfvProfile;
+
+    #[test]
+    fn ss_share_decode_requires_the_request_ring_degree() -> Result<()> {
+        let (params, _) = BfvProfile::SsInsecure64.build_pair()?;
+        let native = Poly::<PowerBasis>::zero(params.context_at_level(0)?);
+        assert_eq!(try_poly_pb_from_bytes(&native.to_bytes(), &params)?, native);
+
+        let degree = params.degree() / 2;
+        let smaller_ring = fhe_math::rq::Context::new_arc(params.moduli(), degree)?;
+        let share = Poly::<PowerBasis>::zero(&smaller_ring);
+        let error = try_poly_pb_from_bytes(&share.to_bytes(), &params).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<fhe_math::Error>(),
+            Some(fhe_math::Error::DegreeMismatch { found, expected })
+                if *found == degree && *expected == params.degree()
+        ));
+        Ok(())
+    }
+}

@@ -6,6 +6,8 @@ mod configuration;
 mod identity;
 mod layouts;
 pub mod metadata;
+mod synchronized_candidate;
+pub mod synchronized_x3;
 mod toolchain;
 mod vk_commitments;
 mod vk_tree;
@@ -13,12 +15,15 @@ mod vk_tree;
 pub use artifacts::{
     bin_current, checksums as write_checksums, dist_current, read_active_stamp, stage_bin, Stamp,
 };
-pub use identity::checksum;
+pub use identity::{checksum, toolchain as pinned_toolchain, x3_request_provenance};
+pub use synchronized_candidate::{
+    publication_keys, publication_pins, recorded_dkg_pins, stage_archived_c6_vk,
+};
 pub use toolchain::{pinned_noir_version, reports_version};
 
 use anyhow::{bail, Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
-use e3_fhe_params::BfvPreset;
+use e3_fhe_params::{BfvDecryptionProtocol, BfvPreset, BfvProfile};
 use std::{
     fmt, fs,
     io::Write,
@@ -27,7 +32,7 @@ use std::{
     str::FromStr,
 };
 
-const COMMITTEES: &[&str] = &["minimum", "micro", "small"];
+const COMMITTEES: &[&str] = &["minimum", "micro", "small", "medium"];
 
 pub fn build_pairs(root: &Path) -> Result<Vec<[String; 2]>> {
     let path = root.join("scripts/circuits/build-pairs.json");
@@ -48,6 +53,14 @@ pub fn build_pairs(root: &Path) -> Result<Vec<[String; 2]>> {
         if !valid {
             bail!("Invalid circuit build pair: {pair:?}");
         }
+        let selected = profile(&pair[0])?;
+        if selected.artifacts_namespace() != pair[0] {
+            bail!("Build policy requires the canonical artifact namespace: {pair:?}");
+        }
+        if selected.protocol() != BfvDecryptionProtocol::SecretShared {
+            bail!("Synchronized artifacts are not installable: {pair:?}");
+        }
+        selected.validate_committee(pair[1].parse()?)?;
         if !seen.insert(pair) {
             bail!("Duplicate circuit build pair: {pair:?}");
         }
@@ -120,10 +133,10 @@ impl fmt::Display for Operation {
     }
 }
 
-/// A preset selection: one supported preset, or every supported preset.
+/// Profile selection under the legacy CLI `--preset` spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresetSelection {
-    Single(BfvPreset),
+    Single(BfvProfile),
     All,
 }
 
@@ -133,7 +146,7 @@ impl FromStr for PresetSelection {
         match value {
             "all" => Ok(Self::All),
             other => Ok(Self::Single(
-                preset(other).map_err(|error| error.to_string())?,
+                profile(other).map_err(|error| error.to_string())?,
             )),
         }
     }
@@ -165,6 +178,7 @@ impl FromStr for CommitteeSelection {
 pub enum Group {
     Dkg,
     Threshold,
+    Chonk,
     RecursiveAggregation,
 }
 
@@ -173,6 +187,7 @@ impl Group {
         match self {
             Self::Dkg => "dkg",
             Self::Threshold => "threshold",
+            Self::Chonk => "chonk",
             Self::RecursiveAggregation => "recursive_aggregation",
         }
     }
@@ -184,9 +199,10 @@ impl FromStr for Group {
         match value {
             "dkg" => Ok(Self::Dkg),
             "threshold" => Ok(Self::Threshold),
+            "chonk" => Ok(Self::Chonk),
             "recursive_aggregation" => Ok(Self::RecursiveAggregation),
             other => Err(format!(
-                "unknown circuit group {other}; expected dkg, threshold, or recursive_aggregation"
+                "unknown circuit group {other}; expected dkg, threshold, chonk, or recursive_aggregation"
             )),
         }
     }
@@ -209,13 +225,18 @@ impl GroupSelection {
     }
     /// Whether the selection covers every circuit group.
     pub fn is_complete(&self) -> bool {
-        let all = [Group::Dkg, Group::Threshold, Group::RecursiveAggregation];
+        let all = [
+            Group::Dkg,
+            Group::Threshold,
+            Group::Chonk,
+            Group::RecursiveAggregation,
+        ];
         let groups = self.groups();
         all.iter().all(|group| groups.contains(&group.as_str()))
     }
     pub fn groups(&self) -> Vec<&'static str> {
         match self {
-            Self::All => vec!["dkg", "threshold", "recursive_aggregation"],
+            Self::All => vec!["dkg", "threshold", "chonk", "recursive_aggregation"],
             Self::Selected(groups) => {
                 let mut selected = Vec::new();
                 for group in groups {
@@ -268,10 +289,10 @@ impl Request {
         Ok(())
     }
     pub fn selected_pairs(&self, root: &Path) -> Result<Vec<[String; 2]>> {
-        if let PresetSelection::Single(preset) = self.preset {
-            if !BfvPreset::PAIR_PRESETS.contains(&preset) {
-                bail!("Unsupported build preset: {preset:?}");
-            }
+        if let (PresetSelection::Single(profile), CommitteeSelection::Single(committee)) =
+            (self.preset, self.committee)
+        {
+            profile.validate_committee(committee)?;
         }
         let pairs: Vec<_> = build_pairs(root)?
             .into_iter()
@@ -295,8 +316,8 @@ impl Request {
             CommitteeSelection::Single(committee) => vec![committee],
         }
     }
-    /// The single selected preset, or an error for `all`.
-    pub fn single_preset(&self) -> Result<BfvPreset> {
+    /// The single selected profile, or an error for `all`.
+    pub fn single_profile(&self) -> Result<BfvProfile> {
         match self.preset {
             PresetSelection::Single(preset) => Ok(preset),
             PresetSelection::All => bail!("Select one supported preset, not all"),
@@ -314,19 +335,24 @@ impl Request {
             .clone()
             .unwrap_or_else(|| root.join("dist/circuits"))
     }
+
+    /// External tools run from the checkout or a package, not necessarily the caller's directory.
+    fn absolute_output_dir(&self, root: &Path) -> Result<PathBuf> {
+        std::path::absolute(self.output_dir(root)).context("Resolve circuit output directory")
+    }
 }
 
 impl PresetSelection {
     fn matches(self, name: &str) -> bool {
         match self {
             Self::All => true,
-            Self::Single(preset) => preset_name(preset) == name,
+            Self::Single(profile) => profile.artifacts_namespace() == name,
         }
     }
     fn single_name(self) -> Option<&'static str> {
         match self {
             Self::All => None,
-            Self::Single(preset) => Some(preset_name(preset)),
+            Self::Single(profile) => Some(profile.artifacts_namespace()),
         }
     }
 }
@@ -350,7 +376,7 @@ impl fmt::Display for PresetSelection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::All => f.write_str("all"),
-            Self::Single(preset) => f.write_str(preset_name(*preset)),
+            Self::Single(profile) => f.write_str(profile.artifacts_namespace()),
         }
     }
 }
@@ -369,6 +395,13 @@ fn preset(value: &str) -> Result<BfvPreset> {
         "insecure-64" => Ok(BfvPreset::InsecureThreshold64),
         "secure-8192" => Ok(BfvPreset::SecureThreshold8192),
         _ => bail!("Select one supported preset, not {value}"),
+    }
+}
+fn profile(value: &str) -> Result<BfvProfile> {
+    match value {
+        "insecure-64" => Ok(BfvProfile::SsInsecure64),
+        "secure-8192" => Ok(BfvProfile::SsSecure8192),
+        other => other.parse().map_err(anyhow::Error::from),
     }
 }
 fn tier(preset: BfvPreset) -> &'static str {
@@ -454,18 +487,21 @@ pub fn execute(root: &Path, request: &Request) -> Result<()> {
             github_output(&format!("source_hash={hash}\n"))?;
         }
         Operation::SyncConfig => {
+            let preset = request.single_profile()?.threshold_preset();
             let params = configuration::OperationParams::both()?;
             configuration::sync_protocol(
                 root,
-                request.single_preset()?,
+                preset,
                 request.single_committee()?,
                 request.skip_utils_patch,
                 &params,
             )?
         }
-        Operation::SyncPreset => {
-            configuration::sync_preset(root, request.single_preset()?, request.single_committee()?)?
-        }
+        Operation::SyncPreset => configuration::sync_preset(
+            root,
+            request.single_profile()?.threshold_preset(),
+            request.single_committee()?,
+        )?,
         Operation::Check => configuration::check(root, request)?,
         Operation::SyncBindings => bindings::sync(root, false)?,
         Operation::CheckBindings => bindings::sync(root, true)?,

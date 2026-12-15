@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
 use super::{
-    configuration, github_output, identity, preset, run, vk_commitments, vk_tree, write_json,
+    configuration, github_output, identity, profile, run, vk_commitments, vk_tree, write_json,
     CommitteeSelection, GroupSelection, Operation, PresetSelection, Request,
 };
 use anyhow::{bail, Context, Result};
+use e3_fhe_params::BfvDecryptionProtocol;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -28,6 +29,12 @@ pub struct Stamp {
     pub committee: String,
     pub source_hash: String,
     pub built_at: String,
+}
+
+impl Stamp {
+    fn identifies(&self, preset: &str, committee: &str) -> bool {
+        self.preset == preset && self.committee == committee && !self.source_hash.is_empty()
+    }
 }
 
 pub fn discover(root: &Path, request: &Request) -> Result<Vec<Circuit>> {
@@ -96,15 +103,25 @@ pub fn discover(root: &Path, request: &Request) -> Result<Vec<Circuit>> {
 }
 
 pub fn target_dir(root: &Path, circuit: &Circuit) -> Result<PathBuf> {
-    let group = root.join("circuits/bin").join(&circuit.group);
-    let manifest = group.join("Nargo.toml");
-    if manifest.exists() {
-        let value: toml::Value = toml::from_str(&fs::read_to_string(manifest)?)?;
-        if value.get("workspace").is_some() && value.get("package").is_none() {
-            return Ok(group.join("target"));
+    workspace_target(root, &circuit.path)
+}
+
+/// The `target` directory nargo writes the package at `package` to: its workspace's, if it has one.
+fn workspace_target(root: &Path, package: &Path) -> Result<PathBuf> {
+    let bin = root.join("circuits/bin");
+    for directory in package
+        .ancestors()
+        .take_while(|path| path.starts_with(&bin))
+    {
+        let manifest = directory.join("Nargo.toml");
+        if manifest.exists() {
+            let value: toml::Value = toml::from_str(&fs::read_to_string(manifest)?)?;
+            if value.get("workspace").is_some() && value.get("package").is_none() {
+                return Ok(directory.join("target"));
+            }
         }
     }
-    Ok(circuit.path.join("target"))
+    Ok(package.join("target"))
 }
 
 pub fn copy_tree(source: &Path, target: &Path, excluded: &[&str]) -> Result<()> {
@@ -138,48 +155,104 @@ fn remove_dir(path: &Path) -> Result<()> {
 fn clean_targets(root: &Path, circuits: &[Circuit]) -> Result<()> {
     let mut paths = BTreeSet::new();
     for circuit in circuits {
-        paths.insert(
-            root.join("circuits/bin")
-                .join(&circuit.group)
-                .join("target"),
-        );
+        paths.insert(target_dir(root, circuit)?);
         paths.insert(circuit.path.join("target"));
     }
-    paths.insert(root.join("circuits/bin/target"));
+    if !circuits.is_empty() {
+        paths.insert(root.join("circuits/bin/target"));
+    }
     for path in paths {
         remove_dir(&path)?;
     }
     Ok(())
 }
 
-pub fn dist_markers(pair: &Path) -> Vec<PathBuf> {
-    [
-        "default/dkg/pk/pk.json",
-        "default/threshold/pk_aggregation/pk_aggregation.json",
-        "default/recursive_aggregation/dkg_aggregator/dkg_aggregator.json",
-        "default/recursive_aggregation/decryption_aggregator/decryption_aggregator.json",
-        "default/recursive_aggregation/nodes_fold/nodes_fold.vk_tree_hash",
-        "default/recursive_aggregation/c6_fold/c6_fold.vk_tree_hash",
-    ]
-    .iter()
-    .map(|path| pair.join(path))
-    .collect()
+/// Every artifact a prover requires of a pair (`crates/zk/prover/required-artifacts.json`), as
+/// `<variant>/<group>/<name>/<package>.<extension>`.
+fn required_artifacts() -> Vec<&'static str> {
+    serde_json::from_str(include_str!("../../prover/required-artifacts.json"))
+        .expect("invalid required circuit artifact inventory")
 }
 
-fn bin_markers(root: &Path) -> Vec<PathBuf> {
-    [
-        "recursive_aggregation/dkg_aggregator/target/dkg_aggregator.json",
-        "recursive_aggregation/dkg_aggregator/target/dkg_aggregator.vk_recursive",
-        "recursive_aggregation/decryption_aggregator/target/decryption_aggregator.json",
-        "recursive_aggregation/decryption_aggregator/target/decryption_aggregator.vk_recursive",
-        "recursive_aggregation/nodes_fold/target/nodes_fold.vk_tree_hash",
-        "recursive_aggregation/c6_fold/target/c6_fold.vk_tree_hash",
-        "dkg/target/pk.json",
-        "threshold/target/pk_aggregation.json",
-    ]
-    .iter()
-    .map(|path| root.join("circuits/bin").join(path))
-    .collect()
+/// Where [`hydrate`] copies each published file of a variant in `circuits/bin`, as
+/// `(published extension, bin extension)`.
+const BIN_EXTENSIONS: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "default",
+        &[
+            ("json", "json"),
+            ("vk", "vk_recursive"),
+            ("vk_hash", "vk_recursive_hash"),
+        ],
+    ),
+    ("evm", &[("vk", "vk"), ("vk_hash", "vk_hash")]),
+    (
+        "recursive",
+        &[("vk", "vk_noir"), ("vk_hash", "vk_noir_hash")],
+    ),
+];
+
+/// The VK-tree anchors, by the name each is published under. An anchor is placed by this name and
+/// not with a circuit [`discover`] lists: the C6 tree anchor keeps the retired `c6_fold` path, which
+/// holds no circuit.
+const ANCHORS: [&str; 2] = ["nodes_fold", "c6_fold"];
+
+/// Where the anchor `name` is published in `pair`.
+fn published_anchor(pair: &Path, name: &str) -> PathBuf {
+    pair.join("default/recursive_aggregation")
+        .join(name)
+        .join(format!("{name}.vk_tree_hash"))
+}
+
+/// Where a build or [`hydrate`] leaves the anchor `name` under `bin` (`circuits/bin`).
+fn built_anchor(bin: &Path, name: &str) -> PathBuf {
+    bin.join("recursive_aggregation")
+        .join(name)
+        .join("target")
+        .join(format!("{name}.vk_tree_hash"))
+}
+
+/// The required artifacts of a pair. A pair is complete, current or hydratable only with all of
+/// them: a tree built before the inventory gained an artifact must not pass.
+pub fn dist_markers(pair: &Path) -> Vec<PathBuf> {
+    required_artifacts()
+        .iter()
+        .map(|path| pair.join(path))
+        .collect()
+}
+
+/// The required artifacts where [`hydrate`] puts them in `circuits/bin`. Every variant's program
+/// is the circuit's one compiled `json`.
+pub(crate) fn bin_markers(root: &Path) -> Result<Vec<PathBuf>> {
+    required_artifacts()
+        .into_iter()
+        .map(|required| {
+            let parts: Vec<&str> = required.split('/').collect();
+            let [variant, group @ .., name, file] = parts.as_slice() else {
+                bail!("Malformed required artifact {required}");
+            };
+            let (package, extension) = file
+                .split_once('.')
+                .with_context(|| format!("Required artifact {required} has no extension"))?;
+            if extension == "vk_tree_hash" {
+                return Ok(built_anchor(&root.join("circuits/bin"), name));
+            }
+            let extension = if extension == "json" {
+                "json"
+            } else {
+                BIN_EXTENSIONS
+                    .iter()
+                    .find(|(published, _)| published == variant)
+                    .and_then(|(_, extensions)| {
+                        extensions.iter().find(|(from, _)| *from == extension)
+                    })
+                    .map(|(_, to)| *to)
+                    .with_context(|| format!("Required artifact {required} has no bin location"))?
+            };
+            let package_dir = root.join("circuits/bin").join(group.join("/")).join(name);
+            Ok(workspace_target(root, &package_dir)?.join(format!("{package}.{extension}")))
+        })
+        .collect()
 }
 
 fn read_stamp(path: &Path) -> Result<Option<Stamp>> {
@@ -200,9 +273,12 @@ pub fn hydration_stamp(
     committee: &str,
     current_hash: &str,
 ) -> Result<Stamp> {
+    if profile(preset)?.protocol() == BfvDecryptionProtocol::Synchronized {
+        bail!("Synchronized artifacts are not installable");
+    }
     let stamp =
         read_stamp(&pair.join(".build-stamp.json"))?.context("Artifact pair has no build stamp")?;
-    if stamp.preset != preset || stamp.committee != committee || stamp.source_hash.is_empty() {
+    if !stamp.identifies(preset, committee) {
         bail!("Artifact stamp does not identify {preset}/{committee}");
     }
     for marker in dist_markers(pair) {
@@ -224,11 +300,12 @@ pub fn dist_current(
     committee: &str,
     hash: Option<&str>,
 ) -> Result<bool> {
+    if profile(preset)?.protocol() == BfvDecryptionProtocol::Synchronized {
+        return Ok(false);
+    }
     Ok(
         read_stamp(&pair.join(".build-stamp.json"))?.is_some_and(|stamp| {
-            stamp.preset == preset
-                && stamp.committee == committee
-                && hash.is_none_or(|hash| stamp.source_hash == hash)
+            stamp.identifies(preset, committee) && hash.is_none_or(|hash| stamp.source_hash == hash)
         }) && dist_markers(pair).iter().all(|path| path.is_file()),
     )
 }
@@ -236,11 +313,13 @@ pub fn dist_current(
 /// Whether `circuits/bin` holds a complete build stamped for `preset`/`committee`. `hash` is as
 /// for [`dist_current`].
 pub fn bin_current(root: &Path, preset: &str, committee: &str, hash: Option<&str>) -> Result<bool> {
-    Ok(read_active_stamp(root)?.is_some_and(|stamp| {
-        stamp.preset == preset
-            && stamp.committee == committee
-            && hash.is_none_or(|hash| stamp.source_hash == hash)
-    }) && bin_markers(root).iter().all(|path| path.is_file()))
+    if profile(preset)?.protocol() == BfvDecryptionProtocol::Synchronized {
+        return Ok(false);
+    }
+    let stamped = read_active_stamp(root)?.is_some_and(|stamp| {
+        stamp.identifies(preset, committee) && hash.is_none_or(|hash| stamp.source_hash == hash)
+    });
+    Ok(stamped && bin_markers(root)?.iter().all(|path| path.is_file()))
 }
 
 /// The stamp of the preset and committee `circuits/bin` was built for, or `None` before any build.
@@ -261,27 +340,21 @@ fn active_stamp(root: &Path, preset: &str, committee: &str, hash: &str) -> Resul
 }
 
 pub fn hydrate(root: &Path, pair: &Path, request: &Request, stamp: &Stamp) -> Result<()> {
+    let selected = request.single_profile()?;
+    anyhow::ensure!(
+        profile(&stamp.preset)? == selected
+            && request.single_committee()?.as_str() == stamp.committee,
+        "Wrong artifact stamp"
+    );
+    if selected.protocol() == BfvDecryptionProtocol::Synchronized {
+        bail!("Synchronized artifacts are not installable");
+    }
     let circuits = discover(root, request)?;
     clean_targets(root, &circuits)?;
     for circuit in circuits {
         let target = target_dir(root, &circuit)?;
         fs::create_dir_all(&target)?;
-        for (variant, extensions) in [
-            (
-                "default",
-                vec![
-                    ("json", "json"),
-                    ("vk", "vk_recursive"),
-                    ("vk_hash", "vk_recursive_hash"),
-                    ("vk_tree_hash", "vk_tree_hash"),
-                ],
-            ),
-            ("evm", vec![("vk", "vk"), ("vk_hash", "vk_hash")]),
-            (
-                "recursive",
-                vec![("vk", "vk_noir"), ("vk_hash", "vk_noir_hash")],
-            ),
-        ] {
+        for (variant, extensions) in BIN_EXTENSIONS {
             let source = pair.join(variant).join(&circuit.group).join(&circuit.name);
             for (from, to) in extensions {
                 let source = source.join(format!("{}.{from}", circuit.package));
@@ -289,6 +362,19 @@ pub fn hydrate(root: &Path, pair: &Path, request: &Request, stamp: &Stamp) -> Re
                     fs::copy(source, target.join(format!("{}.{to}", circuit.package)))?;
                 }
             }
+        }
+    }
+    // `clean_targets` reaches only the targets of circuits, so an anchor at a path that holds no
+    // circuit is replaced here.
+    for name in ANCHORS {
+        let built = built_anchor(&root.join("circuits/bin"), name);
+        if built.exists() {
+            fs::remove_file(&built)?;
+        }
+        let published = published_anchor(pair, name);
+        if published.is_file() {
+            fs::create_dir_all(built.parent().context("Anchor parent")?)?;
+            fs::copy(published, built)?;
         }
     }
     active_stamp(root, &stamp.preset, &stamp.committee, &stamp.source_hash)
@@ -324,7 +410,7 @@ fn compiled_path(root: &Path, circuit: &Circuit) -> Result<PathBuf> {
     )
 }
 
-fn sanitize_paths(path: &Path) -> Result<()> {
+pub(super) fn sanitize_paths(path: &Path) -> Result<()> {
     #[derive(Deserialize)]
     struct Compiled<'a> {
         #[serde(borrow)]
@@ -375,8 +461,22 @@ fn sanitize_paths(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The `write_vk` target of a Chonk stack circuit, which takes `--scheme chonk` in place of `-t`.
+const CHONK_TARGET: &str = "chonk";
+
 pub fn variants(circuit: &Circuit) -> Vec<(&'static str, &'static str, &'static str)> {
+    if circuit.group == "chonk" {
+        return vec![("default", CHONK_TARGET, "vk_recursive")];
+    }
     if circuit.group == "recursive_aggregation" {
+        // The tube and accumulate proofs carry an IPA claim that a root rollup (`c3ab_fold`,
+        // `c6_chonk_root`) closes.
+        if matches!(
+            circuit.name.as_str(),
+            "c3_chonk_tube" | "c3_chonk_accumulate" | "c6_chonk_tube"
+        ) {
+            return vec![("default", "noir-rollup-no-zk", "vk_recursive")];
+        }
         let mut values = vec![("default", "noir-recursive-no-zk", "vk_recursive")];
         if matches!(
             circuit.name.as_str(),
@@ -385,6 +485,13 @@ pub fn variants(circuit: &Circuit) -> Vec<(&'static str, &'static str, &'static 
             values.push(("evm", "evm", "vk"));
         }
         values
+    } else if circuit.group == "dkg"
+        && (circuit.name.contains("_share_computation_chain")
+            || circuit.name.starts_with("share_decryption_limb_"))
+    {
+        // The C2 chunk and C4 limb circuits are only proven non-ZK and verified inside their final
+        // circuit, so their `default` key is the only one anything reads.
+        vec![("default", "noir-recursive-no-zk", "vk_recursive")]
     } else {
         vec![
             ("evm", "evm", "vk"),
@@ -428,19 +535,19 @@ pub fn stage_bin(root: &Path, pair: &Path) -> Result<()> {
             let dist = pair.join(variant).join(&circuit.group).join(&circuit.name);
             fs::create_dir_all(&dist)?;
             fs::copy(&compiled, dist.join(format!("{}.json", circuit.package)))?;
-            let mut files = vk_files(extension).to_vec();
-            if variant == "default" {
-                // Only the folding circuits carry a VK-tree anchor.
-                let anchor = target.join(format!("{}.vk_tree_hash", circuit.package));
-                if anchor.is_file() {
-                    files.push(("vk_tree_hash", "vk_tree_hash".to_string()));
-                }
-            }
-            for (file, suffix) in files {
+            for (file, suffix) in vk_files(extension) {
                 let source = target.join(format!("{}.{suffix}", circuit.package));
                 fs::copy(&source, dist.join(format!("{}.{file}", circuit.package)))
                     .with_context(|| format!("Cannot stage {}", source.display()))?;
             }
+        }
+    }
+    for name in ANCHORS {
+        let built = built_anchor(&root.join("circuits/bin"), name);
+        if built.is_file() {
+            let published = published_anchor(pair, name);
+            fs::create_dir_all(published.parent().context("Anchor parent")?)?;
+            fs::copy(built, published)?;
         }
     }
     Ok(())
@@ -466,12 +573,7 @@ fn build_circuit(root: &Path, pair: &Path, circuit: &Circuit, skip_vk: bool) -> 
             continue;
         }
         let job = tempfile::tempdir_in(target)?;
-        run(Command::new("bb")
-            .args(["write_vk", "-b"])
-            .arg(&compiled)
-            .arg("-o")
-            .arg(job.path())
-            .args(["-t", verifier_target]))?;
+        write_vk(circuit, &compiled, verifier_target, job.path())?;
         for (file, suffix) in vk_files(extension) {
             let source = job.path().join(file);
             if !source.is_file() {
@@ -491,18 +593,63 @@ fn build_circuit(root: &Path, pair: &Path, circuit: &Circuit, skip_vk: bool) -> 
     Ok(())
 }
 
+/// Writes `vk` and `vk_hash` for `circuit` into `out` with `bb write_vk`. The build and the
+/// qualification share it so both derive a Chonk key the same way.
+pub(crate) fn write_vk(
+    circuit: &Circuit,
+    compiled: &Path,
+    verifier_target: &str,
+    out: &Path,
+) -> Result<()> {
+    let mut command = Command::new("bb");
+    command
+        .args(["write_vk", "-b"])
+        .arg(compiled)
+        .arg("-o")
+        .arg(out);
+    if verifier_target == CHONK_TARGET {
+        // bb 6 derives each Chonk circuit's key against its own Mega flavor. The hiding kernel
+        // ends the stack; its key is the stack's Chonk key.
+        let kind = if circuit.name.ends_with("_app") {
+            "app"
+        } else if circuit.name.ends_with("_hiding_kernel") {
+            "hiding"
+        } else {
+            "kernel"
+        };
+        command.args(["--scheme", "chonk", "--circuit_kind", kind]);
+    } else {
+        command.args(["-t", verifier_target]);
+    }
+    run(&mut command)?;
+    if verifier_target == CHONK_TARGET {
+        write_chonk_vk_hash(out)?;
+    }
+    Ok(())
+}
+
+/// `write_vk --scheme chonk` writes no hash. The kernels pin each key by Barretenberg's
+/// Poseidon2 hash of its fields, so the builder writes that hash beside the key.
+fn write_chonk_vk_hash(job: &Path) -> Result<()> {
+    use ark_ff::{BigInteger, PrimeField};
+    let key = fs::read(job.join("vk"))?;
+    if key.len() % 32 != 0 {
+        bail!("Chonk verification key is not a whole number of fields");
+    }
+    let fields: Vec<_> = key
+        .chunks(32)
+        .map(ark_bn254::Fr::from_be_bytes_mod_order)
+        .collect();
+    let hash = e3_safe::bb_poseidon2_hash(&fields);
+    fs::write(job.join("vk_hash"), hash.into_bigint().to_bytes_be())?;
+    Ok(())
+}
+
 pub fn refresh_anchors(root: &Path, pair: &Path, complete: bool) -> Result<()> {
+    let bin = root.join("circuits/bin");
     vk_commitments::invalidate(pair)?;
-    for name in ["nodes_fold", "c6_fold"] {
-        for path in [
-            pair.join("default/recursive_aggregation")
-                .join(name)
-                .join(format!("{name}.vk_tree_hash")),
-            root.join("circuits/bin/recursive_aggregation")
-                .join(name)
-                .join("target")
-                .join(format!("{name}.vk_tree_hash")),
-        ] {
+    for name in ANCHORS {
+        for path in [published_anchor(pair, name), built_anchor(&bin, name)] {
             if path.exists() {
                 fs::remove_file(path)?;
             }
@@ -510,14 +657,9 @@ pub fn refresh_anchors(root: &Path, pair: &Path, complete: bool) -> Result<()> {
     }
     if complete {
         for (name, bytes) in vk_tree::hashes(pair)? {
-            for directory in [
-                pair.join("default/recursive_aggregation").join(name),
-                root.join("circuits/bin/recursive_aggregation")
-                    .join(name)
-                    .join("target"),
-            ] {
-                fs::create_dir_all(&directory)?;
-                fs::write(directory.join(format!("{name}.vk_tree_hash")), bytes)?;
+            for path in [published_anchor(pair, name), built_anchor(&bin, name)] {
+                fs::create_dir_all(path.parent().context("Anchor parent")?)?;
+                fs::write(path, bytes)?;
             }
         }
     }
@@ -569,41 +711,57 @@ pub fn checksums(dir: &Path) -> Result<()> {
     )
 }
 
-pub fn build(root: &Path, request: &Request) -> Result<()> {
-    // The shared build policy rejects disabled pairs before any tool run or write.
-    request.validate(root)?;
-    let pairs = request.selected_pairs(root)?;
-    let circuits = discover(root, request)?;
-    if circuits.is_empty() {
-        bail!("No circuits match the build selection");
+pub(super) fn selected_circuits(
+    root: &Path,
+    request: &Request,
+) -> Result<Vec<(Request, Vec<Circuit>)>> {
+    let mut selections = Vec::new();
+    for [preset, committee] in request.selected_pairs(root)? {
+        let mut selected_request = request.clone();
+        selected_request.preset = PresetSelection::Single(profile(&preset)?);
+        selected_request.committee = CommitteeSelection::Single(committee.parse()?);
+        let circuits = discover(root, &selected_request)?;
+        if circuits.is_empty() {
+            bail!("No circuits match the build selection for {preset}/{committee}");
+        }
+        selections.push((selected_request, circuits));
     }
+    Ok(selections)
+}
+
+pub fn build(root: &Path, request: &Request) -> Result<()> {
+    request.validate(root)?;
+    let selections = selected_circuits(root, request)?;
     // A dry run only reads the selection; it needs no tools and writes nothing.
     if request.dry_run {
-        for circuit in circuits {
-            println!("{}/{}", circuit.group, circuit.name);
+        for (_, circuits) in selections {
+            for circuit in circuits {
+                println!("{}/{}", circuit.group, circuit.name);
+            }
         }
         return Ok(());
     }
-    let output = request.output_dir(root);
+    let output = request.absolute_output_dir(root)?;
     let mut built = 0;
     let mut errors = Vec::new();
     let mut first_hash = None;
-    for selected in pairs {
-        let preset_name = selected[0].as_str();
-        let committee = selected[1].as_str();
+    for (selected_request, circuits) in selections {
+        let selected_profile = selected_request.single_profile()?;
+        let preset_name = selected_profile.artifacts_namespace();
+        let committee = selected_request.single_committee()?.as_str();
         let pair = output.join(preset_name).join(committee);
         let mut started = false;
         let result = (|| -> Result<()> {
             let mut selection = configuration::prepare_selection(
                 root,
-                preset(preset_name)?,
+                selected_profile.threshold_preset(),
                 committee.parse()?,
                 request.skip_utils_patch,
             )?;
             selection.format(root)?;
             let hash = identity::source_hash_with_updates(
                 root,
-                request,
+                &selected_request,
                 Some(preset_name),
                 Some(committee),
                 &selection.noir,
@@ -612,7 +770,7 @@ pub fn build(root: &Path, request: &Request) -> Result<()> {
                 // Hydration copies published artifacts; it runs no compiler and no VK generation.
                 let stamp = hydration_stamp(&pair, preset_name, committee, &hash)?;
                 selection.publish()?;
-                hydrate(root, &pair, request, &stamp)?;
+                hydrate(root, &pair, &selected_request, &stamp)?;
                 first_hash.get_or_insert(stamp.source_hash);
                 return Ok(());
             }
@@ -621,7 +779,7 @@ pub fn build(root: &Path, request: &Request) -> Result<()> {
                 selection.publish()?;
                 if !bin_current(root, preset_name, committee, Some(&hash))? {
                     let stamp = hydration_stamp(&pair, preset_name, committee, &hash)?;
-                    hydrate(root, &pair, request, &stamp)?;
+                    hydrate(root, &pair, &selected_request, &stamp)?;
                 }
                 println!("Reused {preset_name}/{committee} (source_hash={hash})");
                 return Ok(());
@@ -698,7 +856,45 @@ pub fn build(root: &Path, request: &Request) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use e3_fhe_params::BfvPreset;
+    use e3_fhe_params::{BfvPreset, BfvProfile};
+
+    #[test]
+    fn chunk_and_limb_circuits_build_only_their_default_key() {
+        let circuit = |group: &str, name: &str| Circuit {
+            name: name.to_string(),
+            group: group.to_string(),
+            package: name.to_string(),
+            path: PathBuf::new(),
+        };
+        let names = |circuit: &Circuit| -> Vec<&'static str> {
+            variants(circuit)
+                .into_iter()
+                .map(|(name, ..)| name)
+                .collect()
+        };
+        for chunk in [
+            "sk_share_computation_chain",
+            "sk_share_computation_chain_last",
+            "e_sm_share_computation_chain",
+            "e_sm_share_computation_chain_last",
+            "share_decryption_limb_0",
+            "share_decryption_limb_1",
+            "share_decryption_limb_2",
+        ] {
+            assert_eq!(names(&circuit("dkg", chunk)), ["default"], "{chunk}");
+        }
+        for final_circuit in [
+            "sk_share_computation",
+            "e_sm_share_computation",
+            "share_decryption",
+        ] {
+            assert_eq!(
+                names(&circuit("dkg", final_circuit)),
+                ["evm", "default", "recursive"],
+                "{final_circuit}"
+            );
+        }
+    }
 
     #[test]
     fn compiled_artifact_paths_are_portable_idempotent_and_fail_closed() {
@@ -770,7 +966,7 @@ mod tests {
     fn request() -> Request {
         Request {
             operation: super::super::Operation::Build,
-            preset: super::super::PresetSelection::Single(BfvPreset::InsecureThreshold64),
+            preset: super::super::PresetSelection::Single(BfvProfile::SsInsecure64),
             committee: super::super::CommitteeSelection::Single(
                 e3_committee::CiphernodesCommitteeSize::Minimum,
             ),
@@ -785,6 +981,41 @@ mod tests {
             skip_if_built: false,
             hydrate_bin_only: false,
             dry_run: false,
+        }
+    }
+
+    #[test]
+    fn retired_and_x3_stamps_cannot_hydrate_or_overwrite_the_active_ss_pair() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        crate::tests::write(root, "circuits/bin/.active-preset.json", "SS active stamp");
+        for profile in [
+            BfvProfile::SyncDecInsecure64,
+            BfvProfile::SyncDecSecure8192,
+            BfvProfile::SyncDecX3Secure8192,
+            BfvProfile::SyncDecX3Insecure64,
+        ] {
+            let preset = profile.artifacts_namespace();
+            let pair = root.join("dist/circuits").join(preset).join("minimum");
+            let stamp = Stamp {
+                preset: preset.into(),
+                committee: "minimum".into(),
+                source_hash: "old".into(),
+                built_at: "earlier".into(),
+            };
+            write_json(&pair.join(".build-stamp.json"), &stamp).unwrap();
+            for path in dist_markers(&pair) {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, "SS-shaped marker").unwrap();
+            }
+            let mut selected = request();
+            selected.preset = PresetSelection::Single(profile);
+            let before = crate::tests::snapshot(root);
+            assert!(!dist_current(&pair, preset, "minimum", None).unwrap());
+            assert!(!bin_current(root, preset, "minimum", None).unwrap());
+            assert!(hydration_stamp(&pair, preset, "minimum", "old").is_err());
+            assert!(hydrate(root, &pair, &selected, &stamp).is_err());
+            assert_eq!(crate::tests::snapshot(root), before);
         }
     }
 
@@ -876,7 +1107,7 @@ mod tests {
         .unwrap();
         let before = crate::tests::snapshot(root);
         let mut bad_bb = request();
-        bad_bb.preset = super::super::PresetSelection::Single(BfvPreset::SecureThreshold8192);
+        bad_bb.preset = super::super::PresetSelection::Single(BfvProfile::SsSecure8192);
         let error = super::super::execute(root, &bad_bb).unwrap_err();
         assert!(
             error
@@ -960,7 +1191,9 @@ mod tests {
         let manifest: serde_json::Value =
             serde_json::from_slice(&fs::read(root.join("dist/circuits/checksums.json")).unwrap())
                 .unwrap();
-        assert_eq!(manifest["files"].as_object().unwrap().len(), 33);
+        // The json, vk and vk_hash of pk and pk_generation in three variants (18), plus the 30
+        // seeded anchor keys the build does not write.
+        assert_eq!(manifest["files"].as_object().unwrap().len(), 48);
         let hash =
             identity::source_hash(root, &request(), Some("insecure-64"), Some("minimum")).unwrap();
         let built_stamp = read_stamp(&pair.join(".build-stamp.json"))
@@ -983,7 +1216,29 @@ mod tests {
             r#"{"required_bb_version":"0.0.0-invalid"}"#,
         )
         .unwrap();
-        for marker in dist_markers(&pair).into_iter().chain(bin_markers(root)) {
+        // The Chonk workspace exists before the markers are placed, so its markers land in the
+        // workspace target, where nargo writes them.
+        let chonk = root.join("circuits/bin/chonk");
+        fs::create_dir_all(chonk.join("c3_chonk_app/src")).unwrap();
+        fs::write(
+            chonk.join("Nargo.toml"),
+            "[workspace]\nmembers = [\"c3_chonk_app\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            chonk.join("c3_chonk_app/Nargo.toml"),
+            "[package]\nname = \"c3_chonk_app\"\ntype = \"bin\"\nauthors = []\n",
+        )
+        .unwrap();
+        fs::write(
+            chonk.join("c3_chonk_app/src/main.nr"),
+            "fn main(x: Field, y: Field) -> pub Field { x + y }\n",
+        )
+        .unwrap();
+        for marker in dist_markers(&pair)
+            .into_iter()
+            .chain(bin_markers(root).unwrap())
+        {
             if !marker.exists() {
                 fs::create_dir_all(marker.parent().unwrap()).unwrap();
                 fs::write(marker, "published marker").unwrap();
@@ -1036,5 +1291,27 @@ mod tests {
             "published-source"
         );
         assert_eq!(fs::read(pair.join(".build-stamp.json")).unwrap(), archived);
+
+        // A Chonk circuit is built with `write_vk --scheme chonk`, which writes no hash. The
+        // qualification must derive its key and hash the way the build does.
+        crate::tests::write_pins(root);
+        let mut only_chonk = request();
+        only_chonk.groups =
+            super::super::GroupSelection::Selected(vec![super::super::Group::Chonk]);
+        only_chonk.no_clean = true;
+        only_chonk.no_clean_targets = true;
+        super::super::execute(root, &only_chonk).unwrap();
+        let built = pair.join("default/chonk/c3_chonk_app");
+        assert_eq!(
+            fs::read(built.join("c3_chonk_app.vk_hash")).unwrap().len(),
+            32
+        );
+        vk_commitments::qualify(root, &only_chonk).unwrap();
+        let hash = built.join("c3_chonk_app.vk_hash");
+        fs::write(&hash, [0; 32]).unwrap();
+        assert!(vk_commitments::qualify(root, &only_chonk)
+            .unwrap_err()
+            .to_string()
+            .contains("VK hash differs"));
     }
 }

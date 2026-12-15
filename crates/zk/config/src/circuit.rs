@@ -7,6 +7,8 @@ use crate::{
     PK_BFV_OUTPUTS, PK_GENERATION_OUTPUTS, SHARE_ENCRYPTION_INPUTS, SHARE_ENCRYPTION_OUTPUTS,
     THRESHOLD_SHARE_DECRYPTION_INPUTS, THRESHOLD_SHARE_DECRYPTION_OUTPUTS,
 };
+use e3_committee::CiphernodesCommitteeSize;
+use e3_fhe_params::{BfvDecryptionProtocol, BfvPreset, BfvProfile};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -72,19 +74,18 @@ pub enum CircuitName {
     ThresholdShareDecryption,
     /// Decrypted shares aggregation proof (C7).
     DecryptedSharesAggregation,
-    /// Sequential C3 fold: inner ZK + optional prior `c3_fold` non-ZK proof.
+    /// Retired sequential C3 fold; C3 runs over Chonk. Kept so stored encodings keep their indices.
     C3Fold,
-    /// First step of a [`CircuitName::C3Fold`] chain: proves the first leaf and starts the accumulator
-    /// (same ABI; it verifies no accumulator).
+    /// Retired `c3_fold` kernel. Kept so stored encodings keep their indices.
     C3FoldKernel,
-    /// Sequential C6 fold: inner ZK + prior `c6_fold` non-ZK proof (phase-7 aggregator).
+    /// Retired sequential C6 fold; C6 runs over Chonk, and the C6 tree anchor keeps this name's
+    /// artifact path. Kept so stored encodings keep their indices.
     C6Fold,
-    /// First step of a [`CircuitName::C6Fold`] chain: proves the first leaf and starts the accumulator
-    /// (same ABI; it verifies no accumulator).
+    /// Retired `c6_fold` kernel. Kept so stored encodings keep their indices.
     C6FoldKernel,
     /// Ad-hoc recursive aggregation: C2a + C2b.
     C2abFold,
-    /// Ad-hoc: final sk `c3_fold` + final e_sm `c3_fold`.
+    /// Ad-hoc: final sk C3 Chonk accumulator + final e_sm C3 Chonk accumulator.
     C3abFold,
     /// Ad-hoc: C4a + C4b.
     C4abFold,
@@ -92,16 +93,203 @@ pub enum CircuitName {
     NodeFold,
     /// Sequential fold of `H` `node_fold` proofs (non-ZK) before `dkg_aggregator`.
     NodesFold,
-    /// First step of a [`CircuitName::NodesFold`] chain: proves the first node proof and starts the
+    /// First step of a [`CircuitName::NodesFold`] chain: proves the first node proofs and starts the
     /// accumulator (same ABI; it verifies no accumulator).
     NodesFoldKernel,
     /// DKG aggregator (folded `node_fold` via `nodes_fold` + C5).
     DkgAggregator,
-    /// Phase-7 decryption aggregator (folded C6 via `c6_fold` + C7).
+    /// Phase-7 decryption aggregator (the C6 Chonk root + C7).
     DecryptionAggregator,
+    /// Chunked C2a: a chunk other than the last (non-ZK, verified by the final C2 circuit).
+    SkShareComputationChain,
+    /// Chunked C2a: the last chunk.
+    SkShareComputationChainLast,
+    /// Chunked C2b: a chunk other than the last.
+    ESmShareComputationChain,
+    /// Chunked C2b: the last chunk.
+    ESmShareComputationChainLast,
+    /// C3 Chonk stack app: verifies a batch of C3 proofs and writes their rows.
+    C3ChonkApp,
+    /// C3 Chonk stack kernel that verifies the app.
+    C3ChonkInitKernel,
+    /// C3 Chonk stack kernel that verifies the init kernel.
+    C3ChonkTailKernel,
+    /// C3 Chonk stack kernel that verifies the tail kernel and ends the stack.
+    C3ChonkHidingKernel,
+    /// Rollup proof of one C3 Chonk stack's Chonk proof.
+    C3ChonkTube,
+    /// Rollup proof merging a C3 Chonk accumulator or tube with a tube.
+    C3ChonkAccumulate,
+    /// C6 Chonk stack app: verifies a decryption's `T + 1` C6 proofs and writes their columns.
+    C6ChonkApp,
+    /// C6 Chonk stack kernel that verifies the app.
+    C6ChonkInitKernel,
+    /// C6 Chonk stack kernel that verifies the init kernel.
+    C6ChonkTailKernel,
+    /// C6 Chonk stack kernel that verifies the tail kernel and ends the stack.
+    C6ChonkHidingKernel,
+    /// Rollup proof of the C6 Chonk stack's Chonk proof.
+    C6ChonkTube,
+    /// Closes the C6 tube's IPA claim; the decryption aggregator verifies it.
+    C6ChonkRoot,
+    /// Chunked C4: CRT limb 0 (non-ZK, verified by the final C4 circuit).
+    DkgShareDecryptionLimb0,
+    /// Chunked C4: CRT limb 1.
+    DkgShareDecryptionLimb1,
+    /// Chunked C4: CRT limb 2.
+    DkgShareDecryptionLimb2,
+    /// Dealer-local proof of consecutive non-self C3 rows; never a signed or stored proof role.
+    /// Insert new wire roles **before** this variant. Serde skips it when numbering variants for
+    /// bincode deserialization, but counts it when serializing a later variant.
+    #[serde(skip)]
+    SynchronizedC3Group,
 }
 
 impl CircuitName {
+    /// Private-input ZK C0–C4 leaves. C5 is a separate non-ZK public aggregation.
+    pub const SYNCHRONIZED_DKG_LEAVES: [Self; 5] = [
+        Self::PkBfv,
+        Self::PkGeneration,
+        Self::SkShareComputation,
+        Self::ShareEncryption,
+        Self::DkgShareDecryption,
+    ];
+
+    /// Disabled definitions, not an admitted or publishable protocol. Missing descendants never
+    /// fall back to SS. NodeFold is the dealer join; NodesFold is the per-recipient setup join.
+    pub const SYNCHRONIZED_DKG: [Self; 9] = [
+        Self::PkBfv,
+        Self::PkGeneration,
+        Self::SkShareComputation,
+        Self::ShareEncryption,
+        Self::DkgShareDecryption,
+        Self::NodeFold,
+        Self::NodesFold,
+        Self::PkAggregation,
+        Self::DkgAggregator,
+    ];
+
+    pub const SYNCHRONIZED_DECRYPTION: [Self; 3] = [
+        Self::ThresholdShareDecryption,
+        Self::DecryptedSharesAggregation,
+        Self::DecryptionAggregator,
+    ];
+
+    pub fn synchronized_definitions() -> impl Iterator<Item = Self> {
+        Self::SYNCHRONIZED_DKG
+            .into_iter()
+            .chain(Self::SYNCHRONIZED_DECRYPTION)
+    }
+
+    pub fn synchronized_dkg(committee: CiphernodesCommitteeSize) -> Vec<Self> {
+        let mut roles = Self::SYNCHRONIZED_DKG.to_vec();
+        if crate::synchronized::c3_group_recipients(committee).is_some() {
+            roles.insert(
+                Self::SYNCHRONIZED_DKG_LEAVES.len(),
+                Self::SynchronizedC3Group,
+            );
+        }
+        roles
+    }
+
+    /// Synchronized proof targets are independent of SS folding and Chonk variants.
+    pub fn synchronized_variant(self) -> Option<CircuitVariant> {
+        match self {
+            Self::DkgAggregator | Self::DecryptionAggregator => Some(CircuitVariant::Evm),
+            Self::NodeFold | Self::NodesFold | Self::PkAggregation | Self::SynchronizedC3Group => {
+                Some(CircuitVariant::Default)
+            }
+            role if Self::synchronized_definitions().any(|r| r == role) => {
+                Some(CircuitVariant::Recursive)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn source_path(&self, profile: BfvProfile) -> Option<String> {
+        match profile.protocol() {
+            _ if *self == Self::SynchronizedC3Group => None,
+            BfvDecryptionProtocol::SecretShared => Some(self.dir_path()),
+            BfvDecryptionProtocol::Synchronized
+                if Self::synchronized_definitions().any(|c| c == *self) =>
+            {
+                // The outer entry points use committee dimensions; other entries use the
+                // selected BFV pair. Request builds render the exact profile ID into that module.
+                let tree = if profile.threshold_preset() == BfvPreset::SecureThreshold8192
+                    && !matches!(self, Self::DecryptionAggregator | Self::DkgAggregator)
+                {
+                    "synchronized_secure"
+                } else {
+                    "synchronized"
+                };
+                Some(format!("{tree}/{}", self.dir_path()))
+            }
+            BfvDecryptionProtocol::Synchronized => None,
+        }
+    }
+
+    /// Grouped dealer entry points depend on the exact number of non-self recipients.
+    pub fn source_path_for_committee(
+        &self,
+        profile: BfvProfile,
+        committee: CiphernodesCommitteeSize,
+    ) -> Option<String> {
+        if profile.protocol() == BfvDecryptionProtocol::Synchronized
+            && crate::synchronized::c3_group_recipients(committee).is_some()
+            && matches!(self, Self::SynchronizedC3Group | Self::NodeFold)
+        {
+            return Some(format!("synchronized/{committee}/{}", self.dir_path()));
+        }
+        self.source_path(profile)
+    }
+
+    pub fn output_layout_for_profile(&self, profile: BfvProfile) -> Option<CircuitOutputLayout> {
+        self.source_path(profile)?;
+        Some(match (profile.protocol(), self) {
+            (BfvDecryptionProtocol::Synchronized, Self::PkGeneration) => {
+                CircuitOutputLayout::Fixed {
+                    fields: &[
+                        crate::OutputField {
+                            name: "sk_commitment",
+                        },
+                        crate::OutputField {
+                            name: "pk_commitment",
+                        },
+                    ],
+                }
+            }
+            (BfvDecryptionProtocol::Synchronized, Self::DkgShareDecryption) => {
+                CircuitOutputLayout::Fixed {
+                    fields: &[
+                        crate::OutputField {
+                            name: "sk_commitment",
+                        },
+                        crate::OutputField {
+                            name: "key_bundle_commitment",
+                        },
+                    ],
+                }
+            }
+            (BfvDecryptionProtocol::Synchronized, Self::ThresholdShareDecryption) => {
+                CircuitOutputLayout::Fixed {
+                    fields: &[
+                        crate::OutputField {
+                            name: "d_commitment",
+                        },
+                        crate::OutputField {
+                            name: "c0_commitment",
+                        },
+                    ],
+                }
+            }
+            (
+                BfvDecryptionProtocol::Synchronized,
+                Self::NodeFold | Self::NodesFold | Self::DkgAggregator,
+            ) => CircuitOutputLayout::Dynamic,
+            _ => self.output_layout(),
+        })
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             CircuitName::PkBfv => "pk",
@@ -125,6 +313,26 @@ impl CircuitName {
             CircuitName::NodesFoldKernel => "nodes_fold_kernel",
             CircuitName::DkgAggregator => "dkg_aggregator",
             CircuitName::DecryptionAggregator => "decryption_aggregator",
+            CircuitName::SkShareComputationChain => "sk_share_computation_chain",
+            CircuitName::SkShareComputationChainLast => "sk_share_computation_chain_last",
+            CircuitName::ESmShareComputationChain => "e_sm_share_computation_chain",
+            CircuitName::ESmShareComputationChainLast => "e_sm_share_computation_chain_last",
+            CircuitName::C3ChonkApp => "c3_chonk_app",
+            CircuitName::C3ChonkInitKernel => "c3_chonk_init_kernel",
+            CircuitName::C3ChonkTailKernel => "c3_chonk_tail_kernel",
+            CircuitName::C3ChonkHidingKernel => "c3_chonk_hiding_kernel",
+            CircuitName::C3ChonkTube => "c3_chonk_tube",
+            CircuitName::C3ChonkAccumulate => "c3_chonk_accumulate",
+            CircuitName::C6ChonkApp => "c6_chonk_app",
+            CircuitName::C6ChonkInitKernel => "c6_chonk_init_kernel",
+            CircuitName::C6ChonkTailKernel => "c6_chonk_tail_kernel",
+            CircuitName::C6ChonkHidingKernel => "c6_chonk_hiding_kernel",
+            CircuitName::C6ChonkTube => "c6_chonk_tube",
+            CircuitName::C6ChonkRoot => "c6_chonk_root",
+            CircuitName::DkgShareDecryptionLimb0 => "share_decryption_limb_0",
+            CircuitName::DkgShareDecryptionLimb1 => "share_decryption_limb_1",
+            CircuitName::DkgShareDecryptionLimb2 => "share_decryption_limb_2",
+            CircuitName::SynchronizedC3Group => "c3_group",
         }
     }
 
@@ -133,13 +341,29 @@ impl CircuitName {
             CircuitName::PkBfv => "dkg",
             CircuitName::SkShareComputation => "dkg",
             CircuitName::ESmShareComputation => "dkg",
+            CircuitName::SkShareComputationChain
+            | CircuitName::SkShareComputationChainLast
+            | CircuitName::ESmShareComputationChain
+            | CircuitName::ESmShareComputationChainLast => "dkg",
             CircuitName::ShareEncryption => "dkg",
-            CircuitName::DkgShareDecryption => "dkg",
+            CircuitName::DkgShareDecryption
+            | CircuitName::DkgShareDecryptionLimb0
+            | CircuitName::DkgShareDecryptionLimb1
+            | CircuitName::DkgShareDecryptionLimb2 => "dkg",
             CircuitName::PkGeneration => "threshold",
             CircuitName::ThresholdShareDecryption => "threshold",
             CircuitName::PkAggregation => "threshold",
             CircuitName::DecryptedSharesAggregation => "threshold",
+            CircuitName::C3ChonkApp
+            | CircuitName::C3ChonkInitKernel
+            | CircuitName::C3ChonkTailKernel
+            | CircuitName::C3ChonkHidingKernel
+            | CircuitName::C6ChonkApp
+            | CircuitName::C6ChonkInitKernel
+            | CircuitName::C6ChonkTailKernel
+            | CircuitName::C6ChonkHidingKernel => "chonk",
             CircuitName::C3Fold
+            | CircuitName::SynchronizedC3Group
             | CircuitName::C3FoldKernel
             | CircuitName::C6Fold
             | CircuitName::C6FoldKernel
@@ -150,7 +374,11 @@ impl CircuitName {
             | CircuitName::NodesFold
             | CircuitName::NodesFoldKernel
             | CircuitName::DkgAggregator
-            | CircuitName::DecryptionAggregator => "recursive_aggregation",
+            | CircuitName::DecryptionAggregator
+            | CircuitName::C3ChonkTube
+            | CircuitName::C3ChonkAccumulate
+            | CircuitName::C6ChonkTube
+            | CircuitName::C6ChonkRoot => "recursive_aggregation",
         }
     }
 
@@ -183,7 +411,8 @@ impl CircuitName {
                 fields: SHARE_ENCRYPTION_OUTPUTS,
             },
             CircuitName::DecryptedSharesAggregation => CircuitOutputLayout::None,
-            CircuitName::C3Fold
+            CircuitName::SynchronizedC3Group
+            | CircuitName::C3Fold
             | CircuitName::C3FoldKernel
             | CircuitName::C6Fold
             | CircuitName::C6FoldKernel
@@ -194,7 +423,26 @@ impl CircuitName {
             | CircuitName::NodesFold
             | CircuitName::NodesFoldKernel
             | CircuitName::DkgAggregator
-            | CircuitName::DecryptionAggregator => CircuitOutputLayout::None,
+            | CircuitName::DecryptionAggregator
+            | CircuitName::SkShareComputationChain
+            | CircuitName::SkShareComputationChainLast
+            | CircuitName::ESmShareComputationChain
+            | CircuitName::ESmShareComputationChainLast
+            | CircuitName::C3ChonkApp
+            | CircuitName::C3ChonkInitKernel
+            | CircuitName::C3ChonkTailKernel
+            | CircuitName::C3ChonkHidingKernel
+            | CircuitName::C3ChonkTube
+            | CircuitName::C3ChonkAccumulate
+            | CircuitName::C6ChonkApp
+            | CircuitName::C6ChonkInitKernel
+            | CircuitName::C6ChonkTailKernel
+            | CircuitName::C6ChonkHidingKernel
+            | CircuitName::C6ChonkTube
+            | CircuitName::C6ChonkRoot
+            | CircuitName::DkgShareDecryptionLimb0
+            | CircuitName::DkgShareDecryptionLimb1
+            | CircuitName::DkgShareDecryptionLimb2 => CircuitOutputLayout::None,
         }
     }
 

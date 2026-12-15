@@ -17,7 +17,7 @@ fn source_hash_matches_the_formatted_build_projection_for_every_pair() {
     for preset in BfvPreset::PAIR_PRESETS {
         for committee in CiphernodesCommitteeSize::ALL {
             let mut request = request();
-            request.preset = PresetSelection::Single(preset);
+            request.preset = PresetSelection::Single(super::profile(preset_name(preset)).unwrap());
             request.committee = CommitteeSelection::Single(committee);
             let mut selection =
                 configuration::prepare_selection(&root, preset, committee, true).unwrap();
@@ -52,12 +52,7 @@ fn source_refresh_normalizes_matrix_selections_without_touching_artifacts() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    artifacts::copy_tree(
-        &repo.join("circuits/lib"),
-        &root.join("circuits/lib"),
-        &["target", "Prover.toml", "Witness.toml"],
-    )
-    .unwrap();
+    seed_sync_sources(&repo, root);
     for file in [
         "scripts/circuits/build-pairs.json",
         "packages/interfold-contracts/scripts/utils.ts",
@@ -65,7 +60,6 @@ fn source_refresh_normalizes_matrix_selections_without_touching_artifacts() {
     ] {
         write(root, file, fs::read(repo.join(file)).unwrap());
     }
-    write_pins(root);
     write(
         root,
         "dist/circuits/saved/.build-stamp.json",
@@ -112,7 +106,7 @@ fn source_refresh_normalizes_matrix_selections_without_touching_artifacts() {
 pub(crate) fn request() -> Request {
     Request {
         operation: Operation::Build,
-        preset: PresetSelection::Single(BfvPreset::InsecureThreshold64),
+        preset: PresetSelection::Single(BfvProfile::SsInsecure64),
         committee: CommitteeSelection::Single(CiphernodesCommitteeSize::Minimum),
         groups: GroupSelection::All,
         circuits: Vec::new(),
@@ -128,10 +122,22 @@ pub(crate) fn request() -> Request {
     }
 }
 
-fn write(root: &Path, path: &str, bytes: impl AsRef<[u8]>) {
+pub(crate) fn write(root: &Path, path: &str, bytes: impl AsRef<[u8]>) {
     let path = root.join(path);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, bytes).unwrap();
+}
+
+#[test]
+fn relative_output_is_resolved_from_the_caller_before_changing_tool_directories() {
+    let checkout = tempfile::tempdir().unwrap();
+    let mut request = request();
+    let relative = Path::new("not-yet-built").join("out");
+    request.output = Some(relative.clone());
+    assert_eq!(
+        request.absolute_output_dir(checkout.path()).unwrap(),
+        std::env::current_dir().unwrap().join(relative)
+    );
 }
 
 /// Seed the pinned-tool manifests that formatter probes read.
@@ -215,7 +221,7 @@ fn build_policy_rejects_disabled_pairs_before_tools_and_filters_all_selectors() 
         .to_string()
         .contains("Hydration requires a complete artifact pair"));
     let mut disabled = request();
-    disabled.preset = PresetSelection::Single(BfvPreset::SecureThreshold8192);
+    disabled.preset = PresetSelection::Single(BfvProfile::SsSecure8192);
     disabled.committee = CommitteeSelection::Single(CiphernodesCommitteeSize::Micro);
     assert!(disabled
         .validate(temp.path())
@@ -230,13 +236,8 @@ fn build_policy_rejects_disabled_pairs_before_tools_and_filters_all_selectors() 
     assert!(!temp.path().join("circuits").exists());
     assert!(!temp.path().join("dist").exists());
     assert_eq!(all.selected_pairs(temp.path()).unwrap(), pairs);
-    for preset in [BfvPreset::InsecureDkg64, BfvPreset::SecureDkg8192] {
-        let mut invalid = request();
-        invalid.preset = PresetSelection::Single(preset);
-        assert!(execute(temp.path(), &invalid)
-            .unwrap_err()
-            .to_string()
-            .contains("Unsupported build preset"));
+    for name in ["INSECURE_DKG_64", "SECURE_DKG_8192"] {
+        assert!(name.parse::<PresetSelection>().is_err());
     }
     let mut empty = request();
     empty.groups = GroupSelection::Selected(Vec::new());
@@ -247,7 +248,7 @@ fn build_policy_rejects_disabled_pairs_before_tools_and_filters_all_selectors() 
     for options in [
         {
             let mut r = request();
-            r.preset = PresetSelection::Single(BfvPreset::SecureThreshold8192);
+            r.preset = PresetSelection::Single(BfvProfile::SsSecure8192);
             r.committee = CommitteeSelection::All;
             r
         },
@@ -267,10 +268,167 @@ fn build_policy_rejects_disabled_pairs_before_tools_and_filters_all_selectors() 
             if matches!(options.preset, PresetSelection::All) {
                 1
             } else {
-                2
+                3
             }
         );
         options.validate(temp.path()).unwrap();
+    }
+}
+
+#[test]
+fn release_pairs_exclude_retired_and_unqualified_synchronized_artifacts() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let temp = tempfile::tempdir().unwrap();
+    write(
+        temp.path(),
+        "scripts/circuits/build-pairs.json",
+        fs::read(repo.join("scripts/circuits/build-pairs.json")).unwrap(),
+    );
+    let before = snapshot(temp.path());
+    for profile in [
+        BfvProfile::SyncDecInsecure64,
+        BfvProfile::SyncDecSecure8192,
+        BfvProfile::SyncDecX3Insecure64,
+        BfvProfile::SyncDecX3Secure8192,
+    ] {
+        for operation in [
+            Operation::Build,
+            Operation::Hash,
+            Operation::SyncPreset,
+            Operation::SyncConfig,
+        ] {
+            let mut selected = request();
+            selected.preset = PresetSelection::Single(profile);
+            selected.operation = operation;
+            assert!(execute(temp.path(), &selected)
+                .unwrap_err()
+                .to_string()
+                .contains("Unsupported preset/committee pair"));
+            assert_eq!(snapshot(temp.path()), before);
+        }
+    }
+    let pairs = build_pairs(&repo).unwrap();
+    assert_eq!(
+        pairs
+            .iter()
+            .filter(
+                |pair| profile(&pair[0]).unwrap().protocol() == BfvDecryptionProtocol::SecretShared
+            )
+            .count(),
+        BfvPreset::PAIR_PRESETS.len() * CiphernodesCommitteeSize::ALL.len()
+    );
+    let sync: Vec<_> = pairs
+        .iter()
+        .filter(|pair| profile(&pair[0]).unwrap().protocol() == BfvDecryptionProtocol::Synchronized)
+        .collect();
+    assert!(sync.is_empty());
+    let mut secure = request();
+    secure.preset = PresetSelection::Single(BfvProfile::SyncDecSecure8192);
+    assert!(secure.validate(&repo).is_err());
+    assert!(!BfvProfile::SyncDecSecure8192.admission_enabled());
+    assert!(!BfvProfile::SyncDecInsecure64.admission_enabled());
+    for profile in [
+        BfvProfile::SyncDecX3Insecure64,
+        BfvProfile::SyncDecX3Secure8192,
+    ] {
+        secure.preset = PresetSelection::Single(profile);
+        for size in CiphernodesCommitteeSize::ALL {
+            secure.committee = CommitteeSelection::Single(size);
+            assert!(
+                secure.validate(&repo).is_err(),
+                "no x3 release pair for {profile}/{size}"
+            );
+        }
+    }
+}
+
+#[test]
+fn release_policy_rejects_synchronized_namespaces_and_aliases() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for preset in [
+        "sync-insecure-64",
+        "sync-secure-8192",
+        "sync-x3-secure-8192",
+        "sync-x3-insecure-64",
+    ] {
+        write(
+            root,
+            "scripts/circuits/build-pairs.json",
+            format!(r#"[["{preset}","minimum"]]"#),
+        );
+        assert!(build_pairs(root).is_err());
+    }
+    write(
+        root,
+        "scripts/circuits/build-pairs.json",
+        r#"[["ss-insecure-64","minimum"]]"#,
+    );
+    assert!(
+        build_pairs(root).is_err(),
+        "aliases must not create duplicate artifact namespaces"
+    );
+    assert!(!root.join("circuits").exists());
+    assert!(!root.join("dist").exists());
+}
+
+#[test]
+#[ignore = "requires pinned nargo; checks the grouped packages at their request dimensions"]
+fn grouped_x3_workspaces_typecheck_with_their_own_committee() -> Result<()> {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    identity::check_tools(&repo, true, false)?;
+    for size in [
+        CiphernodesCommitteeSize::Small,
+        CiphernodesCommitteeSize::Medium,
+    ] {
+        let sources =
+            synchronized_x3::StagedSources::new(&repo, size, BfvProfile::SyncDecX3Insecure64)?;
+        let workspace = format!("bin/synchronized/{size}/recursive_aggregation");
+        let staged = sources.library().parent().unwrap().join(&workspace);
+        artifacts::copy_tree(
+            &repo.join("circuits").join(workspace),
+            &staged,
+            &["target", "Prover.toml", "Witness.toml"],
+        )?;
+        run(Command::new("nargo")
+            .arg("check")
+            .arg("--workspace")
+            .current_dir(staged))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn x3_group_and_dealer_sources_are_bound_to_their_own_committee() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    seed_sync_sources(&repo, root);
+    let provenance = || {
+        CiphernodesCommitteeSize::ALL
+            .map(|size| x3_request_provenance(root, BfvProfile::SyncDecX3Secure8192, size).unwrap())
+    };
+    let original = provenance();
+    for committee in [
+        CiphernodesCommitteeSize::Small,
+        CiphernodesCommitteeSize::Medium,
+    ] {
+        for role in ["c3_group", "node_fold"] {
+            let path = root.join(format!(
+                "circuits/bin/synchronized/{committee}/recursive_aggregation/{role}/src/main.nr"
+            ));
+            let bytes = fs::read(&path).unwrap();
+            fs::write(&path, "fn main() {}").unwrap();
+            let changed = provenance();
+            for (index, size) in CiphernodesCommitteeSize::ALL.into_iter().enumerate() {
+                assert_eq!(
+                    changed[index] != original[index],
+                    size == committee,
+                    "{role} for {size}"
+                );
+            }
+            fs::write(path, bytes).unwrap();
+        }
     }
 }
 
@@ -302,6 +460,13 @@ fn dry_run_lists_selections_without_tools_or_writes() {
         Group::Threshold,
         Group::Dkg,
         Group::Dkg,
+        Group::RecursiveAggregation,
+    ]);
+    assert!(!dry.groups.is_complete());
+    dry.groups = GroupSelection::Selected(vec![
+        Group::Threshold,
+        Group::Dkg,
+        Group::Chonk,
         Group::RecursiveAggregation,
     ]);
     assert!(dry.groups.is_complete());
@@ -858,19 +1023,13 @@ fn full_source_checks_detect_stale_missing_and_wrong_alias_declarations_without_
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    artifacts::copy_tree(
-        &repo.join("circuits/lib"),
-        &root.join("circuits/lib"),
-        &["target", "Prover.toml", "Witness.toml"],
-    )
-    .unwrap();
+    seed_sync_sources(&repo, root);
     for path in [
         "packages/interfold-contracts/scripts/utils.ts",
         "packages/interfold-contracts/contracts/lib/BfvProtocol.sol",
     ] {
         write(root, path, fs::read(repo.join(path)).unwrap());
     }
-    write_pins(root);
     configuration::check(root, &request()).expect("unmodified sources must pass");
     let threshold = root.join("circuits/lib/src/configs/insecure/threshold.nr");
     let original = fs::read_to_string(&threshold).unwrap();
@@ -911,6 +1070,25 @@ fn full_source_checks_detect_stale_missing_and_wrong_alias_declarations_without_
         "{error}"
     );
     assert_eq!(snapshot(root), before);
+}
+
+pub(crate) fn seed_sync_sources(repo: &Path, root: &Path) {
+    let staging = "crates/zk/build/src/synchronized_x3.rs";
+    write(root, staging, fs::read(repo.join(staging)).unwrap());
+    for path in [
+        "circuits/lib",
+        "circuits/bin/synchronized",
+        "circuits/bin/synchronized_secure",
+        "circuits/experiments/sync-prf-x3",
+    ] {
+        artifacts::copy_tree(
+            &repo.join(path),
+            &root.join(path),
+            &["target", "Prover.toml", "Witness.toml"],
+        )
+        .unwrap();
+    }
+    write_pins(root);
 }
 
 #[cfg(unix)]
@@ -1096,14 +1274,58 @@ fn hydration_accepts_other_source_but_records_actual_artifact_identity() {
         serde_json::to_string_pretty(&stamp).unwrap() + "\n"
     );
     assert!(artifacts::hydration_stamp(&pair, "secure-8192", "minimum", "current-source").is_err());
-    fs::remove_file(pair.join("default/recursive_aggregation/c6_fold/c6_fold.vk_tree_hash"))
-        .unwrap();
+    let stamp_path = pair.join(".build-stamp.json");
+    let unidentified = artifacts::Stamp {
+        source_hash: String::new(),
+        ..accepted
+    };
+    write_json(&stamp_path, &unidentified).unwrap();
+    assert!(!artifacts::dist_current(&pair, "insecure-64", "minimum", None).unwrap());
+    assert!(artifacts::hydration_stamp(&pair, "insecure-64", "minimum", "current-source").is_err());
+    write_json(&stamp_path, &stamp).unwrap();
+    // A published tree that predates an artifact the prover now requires is neither current nor
+    // hydratable, whatever its stamp says.
+    assert!(artifacts::dist_current(&pair, "insecure-64", "minimum", None).unwrap());
+    fs::remove_file(pair.join("default/chonk/c3_chonk_app/c3_chonk_app.json")).unwrap();
+    assert!(!artifacts::dist_current(&pair, "insecure-64", "minimum", None).unwrap());
     assert!(artifacts::hydration_stamp(&pair, "insecure-64", "minimum", "current-source").is_err());
 }
 
+/// `circuits/bin` is current only with every required artifact where hydration puts it: one missing
+/// Chonk kernel key fails it, whatever the stamp says.
+#[test]
+fn bin_current_requires_every_required_artifact() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    write(
+        root,
+        "circuits/bin/chonk/Nargo.toml",
+        "[workspace]\nmembers = [\"c3_chonk_app\"]\n",
+    );
+    write_json(
+        &root.join("circuits/bin/.active-preset.json"),
+        &artifacts::Stamp {
+            preset: "insecure-64".into(),
+            committee: "minimum".into(),
+            source_hash: "source".into(),
+            built_at: "time".into(),
+        },
+    )
+    .unwrap();
+    for marker in artifacts::bin_markers(root).unwrap() {
+        fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        fs::write(marker, b"marker").unwrap();
+    }
+    assert!(artifacts::bin_current(root, "insecure-64", "minimum", Some("source")).unwrap());
+    assert!(!artifacts::bin_current(root, "insecure-64", "minimum", Some("other")).unwrap());
+    fs::remove_file(root.join("circuits/bin/chonk/target/c3_chonk_hiding_kernel.vk_recursive"))
+        .unwrap();
+    assert!(!artifacts::bin_current(root, "insecure-64", "minimum", Some("source")).unwrap());
+}
+
 /// Staging `circuits/bin` back into a pair reproduces the layout `hydrate` read it from: every
-/// variant's VK and VK hash under its published name, the compiled program in every variant, and the
-/// VK-tree anchor only where the folding circuit has one.
+/// variant's VK and VK hash under its published name, the compiled program in every variant, and
+/// both VK-tree anchors, the C6 one at a path no circuit has.
 #[test]
 fn staging_bin_reproduces_the_published_pair_layout() {
     let temp = tempfile::tempdir().unwrap();
@@ -1131,11 +1353,15 @@ fn staging_bin_reproduces_the_published_pair_layout() {
             }
         }
     }
-    write(
-        &published,
-        "default/recursive_aggregation/nodes_fold/nodes_fold.vk_tree_hash",
-        "nodes_fold-anchor",
-    );
+    // The C6 tree anchor keeps the retired `c6_fold` path, which holds no circuit.
+    let anchors = ["nodes_fold", "c6_fold"];
+    for name in anchors {
+        write(
+            &published,
+            &format!("default/recursive_aggregation/{name}/{name}.vk_tree_hash"),
+            format!("{name}-anchor"),
+        );
+    }
     let stamp = artifacts::Stamp {
         preset: "insecure-64".into(),
         committee: "minimum".into(),
@@ -1143,6 +1369,13 @@ fn staging_bin_reproduces_the_published_pair_layout() {
         built_at: "time".into(),
     };
     artifacts::hydrate(root, &published, &request(), &stamp).unwrap();
+    assert_eq!(
+        fs::read_to_string(
+            root.join("circuits/bin/recursive_aggregation/c6_fold/target/c6_fold.vk_tree_hash")
+        )
+        .unwrap(),
+        "c6_fold-anchor"
+    );
 
     let staged = root.join("staged/insecure-64/minimum");
     artifacts::stage_bin(root, &staged).unwrap();
@@ -1171,21 +1404,23 @@ fn staging_bin_reproduces_the_published_pair_layout() {
         }
     }
     assert!(!staged.join("evm/recursive_aggregation/nodes_fold").exists());
-    assert_eq!(
-        read(
-            &staged,
-            "default/recursive_aggregation/nodes_fold/nodes_fold.vk_tree_hash".into()
-        ),
-        "nodes_fold-anchor"
-    );
+    for name in anchors {
+        assert_eq!(
+            read(
+                &staged,
+                format!("default/recursive_aggregation/{name}/{name}.vk_tree_hash")
+            ),
+            format!("{name}-anchor")
+        );
+    }
     assert!(!staged.join("default/dkg/pk/pk.vk_tree_hash").exists());
 }
 
 const VK_PATHS: &[(&str, &str, &str)] = &[
     ("recursive", "dkg", "sk_share_computation"),
     ("recursive", "dkg", "e_sm_share_computation"),
-    ("default", "recursive_aggregation", "c3_fold"),
-    ("default", "recursive_aggregation", "c3_fold_kernel"),
+    ("default", "recursive_aggregation", "c3_chonk_accumulate"),
+    ("default", "recursive_aggregation", "c3_chonk_tube"),
     ("recursive", "dkg", "share_encryption"),
     ("recursive", "dkg", "share_decryption"),
     ("recursive", "dkg", "pk"),
@@ -1196,9 +1431,24 @@ const VK_PATHS: &[(&str, &str, &str)] = &[
     ("default", "recursive_aggregation", "nodes_fold"),
     ("default", "recursive_aggregation", "nodes_fold_kernel"),
     ("default", "recursive_aggregation", "node_fold"),
-    ("default", "recursive_aggregation", "c6_fold"),
-    ("default", "recursive_aggregation", "c6_fold_kernel"),
+    ("default", "recursive_aggregation", "c6_chonk_root"),
+    ("default", "recursive_aggregation", "c6_chonk_tube"),
     ("recursive", "threshold", "share_decryption"),
+    ("default", "dkg", "sk_share_computation_chain"),
+    ("default", "dkg", "sk_share_computation_chain_last"),
+    ("default", "dkg", "e_sm_share_computation_chain"),
+    ("default", "dkg", "e_sm_share_computation_chain_last"),
+    ("default", "chonk", "c3_chonk_hiding_kernel"),
+    ("default", "chonk", "c3_chonk_app"),
+    ("default", "chonk", "c3_chonk_init_kernel"),
+    ("default", "chonk", "c3_chonk_tail_kernel"),
+    ("default", "chonk", "c6_chonk_hiding_kernel"),
+    ("default", "chonk", "c6_chonk_app"),
+    ("default", "chonk", "c6_chonk_init_kernel"),
+    ("default", "chonk", "c6_chonk_tail_kernel"),
+    ("default", "dkg", "share_decryption_limb_0"),
+    ("default", "dkg", "share_decryption_limb_1"),
+    ("default", "dkg", "share_decryption_limb_2"),
 ];
 pub(crate) fn seed_anchor_keys(pair: &Path) {
     for i in 0..VK_PATHS.len() {
@@ -1224,8 +1474,15 @@ fn anchors_bind_all_descendants_in_circuit_order_and_reject_noncanonical_keys() 
     for (i, key) in keys.iter().enumerate() {
         write(root, &key_path(i), field_bytes(*key));
     }
-    let c2 = compute_vk_hash(vec![keys[0], keys[1]]);
-    let c3_chain = compute_vk_hash(vec![keys[2], keys[3], keys[4]]);
+    let c2 = compute_vk_hash(vec![
+        keys[0],
+        compute_vk_hash(vec![keys[17], keys[18]]),
+        keys[1],
+        compute_vk_hash(vec![keys[19], keys[20]]),
+    ]);
+    let c3_chain = compute_vk_hash(vec![
+        keys[2], keys[3], keys[21], keys[4], keys[22], keys[23], keys[24],
+    ]);
     let node = compute_vk_hash(vec![
         keys[6],
         keys[7],
@@ -1234,7 +1491,10 @@ fn anchors_bind_all_descendants_in_circuit_order_and_reject_noncanonical_keys() 
         keys[9],
         compute_vk_hash(vec![c3_chain, c3_chain]),
         keys[10],
-        compute_vk_hash(vec![keys[5], keys[5]]),
+        {
+            let limbs = compute_vk_hash(vec![keys[29], keys[30], keys[31]]);
+            compute_vk_hash(vec![keys[5], limbs, keys[5], limbs])
+        },
     ]);
     let expected = [
         (
@@ -1243,23 +1503,22 @@ fn anchors_bind_all_descendants_in_circuit_order_and_reject_noncanonical_keys() 
         ),
         (
             "c6_fold",
-            field_bytes(compute_vk_hash(vec![keys[14], keys[15], keys[16]])),
+            field_bytes(compute_vk_hash(vec![
+                keys[14],
+                compute_vk_hash(vec![
+                    keys[15], keys[15], keys[25], keys[16], keys[26], keys[27], keys[28],
+                ]),
+            ])),
         ),
     ];
     assert_eq!(vk_tree::hashes(root).unwrap(), expected);
     for (i, key) in keys.iter().enumerate() {
+        // Keys 14..=16 and 25..=28 are the C6 chain; every other key is under the node fold.
+        let c6 = usize::from((14..=16).contains(&i) || (25..=28).contains(&i));
         write(root, &key_path(i), field_bytes(Fr::from(99_u64)));
         let changed = vk_tree::hashes(root).unwrap();
-        assert_ne!(
-            changed[usize::from(i >= 14)].1,
-            expected[usize::from(i >= 14)].1,
-            "{}",
-            key_path(i)
-        );
-        assert_eq!(
-            changed[usize::from(i < 14)].1,
-            expected[usize::from(i < 14)].1
-        );
+        assert_ne!(changed[c6].1, expected[c6].1, "{}", key_path(i));
+        assert_eq!(changed[1 - c6].1, expected[1 - c6].1);
         write(root, &key_path(i), field_bytes(*key));
     }
     write(root, &key_path(0), [0xff; 32]);

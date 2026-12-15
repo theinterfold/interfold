@@ -8,8 +8,9 @@ pragma solidity >=0.8.27;
 import { IInterfold } from "../interfaces/IInterfold.sol";
 import { BfvProtocol } from "./BfvProtocol.sol";
 
-// Mainnet supports secure BFV with minimum, micro, and small committees. Sepolia and local chains
-// support insecure and secure BFV with every committee size.
+// Mainnet supports secure BFV; Sepolia and local chains support insecure and secure BFV. Every
+// committee size is accepted once governance sets its threshold, so the deployment configuration,
+// not this library, keeps mainnet to minimum, micro and small.
 library ActiveCryptoConfig {
     bytes32 internal constant ENCRYPTION_SCHEME_ID =
         BfvProtocol.ENCRYPTION_SCHEME_ID;
@@ -41,7 +42,13 @@ library ActiveCryptoConfig {
     uint32 internal constant SMALL_H = BfvProtocol.SMALL_H;
     uint32 internal constant SMALL_N = BfvProtocol.SMALL_N;
 
-    // Production default. The public MAX_COMMITTEE_SIZE constant reads N.
+    uint8 internal constant MEDIUM_COMMITTEE_SIZE =
+        BfvProtocol.MEDIUM_COMMITTEE_SIZE;
+    uint32 internal constant MEDIUM_T = BfvProtocol.MEDIUM_T;
+    uint32 internal constant MEDIUM_H = BfvProtocol.MEDIUM_H;
+    uint32 internal constant MEDIUM_N = BfvProtocol.MEDIUM_N;
+
+    // Production default.
     bytes32 internal constant CONFIG_ID =
         BfvProtocol.SS_SECURE_8192_SMALL_CONFIG_ID;
     uint8 internal constant PARAM_SET = SECURE_PARAM_SET;
@@ -70,14 +77,14 @@ library ActiveCryptoConfig {
         uint8 paramSet,
         uint8 committeeSize
     ) internal pure returns (bytes32) {
-        // Only SS profiles are admitted in this release, even where synchronized threshold bytes match.
         if (paramSet == INSECURE_PARAM_SET) {
             return
                 _configIdForCommittee(
                     committeeSize,
                     BfvProtocol.SS_INSECURE_64_MINIMUM_CONFIG_ID,
                     BfvProtocol.SS_INSECURE_64_MICRO_CONFIG_ID,
-                    BfvProtocol.SS_INSECURE_64_SMALL_CONFIG_ID
+                    BfvProtocol.SS_INSECURE_64_SMALL_CONFIG_ID,
+                    BfvProtocol.SS_INSECURE_64_MEDIUM_CONFIG_ID
                 );
         }
         if (paramSet == SECURE_PARAM_SET) {
@@ -86,7 +93,8 @@ library ActiveCryptoConfig {
                     committeeSize,
                     BfvProtocol.SS_SECURE_8192_MINIMUM_CONFIG_ID,
                     BfvProtocol.SS_SECURE_8192_MICRO_CONFIG_ID,
-                    BfvProtocol.SS_SECURE_8192_SMALL_CONFIG_ID
+                    BfvProtocol.SS_SECURE_8192_SMALL_CONFIG_ID,
+                    BfvProtocol.SS_SECURE_8192_MEDIUM_CONFIG_ID
                 );
         }
         revert IInterfold.UnsupportedCryptoConfig();
@@ -114,7 +122,8 @@ library ActiveCryptoConfig {
         return
             committeeSize == MINIMUM_COMMITTEE_SIZE ||
             committeeSize == MICRO_COMMITTEE_SIZE ||
-            committeeSize == SMALL_COMMITTEE_SIZE;
+            committeeSize == SMALL_COMMITTEE_SIZE ||
+            committeeSize == MEDIUM_COMMITTEE_SIZE;
     }
 
     function committeeParams(
@@ -128,6 +137,9 @@ library ActiveCryptoConfig {
         }
         if (committeeSize == SMALL_COMMITTEE_SIZE) {
             return (SMALL_T, SMALL_H, SMALL_N);
+        }
+        if (committeeSize == MEDIUM_COMMITTEE_SIZE) {
+            return (MEDIUM_T, MEDIUM_H, MEDIUM_N);
         }
         revert IInterfold.UnsupportedCryptoConfig();
     }
@@ -165,11 +177,13 @@ library ActiveCryptoConfig {
         uint8 committeeSize,
         bytes32 minimumConfigId,
         bytes32 microConfigId,
-        bytes32 smallConfigId
+        bytes32 smallConfigId,
+        bytes32 mediumConfigId
     ) private pure returns (bytes32) {
         if (committeeSize == MINIMUM_COMMITTEE_SIZE) return minimumConfigId;
         if (committeeSize == MICRO_COMMITTEE_SIZE) return microConfigId;
         if (committeeSize == SMALL_COMMITTEE_SIZE) return smallConfigId;
+        if (committeeSize == MEDIUM_COMMITTEE_SIZE) return mediumConfigId;
         revert IInterfold.UnsupportedCryptoConfig();
     }
 }

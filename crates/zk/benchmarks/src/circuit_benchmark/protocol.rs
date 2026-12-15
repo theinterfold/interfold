@@ -22,6 +22,16 @@ pub(crate) struct Configuration {
     pub committee: CiphernodesCommitteeSize,
 }
 
+pub(super) enum Input<'a> {
+    SsActors,
+    X3Actors {
+        profile: e3_fhe_params::BfvProfile,
+        request_pins: &'a serde_json::Value,
+        test: &'a str,
+    },
+    SavedSs(&'a serde_json::Value),
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct Outcome {
     pub measurement: Stage,
@@ -45,12 +55,36 @@ impl Outcome {
         self.error = result.as_ref().err().map(|error| format!("{error:#}"));
         result
     }
+
+    fn actor_export(
+        &mut self,
+        command: &mut Command,
+        output: &Path,
+        validate: impl FnOnce(&serde_json::Value) -> Result<()>,
+    ) -> Result<FoldedArtifacts> {
+        self.execute(command, &output.join("integration.log"))?;
+        let export = read_json(&output.join("integration_summary.json")).and_then(|document| {
+            validate(&document)?;
+            if summary(&document)["benchmark_config"]["proof_aggregation_enabled"] != true {
+                bail!("Integration export has proof aggregation disabled");
+            }
+            folded(&document)
+        });
+        if let Err(error) = &export {
+            self.export_failure(error);
+        }
+        export
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct ProofArtifact {
     pub proof_hex: String,
     pub public_inputs_hex: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compiled_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vk_sha256: Option<String>,
 }
 #[derive(Debug, Deserialize, Serialize)]
 pub(crate) struct FoldedArtifacts {
@@ -129,14 +163,16 @@ pub(crate) fn configuration(
     mode: Option<&str>,
     committee: Option<&str>,
 ) -> Result<Configuration> {
-    let cfg = &summary(document)["benchmark_config"];
-    let stored_mode = cfg["mode"]
+    let document = summary(document);
+    let cfg = &document["benchmark_config"];
+    let stored_preset = cfg["bfv_preset_subdir"]
         .as_str()
-        .or_else(|| match cfg["bfv_preset_subdir"].as_str() {
-            Some("insecure-64") => Some("insecure"),
-            Some("secure-8192") => Some("secure"),
-            _ => None,
-        });
+        .or_else(|| document["preset"].as_str());
+    let stored_mode = cfg["mode"].as_str().or(match stored_preset {
+        Some("insecure-64") => Some("insecure"),
+        Some("secure-8192") => Some("secure"),
+        _ => None,
+    });
     if let (Some(requested), Some(stored)) = (mode, stored_mode) {
         if requested != stored {
             bail!("Replay mode {requested} disagrees with exported mode {stored}");
@@ -150,24 +186,23 @@ pub(crate) fn configuration(
         "secure" => "secure-8192",
         _ => bail!("Mode must be insecure or secure"),
     };
-    if cfg["bfv_preset_subdir"]
-        .as_str()
-        .is_some_and(|stored| stored != preset)
-    {
+    if stored_preset.is_some_and(|stored| stored != preset) {
         bail!("Exported preset disagrees with its benchmark mode");
     }
-    let stored_committee = if let Some(name) = cfg["committee"].as_str() {
-        Some(name.parse::<CiphernodesCommitteeSize>()?)
-    } else {
-        ["minimum", "micro", "small"]
-            .into_iter()
-            .map(|name| name.parse::<CiphernodesCommitteeSize>().unwrap())
-            .find(|committee| {
-                let values = committee.values();
-                cfg["committee_n"].as_u64() == Some(values.n as u64)
-                    && cfg["committee_t"].as_u64() == Some(values.threshold as u64)
-                    && cfg["committee_h"].as_u64() == Some(values.h as u64)
-            })
+    let counts = CiphernodesCommitteeSize::ALL.into_iter().find(|committee| {
+        let values = committee.values();
+        cfg["committee_n"].as_u64() == Some(values.n as u64)
+            && cfg["committee_t"].as_u64() == Some(values.threshold as u64)
+            && cfg["committee_h"].as_u64() == Some(values.h as u64)
+    });
+    let stored_committee = match cfg["committee"]
+        .as_str()
+        .or_else(|| document["committee"].as_str())
+    {
+        // The archived name alone cannot distinguish this shape from a future Large committee.
+        Some("large") if counts == Some(CiphernodesCommitteeSize::Medium) => counts,
+        Some(name) => Some(name.parse::<CiphernodesCommitteeSize>()?),
+        None => counts,
     };
     let requested = committee
         .map(str::parse::<CiphernodesCommitteeSize>)
@@ -216,10 +251,16 @@ pub(crate) fn validate_active(root: &Path, cfg: &Configuration) -> Result<serde_
     }
     let active = read_json(&root.join("circuits/bin/.active-preset.json"))?;
     if active["preset"] != cfg.preset || active["committee"] != committee {
-        bail!("Protocol/gas requires active {}/{committee}; select its existing artifacts with pnpm build:circuits --preset {} --committee {committee} --hydrate-bin-only", cfg.preset, cfg.preset);
+        bail!("SS integration requires active {}/{committee}; select its existing artifacts with pnpm build:circuits --preset {} --committee {committee} --hydrate-bin-only", cfg.preset, cfg.preset);
     }
     let dist = root.join("dist/circuits");
     let stamp = artifacts::validate_pair(&dist, &cfg.preset, &committee)?;
+    if active["sourceHash"] != stamp["sourceHash"] {
+        bail!(
+            "Active circuits and archived {}/{committee} have different source hashes",
+            cfg.preset
+        );
+    }
     let manifest = read_json(&dist.join("checksums.json"))?;
     if manifest["algorithm"] != "sha256" {
         bail!("Artifact manifest must use sha256");

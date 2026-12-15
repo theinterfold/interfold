@@ -17,6 +17,7 @@ second owner. The node's [jobs](../../ciphernode/jobs/) call this library to pro
 | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
 | [`backend/`](src/backend), [`config.rs`](src/config.rs)                      | Version/checksum admission, downloads, transactional artifact installation, and backend status. |
 | [`witness.rs`](src/witness.rs), [`prover.rs`](src/prover.rs)                 | Noir execution and bounded/deadlined Barretenberg subprocesses.                                 |
+| [`chonk.rs`](src/chonk.rs)                                                   | The `bb prove --scheme chonk` input of a Chonk stack, which `prover.rs` runs like any proof.    |
 | [`circuits/`](src/circuits), [`traits.rs`](src/traits.rs)                    | Each circuit's `Provable` preparation, and the recursive folds under `circuits/aggregation/`.   |
 | [`proof.rs`](src/proof.rs), [`node_fold_public.rs`](src/node_fold_public.rs) | The `Proof` that proving returns, and the node fold's aggregated commitments.                   |
 | [`tests/`](tests)                                                            | Prepared local, recursive-fold, and network/download suites.                                    |

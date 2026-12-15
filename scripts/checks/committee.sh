@@ -26,6 +26,7 @@ STAMP="circuits/bin/.active-preset.json"
 UTILS_TS="packages/interfold-contracts/scripts/utils.ts"
 CRYPTO_CONFIG_JSON="packages/interfold-contracts/crypto-config.json"
 PROTOCOL_SOL="packages/interfold-contracts/contracts/lib/BfvProtocol.sol"
+ACTIVE_PROTOCOL_SOL="packages/interfold-contracts/contracts/lib/ActiveCryptoConfig.sol"
 RAN_STAMP_CHECK=false
 RAN_GENERATED_CHECK=false
 
@@ -36,7 +37,8 @@ fail() {
 
 for required_file in \
   "$CRYPTO_CONFIG_JSON" \
-  "$PROTOCOL_SOL"; do
+  "$PROTOCOL_SOL" \
+  "$ACTIVE_PROTOCOL_SOL"; do
   [[ -f "$required_file" ]] || fail "missing $required_file"
 done
 
@@ -44,7 +46,7 @@ done
 if [[ ! -f "$ACTIVE_NR" ]]; then
   fail "missing $ACTIVE_NR"
 fi
-ACTIVE_COMMITTEE=$(grep -oE 'crate::configs::committee::(minimum|micro|small)::N_PARTIES' "$ACTIVE_NR" \
+ACTIVE_COMMITTEE=$(grep -oE 'crate::configs::committee::(minimum|micro|small|medium)::N_PARTIES' "$ACTIVE_NR" \
   | head -n1 \
   | sed -E 's|.*committee::([a-z]+)::N_PARTIES|\1|')
 if [[ -z "${ACTIVE_COMMITTEE:-}" ]]; then
@@ -117,6 +119,7 @@ check_sol_committee() {
 check_sol_committee minimum MINIMUM 0
 check_sol_committee micro MICRO 1
 check_sol_committee small SMALL 2
+check_sol_committee medium MEDIUM 3
 
 # 5. The complete threshold parameter tuple must match across deployment tooling, ciphernodes,
 #    and Noir. The error variance is represented in Noir by the generated encryption bound.
@@ -231,36 +234,46 @@ done
 
 # Capture the reader's output so that a failure stops the check. A process substitution would hide
 # the failure and leave nothing to compare.
-ADMITTED_CONFIGS=$(node --input-type=module - "$CRYPTO_CONFIG_JSON" <<'NODE'
+PROFILE_CONFIGS=$(node --input-type=module - "$CRYPTO_CONFIG_JSON" <<'NODE'
 import { readFileSync } from 'node:fs';
 const config = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 for (const profile of config.bfv.profiles) {
   for (const configuration of profile.configurations) {
-    if (!configuration.admissionEnabled) continue;
+    if (typeof configuration.admissionEnabled !== 'boolean') throw new Error('Missing admission decision');
     const label = `${profile.profile}_${configuration.committee}`.replaceAll('-', '_').toUpperCase();
-    process.stdout.write(`${label};${configuration.cryptoConfigId}\n`);
+    process.stdout.write(`${label};${configuration.cryptoConfigId};${configuration.admissionEnabled}\n`);
   }
 }
 NODE
-) || fail "could not read the admitted configurations from $CRYPTO_CONFIG_JSON"
+) || fail "could not read the profile configurations from $CRYPTO_CONFIG_JSON"
 
-# Every admitted configuration needs a constant, and every constant an admitted configuration.
-binding_config_names=$(cut -d';' -f1 <<< "$ADMITTED_CONFIGS" | sed '/^$/d; s/$/_CONFIG_ID/' | sort)
+# Identity is not admission: disabled profiles also need exact identities at qualification boundaries.
+binding_config_names=$(cut -d';' -f1 <<< "$PROFILE_CONFIGS" | sed '/^$/d; s/$/_CONFIG_ID/' | sort)
 protocol_config_names=$(
   sed -nE 's/^[[:space:]]*bytes32 internal constant ([A-Z0-9_]+_CONFIG_ID)[[:space:]]*=.*/\1/p' "$PROTOCOL_SOL" \
     | sort
 )
 if [[ "$binding_config_names" != "$protocol_config_names" ]]; then
-  fail "drift: admitted configurations in $CRYPTO_CONFIG_JSON must match the *_CONFIG_ID constants in $PROTOCOL_SOL"
+  fail "drift: profile configurations in $CRYPTO_CONFIG_JSON must match the *_CONFIG_ID constants in $PROTOCOL_SOL"
 fi
 
-while IFS=';' read -r label binding_id; do
+# Keep the admission check separate and exact: request configuration must reference all and only
+# admitted identities. The full contract/native tests, not this static gate, establish behavior.
+admitted_config_names=$(awk -F';' '$3 == "true" { print $1 "_CONFIG_ID" }' <<< "$PROFILE_CONFIGS" | sort)
+request_config_names=$(
+  sed -nE 's/.*BfvProtocol\.([A-Z0-9_]+_CONFIG_ID).*/\1/p' "$ACTIVE_PROTOCOL_SOL" | sort -u
+)
+if [[ "$admitted_config_names" != "$request_config_names" ]]; then
+  fail "drift: admitted configurations must match the request configuration identities in $ACTIVE_PROTOCOL_SOL"
+fi
+
+while IFS=';' read -r label binding_id admission_enabled; do
   [[ -n "$label" ]] || continue
   expected_id=$(sol_bytes32 "${label}_CONFIG_ID")
   if [[ -z "$binding_id" || "$binding_id" != "$expected_id" ]]; then
     fail "drift: ${label} config ID must match $PROTOCOL_SOL in shared bindings"
   fi
-done <<< "$ADMITTED_CONFIGS"
+done <<< "$PROFILE_CONFIGS"
 
 check_utils_route() {
   local symbol="$1"
@@ -278,21 +291,23 @@ check_utils_route() {
 check_utils_route INSECURE_MINIMUM insecure-64 minimum
 check_utils_route INSECURE_MICRO insecure-64 micro
 check_utils_route INSECURE_SMALL insecure-64 small
+check_utils_route INSECURE_MEDIUM insecure-64 medium
 check_utils_route SECURE_MINIMUM secure-8192 minimum
 check_utils_route SECURE_MICRO secure-8192 micro
 check_utils_route SECURE_SMALL secure-8192 small
+check_utils_route SECURE_MEDIUM secure-8192 medium
 
 route_list() {
   local array_name="$1"
   sed -n "/^export const ${array_name}:.*= \[/,/^\] as const;/p" "$UTILS_TS" \
-    | grep -oE '(INSECURE|SECURE)_(MINIMUM|MICRO|SMALL)_BFV_CONFIG' \
+    | grep -oE '(INSECURE|SECURE)_(MINIMUM|MICRO|SMALL|MEDIUM)_BFV_CONFIG' \
     | paste -sd, -
 }
 
 TESTNET_ROUTES=$(route_list TESTNET_BFV_CONFIGS)
-EXPECTED_TESTNET_ROUTES="INSECURE_MINIMUM_BFV_CONFIG,INSECURE_MICRO_BFV_CONFIG,INSECURE_SMALL_BFV_CONFIG,SECURE_MINIMUM_BFV_CONFIG,SECURE_MICRO_BFV_CONFIG,SECURE_SMALL_BFV_CONFIG"
+EXPECTED_TESTNET_ROUTES="INSECURE_MINIMUM_BFV_CONFIG,INSECURE_MICRO_BFV_CONFIG,INSECURE_SMALL_BFV_CONFIG,INSECURE_MEDIUM_BFV_CONFIG,SECURE_MINIMUM_BFV_CONFIG,SECURE_MICRO_BFV_CONFIG,SECURE_SMALL_BFV_CONFIG,SECURE_MEDIUM_BFV_CONFIG"
 [[ "$TESTNET_ROUTES" == "$EXPECTED_TESTNET_ROUTES" ]] \
-  || fail "$UTILS_TS testnet routes must contain the exact six-pair matrix; got $TESTNET_ROUTES"
+  || fail "$UTILS_TS testnet routes must contain the exact eight-pair matrix; got $TESTNET_ROUTES"
 
 MAINNET_ROUTES=$(route_list MAINNET_BFV_CONFIGS)
 EXPECTED_MAINNET_ROUTES="SECURE_SMALL_BFV_CONFIG,SECURE_MICRO_BFV_CONFIG,SECURE_MINIMUM_BFV_CONFIG"
@@ -313,7 +328,7 @@ if [[ -f "$STAMP" ]]; then
 fi
 
 # 8. Check owner-exported committee records against their Noir modules, without parsing Rust.
-for committee in minimum micro small; do
+for committee in minimum micro small medium; do
   mod_file="circuits/lib/src/configs/committee/$committee/mod.nr"
   [[ -f "$mod_file" ]] || fail "missing $mod_file"
 

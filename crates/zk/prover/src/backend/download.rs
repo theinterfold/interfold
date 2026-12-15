@@ -20,7 +20,7 @@ use walkdir::WalkDir;
 use super::ZkBackend;
 
 /// Known committee subdirectories in per-committee circuit release layouts (v0.2.0+).
-const COMMITTEE_SUBDIRS: &[&str] = &["minimum", "micro", "small"];
+const COMMITTEE_SUBDIRS: &[&str] = &["minimum", "micro", "small", "medium"];
 
 /// Circuit artifact variant directories at `{preset}/{committee?}/{variant}/...`.
 const CIRCUIT_VARIANT_DIRS: &[&str] = &["default", "evm", "recursive"];
@@ -28,12 +28,31 @@ const CIRCUIT_VARIANT_DIRS: &[&str] = &["default", "evm", "recursive"];
 /// Longest time `bb --version` may run. A binary that hangs must not block setup or startup.
 const BB_VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Downloads have no deadline of their own: the circuit archive grows with every supported pair,
+/// and a slow but steady link must still finish. They fail when a connection cannot be opened or
+/// stops delivering data. On node start the download still counts against the startup timeout.
+const DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// Bound the bytes accepted from a streaming endpoint while leaving room for the full circuit archive.
+const MAX_DOWNLOAD_BYTES: u64 = 1 << 30;
+
 // Release validation and installation use the same per-configuration inventory.
 const REQUIRED_ARTIFACTS: &str = include_str!("../../required-artifacts.json");
+// Old version.json had no installation pin. Only these published archives used that inventory.
+const PRE_INVENTORY_ARCHIVES: &[&str] = &[
+    "d0092ada875d50af1d958950b1504509489580d22573e2923915052e8403c118", // 0.18.0
+    "1a8c71783eb0f5f528e2b85c3d16fa0682a916aaf471b0d8d2367dc13bae30e7", // 0.19.0
+    "bef6534635215bdca979ddf5c3314977ceb529af93a479d9348e522ff6287611", // 0.20.0
+];
 
 fn supported_configurations() -> Vec<(&'static str, &'static str)> {
     serde_json::from_str(include_str!("../../supported-configurations.json"))
         .expect("invalid supported circuit configuration inventory")
+}
+
+fn valid_configurations(configurations: &[(&str, &str)]) -> bool {
+    let supported = supported_configurations();
+    !configurations.is_empty() && configurations.iter().all(|pair| supported.contains(pair))
 }
 
 /// Collect candidate on-disk paths for a manifest entry (legacy flat + per-committee layouts).
@@ -107,22 +126,97 @@ fn is_plain_relative_path(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
+/// Check required pairs and any extra supported pair on disk. Both callers have checked the
+/// presence of *every* file recorded in `inventory`, including files from legacy SS layouts.
+fn missing_required_artifact(circuits_dir: &Path, required: &[(&str, &str)]) -> Option<String> {
+    let artifacts: Vec<&str> = serde_json::from_str(REQUIRED_ARTIFACTS)
+        .expect("invalid required circuit artifact inventory");
+    let mut configurations: HashSet<PathBuf> = required
+        .iter()
+        .map(|(preset, committee)| circuits_dir.join(preset).join(committee))
+        .collect();
+    for (preset, committee) in supported_configurations() {
+        let preset_dir = circuits_dir.join(preset);
+        let pair_dir = preset_dir.join(committee);
+        if pair_dir.is_dir() {
+            configurations.insert(pair_dir);
+        }
+        if CIRCUIT_VARIANT_DIRS
+            .iter()
+            .any(|variant| preset_dir.join(variant).is_dir())
+        {
+            configurations.insert(preset_dir);
+        }
+    }
+    configurations.iter().find_map(|configuration| {
+        artifacts.iter().find_map(|artifact| {
+            let path = configuration.join(artifact);
+            (!path.is_file()).then(|| {
+                path.strip_prefix(circuits_dir)
+                    .expect("configuration is inside circuits directory")
+                    .display()
+                    .to_string()
+            })
+        })
+    })
+}
+
 impl ZkBackend {
-    /// Check the exact artifact paths selected during installation.
+    /// Check the exact artifact paths selected during installation, and that every installed
+    /// configuration holds the current required inventory: a release can require new artifacts
+    /// under the same circuits version, which the recorded inventory predates.
     pub(super) fn circuits_files_exist(&self, version_info: &VersionInfo) -> bool {
         if version_info.circuits.is_empty() {
             warn!("circuit artifact inventory is missing");
             return false;
         }
-        version_info.circuits.iter().all(|(key, circuit)| {
+        let recorded = version_info.circuits.iter().all(|(key, circuit)| {
             let valid = is_plain_relative_path(key)
                 && is_plain_relative_path(&circuit.file)
+                && !key.starts_with("sync-")
+                && !circuit.file.starts_with("sync-")
                 && self.circuits_dir.join(&circuit.file).is_file();
             if !valid {
                 warn!(artifact = %circuit.file, "recorded circuit artifact is missing or invalid");
             }
             valid
-        })
+        });
+        if !recorded {
+            return false;
+        }
+        let pin = self
+            .config
+            .circuits_checksums
+            .get(&self.config.required_circuits_version);
+        let required = if version_info.circuits_configurations.is_empty() {
+            // Legacy inventories did not distinguish a local subset from a release installation.
+            if pin.is_some_and(|digest| !PRE_INVENTORY_ARCHIVES.contains(&digest.as_str())) {
+                return false;
+            }
+            supported_configurations()
+        } else {
+            if version_info.circuits_install_pin.as_ref() != pin {
+                warn!("circuit archive pin has changed since installation");
+                return false;
+            }
+            let pairs: Vec<_> = version_info
+                .circuits_configurations
+                .iter()
+                .map(|(preset, committee)| (preset.as_str(), committee.as_str()))
+                .collect();
+            if !valid_configurations(&pairs) {
+                warn!("installed circuit configurations are no longer supported");
+                return false;
+            }
+            pairs
+        };
+        match missing_required_artifact(&self.circuits_dir, &required) {
+            Some(artifact) => {
+                warn!(%artifact, "installed circuits lack a required artifact");
+                false
+            }
+            None => true,
+        }
     }
 
     /// Resolve a `checksums.json` entry to an on-disk path (legacy flat or per-committee layout).
@@ -271,12 +365,7 @@ impl ZkBackend {
         path: &Path,
         allow_unpinned: bool,
     ) -> Result<(), ZkError> {
-        self.install_circuits_archive_for_configurations(
-            path,
-            &supported_configurations(),
-            allow_unpinned,
-        )
-        .await
+        self.install_archive(path, None, allow_unpinned).await
     }
 
     /// Install a local archive for an explicit subset of supported preset/committee pairs.
@@ -284,6 +373,16 @@ impl ZkBackend {
         &self,
         path: &Path,
         configurations: &[(&str, &str)],
+        allow_unpinned: bool,
+    ) -> Result<(), ZkError> {
+        self.install_archive(path, Some(configurations), allow_unpinned)
+            .await
+    }
+
+    async fn install_archive(
+        &self,
+        path: &Path,
+        configurations: Option<&[(&str, &str)]>,
         allow_unpinned: bool,
     ) -> Result<(), ZkError> {
         let bytes = fs::read(path).await?;
@@ -297,6 +396,13 @@ impl ZkBackend {
             Some(pin) => verify_checksum(&archive_name, &bytes, Some(pin))?,
             None => return Err(ZkError::ChecksumMissing(archive_name)),
         }
+        let default;
+        let configurations = if let Some(selected) = configurations {
+            selected
+        } else {
+            default = supported_configurations();
+            &default
+        };
         let mut version_info = self.load_version_info().await;
         self.install_circuits_bytes(&bytes, &mut version_info, configurations)
             .await?;
@@ -399,6 +505,15 @@ impl ZkBackend {
         let mut installed_version = version_info.clone();
         installed_version.circuits = circuit_infos;
         installed_version.circuits_version = Some(self.config.required_circuits_version.clone());
+        installed_version.circuits_install_pin = self
+            .config
+            .circuits_checksums
+            .get(&self.config.required_circuits_version)
+            .cloned();
+        installed_version.circuits_configurations = configurations
+            .iter()
+            .map(|&(preset, committee)| (preset.to_owned(), committee.to_owned()))
+            .collect();
         installed_version.last_updated = Some(chrono::Utc::now().to_rfc3339());
         let staged_version = staging_dir.path().join("version.json");
         installed_version.save(&staged_version).await?;
@@ -544,12 +659,7 @@ async fn verify_circuits_dir(
     circuits_dir: &Path,
     required_configurations: &[(&str, &str)],
 ) -> Result<HashMap<String, CircuitInfo>, ZkError> {
-    let supported = supported_configurations();
-    if required_configurations.is_empty()
-        || required_configurations
-            .iter()
-            .any(|pair| !supported.contains(pair))
-    {
+    if !valid_configurations(required_configurations) {
         return Err(ZkError::InvalidInput(
             "select at least one supported circuit configuration".into(),
         ));
@@ -577,6 +687,11 @@ async fn verify_circuits_dir(
         if !is_plain_relative_path(rel_path) {
             return Err(invalid_circuit_archive_path(Path::new(rel_path)));
         }
+        if rel_path.starts_with("sync-") {
+            return Err(ZkError::InvalidInput(format!(
+                "unsupported synchronized configuration: {rel_path}"
+            )));
+        }
         let path = locate_manifest_artifact(circuits_dir, rel_path, expected_hash).await?;
         let installed_file = path
             .strip_prefix(circuits_dir)
@@ -594,46 +709,22 @@ async fn verify_circuits_dir(
         );
     }
 
-    let required: Vec<&str> = serde_json::from_str(REQUIRED_ARTIFACTS)
-        .expect("invalid required circuit artifact inventory");
-    let mut configurations: HashSet<PathBuf> = required_configurations
-        .iter()
-        .map(|(preset, committee)| circuits_dir.join(preset).join(committee))
-        .collect();
-    for (preset, committee) in supported {
-        let preset_dir = circuits_dir.join(preset);
-        let pair_dir = preset_dir.join(committee);
-        // Additional configurations in a subset archive must also be complete.
-        if pair_dir.is_dir() {
-            configurations.insert(pair_dir);
-        }
-        if CIRCUIT_VARIANT_DIRS
-            .iter()
-            .any(|variant| preset_dir.join(variant).is_dir())
-        {
-            configurations.insert(preset_dir);
-        }
-    }
-    for configuration in configurations {
-        for artifact in &required {
-            let path = configuration.join(artifact);
-            if !path.is_file() {
-                return Err(ZkError::CircuitNotFound(
-                    path.strip_prefix(circuits_dir)
-                        .unwrap()
-                        .display()
-                        .to_string(),
-                ));
-            }
-        }
+    if let Some(missing) = missing_required_artifact(circuits_dir, required_configurations) {
+        return Err(ZkError::CircuitNotFound(missing));
     }
 
     for entry in WalkDir::new(circuits_dir) {
         let entry = entry.map_err(|error| ZkError::IoError(error.into()))?;
+        let rel_path = entry.path().strip_prefix(circuits_dir).unwrap();
+        if rel_path.to_string_lossy().starts_with("sync-") {
+            return Err(ZkError::InvalidInput(format!(
+                "unsupported synchronized configuration: {}",
+                rel_path.display()
+            )));
+        }
         if !entry.file_type().is_file() {
             continue;
         }
-        let rel_path = entry.path().strip_prefix(circuits_dir).unwrap();
         // Build stamps and root manifests are metadata, not prover artifacts.
         if matches!(
             rel_path.to_str(),
@@ -677,7 +768,8 @@ fn find_bb_in_dir(dir: &Path) -> Result<PathBuf, ZkError> {
 
 async fn download_with_progress(url: &str, message: &str) -> Result<Vec<u8>, ZkError> {
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(300))
+        .connect_timeout(DOWNLOAD_CONNECT_TIMEOUT)
+        .read_timeout(DOWNLOAD_STALL_TIMEOUT)
         .build()
         .map_err(|e| ZkError::DownloadFailed(url.to_string(), e.to_string()))?;
 
@@ -695,6 +787,12 @@ async fn download_with_progress(url: &str, message: &str) -> Result<Vec<u8>, ZkE
     }
 
     let total_size = response.content_length().unwrap_or(0);
+    if total_size > MAX_DOWNLOAD_BYTES {
+        return Err(ZkError::DownloadFailed(
+            url.to_string(),
+            format!("size {total_size} exceeds the {MAX_DOWNLOAD_BYTES}-byte limit"),
+        ));
+    }
 
     let pb = ProgressBar::new(total_size);
     pb.set_style(
@@ -712,6 +810,12 @@ async fn download_with_progress(url: &str, message: &str) -> Result<Vec<u8>, ZkE
 
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| ZkError::DownloadFailed(url.to_string(), e.to_string()))?;
+        if bytes.len() as u64 + chunk.len() as u64 > MAX_DOWNLOAD_BYTES {
+            return Err(ZkError::DownloadFailed(
+                url.to_string(),
+                format!("more than {MAX_DOWNLOAD_BYTES} bytes received"),
+            ));
+        }
         bytes.extend_from_slice(&chunk);
         pb.set_position(bytes.len() as u64);
     }
@@ -721,7 +825,7 @@ async fn download_with_progress(url: &str, message: &str) -> Result<Vec<u8>, ZkE
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::config::ZkConfig;
     use crate::BBPath;
@@ -775,6 +879,103 @@ mod tests {
                     .map(move |artifact| format!("{preset}/{committee}/{artifact}"))
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn readiness_rechecks_the_archive_policy_when_the_same_version_is_repinned() {
+        let temp = TempDir::new().unwrap();
+        let mut backend = test_backend(&temp);
+        let source = temp.path().join("source");
+        write_circuits_dir(&source, b"circuit");
+        let pin = |backend: &mut ZkBackend, digest: &str| {
+            backend
+                .config
+                .circuits_checksums
+                .insert("candidate".into(), digest.into());
+        };
+        pin(&mut backend, PRE_INVENTORY_ARCHIVES[2]);
+        backend
+            .install_circuits_dir(&source, &supported_configurations())
+            .await
+            .unwrap();
+        let installed = backend.load_version_info().await;
+        // Old version.json had no record of an explicitly selected subset.
+        let legacy: VersionInfo = serde_json::from_value(serde_json::json!({
+            "circuits": installed.circuits,
+            "circuits_version": installed.circuits_version,
+        }))
+        .unwrap();
+        assert!(backend.circuits_files_exist(&installed));
+        assert!(backend.circuits_files_exist(&legacy));
+
+        pin(&mut backend, &sha256_hex(b"full matrix"));
+        assert!(!backend.circuits_files_exist(&legacy));
+        assert!(!backend.circuits_files_exist(&installed));
+        backend
+            .install_circuits_dir(&source, &supported_configurations())
+            .await
+            .unwrap();
+        assert!(backend.circuits_files_exist(&backend.load_version_info().await));
+    }
+
+    #[tokio::test]
+    async fn a_checksummed_large_directory_does_not_satisfy_a_medium_install() {
+        let temp = TempDir::new().unwrap();
+        let backend = test_backend(&temp);
+        let previous = seed_installation(&backend).await;
+        let source = temp.path().join("archived");
+        let mut files = HashMap::new();
+        for artifact in serde_json::from_str::<Vec<&str>>(REQUIRED_ARTIFACTS).unwrap() {
+            let path = format!("secure-8192/large/{artifact}");
+            write_file(&source, &path, b"archived");
+            files.insert(path, sha256_hex(b"archived"));
+        }
+        write_file(
+            &source,
+            "checksums.json",
+            &serde_json::to_vec(&ChecksumManifest {
+                algorithm: "sha256".into(),
+                generated: "test".into(),
+                files,
+            })
+            .unwrap(),
+        );
+        let result = backend
+            .install_circuits_dir(&source, &[("secure-8192", "medium")])
+            .await;
+        assert!(
+            matches!(result, Err(ZkError::CircuitNotFound(path)) if path.starts_with("secure-8192/medium/"))
+        );
+        assert_installation_unchanged(&backend, &previous);
+    }
+
+    #[tokio::test]
+    async fn synchronized_artifacts_are_rejected_even_with_a_valid_checksum() {
+        let temp = TempDir::new().unwrap();
+        let backend = test_backend(&temp);
+        let previous_version = seed_installation(&backend).await;
+        let source = temp.path().join("source");
+        write_circuits_dir(&source, b"circuit");
+        let swapped =
+            "sync-secure-8192/minimum/recursive/threshold/share_decryption/share_decryption.vk";
+        write_file(&source, swapped, b"other key");
+        let mut manifest = fixture_manifest(b"circuit");
+        manifest.insert(swapped.into(), sha256_hex(b"other key"));
+        write_file(
+            &source,
+            "checksums.json",
+            &serde_json::to_vec(&ChecksumManifest {
+                algorithm: "sha256".into(),
+                generated: "test".into(),
+                files: manifest,
+            })
+            .unwrap(),
+        );
+        let result = backend
+            .install_circuits_dir(&source, &supported_configurations())
+            .await;
+        assert!(matches!(result, Err(ZkError::InvalidInput(message)) if message.contains(swapped)));
+        assert_installation_unchanged(&backend, &previous_version);
     }
 
     fn fixture_manifest(circuit: &[u8]) -> HashMap<String, String> {
@@ -920,7 +1121,7 @@ mod tests {
         );
     }
 
-    fn write_circuits_dir(root: &Path, circuit: &[u8]) {
+    pub(in crate::backend) fn write_circuits_dir(root: &Path, circuit: &[u8]) {
         for path in fixture_artifacts() {
             write_file(root, &path, circuit);
         }
@@ -958,6 +1159,42 @@ mod tests {
         let version = backend.load_version_info().await;
         assert!(version.circuits_match("candidate"));
         assert!(backend.circuits_files_exist(&version));
+    }
+
+    #[tokio::test]
+    async fn an_installation_predating_a_required_artifact_needs_the_same_version_again() {
+        let temp = TempDir::new().unwrap();
+        let backend = test_backend(&temp);
+        let source = temp.path().join("source");
+        write_circuits_dir(&source, b"circuit");
+        backend
+            .install_circuits_dir(&source, &supported_configurations())
+            .await
+            .unwrap();
+
+        // The same circuits version installed before the inventory required this artifact: it
+        // is neither on disk nor in the recorded inventory.
+        let artifacts: Vec<&str> = serde_json::from_str(REQUIRED_ARTIFACTS).unwrap();
+        let added = artifacts.last().unwrap();
+        let mut version = backend.load_version_info().await;
+        version.circuits.retain(|key, circuit| {
+            let predates = key.ends_with(added);
+            if predates {
+                fs::remove_file(backend.circuits_dir.join(&circuit.file)).unwrap();
+            }
+            !predates
+        });
+        version.save(&backend.version_file()).await.unwrap();
+
+        let version = backend.load_version_info().await;
+        assert!(version.circuits_match("candidate"));
+        assert!(!backend.circuits_files_exist(&version));
+
+        backend
+            .install_circuits_dir(&source, &supported_configurations())
+            .await
+            .unwrap();
+        assert!(backend.circuits_files_exist(&backend.load_version_info().await));
     }
 
     #[tokio::test]
@@ -1023,7 +1260,9 @@ mod tests {
             let (url, server) = serve_archive(archive).await;
             backend.config.circuits_download_url = url;
 
-            let result = backend.download_circuits().await;
+            let result = backend
+                .download_circuits_for_configurations(&supported_configurations())
+                .await;
             server.await.unwrap();
 
             assert!(
@@ -1061,7 +1300,9 @@ mod tests {
             let (url, server) = serve_archive(archive).await;
             backend.config.circuits_download_url = url;
 
-            let result = backend.download_circuits().await;
+            let result = backend
+                .download_circuits_for_configurations(&supported_configurations())
+                .await;
             server.await.unwrap();
             assert!(
                 matches!(result, Err(ZkError::CircuitNotFound(ref path)) if path == omitted),
@@ -1094,7 +1335,9 @@ mod tests {
         let (url, server) = serve_archive(archive).await;
         backend.config.circuits_download_url = url;
 
-        let result = backend.download_circuits().await;
+        let result = backend
+            .download_circuits_for_configurations(&supported_configurations())
+            .await;
         server.await.unwrap();
 
         assert!(
@@ -1232,7 +1475,9 @@ mod tests {
             .insert("candidate".into(), sha256_hex(&archive));
         let (url, server) = serve_archive(archive).await;
         backend.config.circuits_download_url = url;
-        let result = backend.download_circuits().await;
+        let result = backend
+            .download_circuits_for_configurations(&supported_configurations())
+            .await;
         server.await.unwrap();
         assert!(matches!(result, Err(ZkError::IoError(_))), "{result:?}");
         assert_eq!(
@@ -1302,41 +1547,46 @@ mod tests {
 
         let mut staging_dir = None;
         let mut injected = false;
-        let result = run_with_filesystem_changes(&runtime, backend.download_circuits(), || {
-            if staging_dir.is_none() {
-                staging_dir = fs::read_dir(&backend.base_dir)
-                    .unwrap()
-                    .map(|entry| entry.unwrap().path())
-                    .find(|path| {
-                        path.file_name()
-                            .unwrap()
-                            .to_string_lossy()
-                            .starts_with(".circuits-install-")
-                    });
-            }
-            let Some(staging_dir) = &staging_dir else {
-                return;
-            };
-            if injected
-                || !staging_dir.join("previous-circuits").exists()
-                || backend.circuits_dir.exists() != fail_version_update
-            {
-                return;
-            }
+        let ss = supported_configurations();
+        let result = run_with_filesystem_changes(
+            &runtime,
+            backend.download_circuits_for_configurations(&ss),
+            || {
+                if staging_dir.is_none() {
+                    staging_dir = fs::read_dir(&backend.base_dir)
+                        .unwrap()
+                        .map(|entry| entry.unwrap().path())
+                        .find(|path| {
+                            path.file_name()
+                                .unwrap()
+                                .to_string_lossy()
+                                .starts_with(".circuits-install-")
+                        });
+                }
+                let Some(staging_dir) = &staging_dir else {
+                    return;
+                };
+                if injected
+                    || !staging_dir.join("previous-circuits").exists()
+                    || backend.circuits_dir.exists() != fail_version_update
+                {
+                    return;
+                }
 
-            if fail_version_update {
-                fs::remove_file(staging_dir.join("version.json")).unwrap();
-                write_file(
-                    &staging_dir.join("payload/circuits"),
-                    "blocked",
-                    b"occupied",
-                );
-            } else {
-                fs::remove_dir_all(staging_dir.join("payload")).unwrap();
-                write_file(&backend.circuits_dir, "blocked", b"occupied");
-            }
-            injected = true;
-        });
+                if fail_version_update {
+                    fs::remove_file(staging_dir.join("version.json")).unwrap();
+                    write_file(
+                        &staging_dir.join("payload/circuits"),
+                        "blocked",
+                        b"occupied",
+                    );
+                } else {
+                    fs::remove_dir_all(staging_dir.join("payload")).unwrap();
+                    write_file(&backend.circuits_dir, "blocked", b"occupied");
+                }
+                injected = true;
+            },
+        );
         runtime.block_on(server).unwrap();
 
         assert!(injected, "rollback failure was not injected");
@@ -1439,7 +1689,11 @@ mod tests {
         )
         .unwrap();
         backend
-            .install_circuits_archive(&archive_path, true)
+            .install_circuits_archive_for_configurations(
+                &archive_path,
+                &supported_configurations(),
+                true,
+            )
             .await
             .unwrap();
         let info = backend.load_version_info().await;

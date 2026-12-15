@@ -149,6 +149,8 @@ best submission of each bond owner, and then keeps the best `N` bond owners. The
 for one seat. A bond-owner transfer after the snapshot does not give the old owner another seat.
 
 This cap is based on addresses. It does not prove that two bond owners are independent people.
+Governance can also require an identity credential for each bond owner. Then one identity document
+can back only one bond owner. See [Bond-Owner Identity](/operate/identity).
 
 More tickets give more draws, so a better best score is more likely. The chance of a seat increases
 with the ticket count, but it is not proportional to it. Each bond owner gets at most one seat, and
@@ -190,6 +192,7 @@ The committee size of the E3 sets `N`. Each seat needs a different eligible bond
     { value: '3', label: 'minimum', hint: 'N = 3, T = 1, H = 2' },
     { value: '9', label: 'micro', hint: 'N = 9, T = 4, H = 5' },
     { value: '19', label: 'small', hint: 'N = 19, T = 9, H = 14' },
+    { value: '45', label: 'medium', hint: 'N = 45, T = 22, H = 34' },
   ]}
 />
 
@@ -198,6 +201,7 @@ The committee size of the E3 sets `N`. Each seat needs a different eligible bond
 | `minimum` | 3                | 1           | 2            |
 | `micro`   | 9                | 4           | 5            |
 | `small`   | 19               | 9           | 14           |
+| `medium`  | 45               | 22          | 34           |
 
 Decryption needs T + 1 valid shares. A `small` E3 needs 19 distinct eligible bond owners to form its
 committee, although its DKG roster has 14 members.
@@ -219,7 +223,8 @@ committee, although its DKG roster has 14 members.
 For sortition, the operator must also be eligible at the snapshot (`eligibilityAt`). This check adds
 the admission policy. Governance can set a cooldown that starts at registration and at each change
 of bond owner. Governance can also pause admissions. A pause keeps new, waiting, and owner-changed
-positions out of new committees.
+positions out of new committees. When governance requires [bond-owner identity](/operate/identity),
+the check also needs a current credential of the bond owner.
 
 ### After a governance change
 
