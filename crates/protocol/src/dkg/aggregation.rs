@@ -8,10 +8,12 @@
 //! member can take over as the key aggregator. The aggregator checks every roster member's C1,
 //! folds the members' folds a step at a time as they arrive, sums the keyshares into the key, proves
 //! C5 with the fold of them, and asks the chain writer to publish it. An aggregator that has
-//! started finishes, even after another member takes over; the chain accepts one key.
+//! started finishes, even after another member takes over; the chain accepts one key. A
+//! synchronized aggregator checks recipient joins and consents instead of folding
+//! (`synchronized`).
 
 use super::{
-    AggregatedKey, Dkg, DkgWork, KeyPublication, KeyshareMessage, NodeFoldMessage,
+    AggregatedKey, Authorization, Dkg, DkgWork, KeyPublication, KeyshareMessage, NodeFoldMessage,
     SignedAttestation,
 };
 use crate::{
@@ -139,6 +141,13 @@ impl Dkg {
         else {
             return Vec::new();
         };
+        if self.synchronized.is_some() {
+            let publication = self.synchronized_publication(&roster, key);
+            if publication.is_some() {
+                self.aggregation.work = Work::Submitted;
+            }
+            return publication.into_iter().collect();
+        }
         let attestations = roster
             .iter()
             .filter_map(|member| {
@@ -159,7 +168,7 @@ impl Dkg {
                 commitment: key.commitment,
                 public_key: key.public_key,
                 proof: key.proof,
-                attestations,
+                authorization: Authorization::Fold(attestations),
                 finalized_block: self.timing.finalized_block,
             }),
         })]
@@ -179,6 +188,10 @@ impl Dkg {
         let Some(keyshares) = keyshares else {
             return Vec::new();
         };
+        let synchronized = self.synchronized.is_some();
+        if synchronized && !self.setups_here(&roster) {
+            return Vec::new();
+        }
         self.aggregation
             .failover
             .inputs_ready(now, &self.members, &self.expelled);
@@ -188,18 +201,45 @@ impl Dkg {
             .aggregator(&self.members, &self.expelled);
         let mut effects = Vec::new();
         if self.aggregation.work == Work::Idle && aggregator == Some(self.me) {
-            self.aggregation.work = Work::Building(Box::default());
-            effects.extend(roster.iter().zip(&keyshares).map(|(member, keyshare)| {
-                self.run(DkgWork::CheckKeyshare {
-                    member: *member,
-                    committee: self.members.clone(),
-                    keyshare: Box::new(keyshare.clone()),
-                })
-            }));
+            let checks = match synchronized {
+                // Until its own setup is fixed the node cannot check the others'.
+                true => self.synchronized_checks(&roster, &keyshares),
+                false => Some(
+                    roster
+                        .iter()
+                        .zip(&keyshares)
+                        .map(|(member, keyshare)| {
+                            self.run(DkgWork::CheckKeyshare {
+                                member: *member,
+                                committee: self.members.clone(),
+                                threshold_key: None,
+                                keyshare: Box::new(keyshare.clone()),
+                            })
+                        })
+                        .collect(),
+                ),
+            };
+            if let Some(checks) = checks {
+                self.aggregation.work = Work::Building(Box::default());
+                effects.extend(checks);
+            }
         }
         let Work::Building(building) = &self.aggregation.work else {
             return effects;
         };
+        if synchronized {
+            let all_valid = roster
+                .iter()
+                .all(|member| building.verdicts.get(member) == Some(&true));
+            let publish = all_valid
+                .then(|| self.publish_synchronized_key(roster, keyshares))
+                .flatten();
+            if let Some(publish) = publish {
+                self.aggregation.work = Work::Aggregating;
+                effects.push(publish);
+            }
+            return effects;
+        }
         let (filled, folding) = (building.filled, building.folding);
         if filled < roster.len() && folding.is_none() {
             let step = roster_fold_step(filled, roster.len());
@@ -271,7 +311,7 @@ impl Dkg {
 
     /// A member's keyshare and fold count once the roster holds it; before the roster is known
     /// any member's are kept.
-    fn counts_for_the_key(&self, member: Address) -> bool {
+    pub(super) fn counts_for_the_key(&self, member: Address) -> bool {
         member != self.me
             && self.is_member(member)
             && self

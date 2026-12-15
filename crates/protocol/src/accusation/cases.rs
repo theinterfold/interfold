@@ -580,6 +580,7 @@ impl Accusations {
         Effect::Run(Job {
             e3: self.e3,
             params: self.params,
+            binding: None,
             work: Work::Accusation(AccusationWork::Verify { proof_type, proof }),
         })
     }

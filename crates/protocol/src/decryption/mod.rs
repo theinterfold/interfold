@@ -538,6 +538,7 @@ impl Decryption {
         Effect::Run(Job {
             e3: self.e3,
             params: self.params,
+            binding: None,
             work: Work::Decryption(work),
         })
     }

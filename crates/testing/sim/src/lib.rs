@@ -17,7 +17,11 @@ pub use real_jobs::RealJobs;
 use alloy_primitives::{Address, B256, U256};
 use e3_engine::{EffectKey, Engine, MemoryStore, Pending};
 use e3_protocol::{
-    dkg::{KeyAnchor, KeyAnchors},
+    decryption::{committee_hash, setup_binding},
+    dkg::{
+        AttestationContext, Authorization, Consent, KeyAnchor, KeyAnchors, KeyPublication,
+        SynchronizedAuthority,
+    },
     node::{
         ChainEvent, ChainFact, CryptoParams, DataRef, Effect, Eligibility, FailureReason, Fetched,
         Input, JobDone, LogPosition, Node, PeerMessage, Stage, Submission, Transaction,
@@ -263,11 +267,14 @@ impl<J: Jobs> Sim<J> {
                 if let ChainFact::E3Requested {
                     e3,
                     params,
+                    interfold,
+                    attestation,
                     committee_deadline,
                     ..
                 } = &fact
                 {
-                    let request = Request::new(*params, *committee_deadline);
+                    let request =
+                        Request::new(*params, *interfold, *attestation, *committee_deadline);
                     self.requests.insert(*e3, request);
                 }
                 if let Some(request) = fact_e3(&fact).and_then(|e3| self.requests.get_mut(&e3)) {
@@ -391,26 +398,11 @@ impl<J: Jobs> Sim<J> {
                 },
             }),
             Transaction::PublishCommittee(publication) => {
-                let committee = request.committee.clone().unwrap_or_default();
-                (!std::mem::replace(&mut request.key_published, true)).then(|| {
-                    let slots = publication.attestations.iter().filter_map(|attestation| {
-                        let member = committee.get(attestation.party_id as usize)?;
-                        let anchor = KeyAnchor {
-                            sk_agg_commit: attestation.sk_agg_commit,
-                            esm_agg_commit: attestation.esm_agg_commit,
-                        };
-                        Some((*member, anchor))
-                    });
-                    let anchors: BTreeMap<Address, KeyAnchor> = slots.collect();
-                    ChainFact::KeyPublished {
-                        e3,
-                        roster: anchors.keys().copied().collect(),
-                        committee,
-                        commitment: publication.commitment,
-                        compute_deadline: COMPUTE_DEADLINE,
-                        anchors: KeyAnchors::SecretShared(anchors),
-                    }
-                })
+                let published = (!request.key_published)
+                    .then(|| request.publication(e3, publication))
+                    .flatten();
+                request.key_published |= published.is_some();
+                published
             }
             Transaction::PublishPlaintext(_) => (!std::mem::replace(&mut request.completed, true))
                 .then_some(ChainFact::StageChanged {
@@ -495,6 +487,8 @@ impl<J: Jobs> Sim<J> {
 /// One E3 as the simulated contracts keep it.
 struct Request {
     params: CryptoParams,
+    interfold: Address,
+    attestation: AttestationContext,
     n: usize,
     seed: U256,
     deadline: UnixSecs,
@@ -512,9 +506,16 @@ struct Request {
 }
 
 impl Request {
-    fn new(params: CryptoParams, committee_deadline: UnixSecs) -> Self {
+    fn new(
+        params: CryptoParams,
+        interfold: Address,
+        attestation: AttestationContext,
+        committee_deadline: UnixSecs,
+    ) -> Self {
         Self {
             params,
+            interfold,
+            attestation,
             n: params.committee_size.values().n,
             seed: U256::ZERO,
             deadline: committee_deadline,
@@ -552,6 +553,97 @@ impl Request {
             ChainFact::Failed { .. } => self.failed = true,
             _ => {}
         }
+    }
+
+    /// The key `publication` publishes, as the registry takes it: a secret-shared roster by its
+    /// fold attestations, a synchronized one by its verifier's columns and only with every roster
+    /// member's consent to its own row.
+    fn publication(&self, e3: E3Id, publication: &KeyPublication) -> Option<ChainFact> {
+        let committee = self.committee.clone().unwrap_or_default();
+        let (roster, anchors) = match &publication.authorization {
+            Authorization::Fold(attestations) => {
+                let slots = attestations.iter().filter_map(|attestation| {
+                    let member = committee.get(attestation.party_id as usize)?;
+                    let anchor = KeyAnchor {
+                        sk_agg_commit: attestation.sk_agg_commit,
+                        esm_agg_commit: attestation.esm_agg_commit,
+                    };
+                    Some((*member, anchor))
+                });
+                let anchors: BTreeMap<Address, KeyAnchor> = slots.collect();
+                let roster = anchors.keys().copied().collect();
+                (roster, KeyAnchors::SecretShared(anchors))
+            }
+            Authorization::Synchronized {
+                dealer_batch,
+                party_ids,
+                consents,
+            } => {
+                let authority =
+                    self.synchronized(e3, &committee, publication, *dealer_batch, party_ids)?;
+                let consented = party_ids.iter().enumerate().all(|(row, party)| {
+                    let consent = Consent {
+                        e3,
+                        registry: self.attestation.registry,
+                        verifier: authority.verifier,
+                        config: authority.config,
+                        setup_binding: authority.setup_binding,
+                        party_ids: party_ids.clone(),
+                        dealer_batch: *dealer_batch,
+                        pk_commitment: publication.commitment,
+                        party_id: *party,
+                        sk_commitment: authority.sk_commitments[row],
+                        key_bundle: authority.key_bundles[row],
+                    };
+                    let signer = consents.get(row).and_then(|signed| consent.signer(signed));
+                    signer.is_some() && signer == committee.get(*party as usize).copied()
+                });
+                if !consented {
+                    return None;
+                }
+                let roster = party_ids
+                    .iter()
+                    .filter_map(|party| committee.get(*party as usize).copied())
+                    .collect();
+                (roster, KeyAnchors::Synchronized(authority))
+            }
+        };
+        Some(ChainFact::KeyPublished {
+            e3,
+            roster,
+            committee,
+            commitment: publication.commitment,
+            compute_deadline: COMPUTE_DEADLINE,
+            anchors,
+        })
+    }
+
+    /// A synchronized publication's authority: the request's frozen context and the verifier's
+    /// columns of the proof's public inputs, `6 + 4H` of them.
+    fn synchronized(
+        &self,
+        e3: E3Id,
+        committee: &[Address],
+        publication: &KeyPublication,
+        dealer_batch: B256,
+        party_ids: &[u32],
+    ) -> Option<SynchronizedAuthority> {
+        let (inputs, h) = (&publication.proof.public_inputs, party_ids.len());
+        if inputs.len() != 6 + 4 * h || inputs[4 + h] != dealer_batch {
+            return None;
+        }
+        let column = |start: usize| inputs[start..start + h].to_vec();
+        let config = self.params.config;
+        Some(SynchronizedAuthority {
+            verifier: self.attestation.verifier,
+            config,
+            setup_binding: setup_binding(e3, self.interfold, committee_hash(committee), config),
+            dealer_batch,
+            party_ids: party_ids.to_vec(),
+            threshold_keys: column(5 + h),
+            sk_commitments: column(5 + 2 * h),
+            key_bundles: column(5 + 3 * h),
+        })
     }
 
     /// The committee, or None when too few tickets came, the first time a call after the

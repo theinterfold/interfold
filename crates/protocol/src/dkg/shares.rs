@@ -8,8 +8,8 @@
 //! member names the dealers whose shares it verified.
 
 use super::{
-    Dealer, Dkg, DkgMessage, DkgProofs, DkgSignature, DkgWork, OwnDecryptionKey, OwnShares, Phase,
-    RecipientShares, SharesMessage,
+    Dealer, DealerC2, Dkg, DkgMessage, DkgProofs, DkgSignature, DkgWork, OwnDecryptionKey,
+    OwnShares, Phase, RecipientShares, SharesMessage,
 };
 use crate::{
     node::{Effect, Noted},
@@ -30,23 +30,32 @@ pub(super) struct Dealt {
     c0: ZkProof,
     pub(super) c1: SignedProof,
     pub(super) c2a: ZkProof,
-    pub(super) c2b: ZkProof,
+    pub(super) c2b: Option<ZkProof>,
     c3a: BTreeMap<Address, Vec<ZkProof>>,
     c3b: BTreeMap<Address, Vec<ZkProof>>,
 }
 
 impl Dealt {
-    /// Every proof the node fold combines, with the decryption key's.
-    pub(super) fn proofs(&self, decryption_key: &OwnDecryptionKey) -> DkgProofs {
-        DkgProofs {
+    /// Every proof the node fold combines, with the decryption key's; a secret-shared dealer's
+    /// only, as only it has a C2b.
+    pub(super) fn proofs(&self, decryption_key: &OwnDecryptionKey) -> Option<DkgProofs> {
+        Some(DkgProofs {
             c0: self.c0.clone(),
             c1: self.c1.proof.clone(),
             c2a: self.c2a.clone(),
-            c2b: self.c2b.clone(),
+            c2b: self.c2b.clone()?,
             c3a: self.c3a.clone(),
             c3b: self.c3b.clone(),
             c4a: decryption_key.c4a.clone(),
             c4b: decryption_key.c4b.clone(),
+        })
+    }
+
+    /// What a dealer's C4 binds of its own C2.
+    pub(super) fn c2(&self) -> DealerC2 {
+        DealerC2 {
+            c2a: self.c2a.clone(),
+            c2b: self.c2b.clone(),
         }
     }
 }
@@ -71,8 +80,12 @@ impl OwnShares {
         let mut proofs = vec![
             (ProofType::C1PkGeneration, &self.c1),
             (ProofType::C2aSkShareComputation, &self.c2a),
-            (ProofType::C2bESmShareComputation, &self.c2b),
         ];
+        proofs.extend(
+            self.c2b
+                .iter()
+                .map(|proof| (ProofType::C2bESmShareComputation, proof)),
+        );
         for recipient in self.delivered().map(|(_, recipient, _)| recipient) {
             proofs.extend(
                 recipient
@@ -100,21 +113,23 @@ impl OwnShares {
 
 impl SharesMessage {
     fn is_signed_by(&self, dealer: Address, e3: E3Id) -> bool {
-        let proofs = [
-            (ProofType::C2aSkShareComputation, &self.c2a),
-            (ProofType::C2bESmShareComputation, &self.c2b),
-        ]
-        .into_iter()
-        .chain(
-            self.c3a
-                .iter()
-                .map(|proof| (ProofType::C3aSkShareEncryption, proof)),
-        )
-        .chain(
-            self.c3b
-                .iter()
-                .map(|proof| (ProofType::C3bESmShareEncryption, proof)),
-        );
+        let proofs = [(ProofType::C2aSkShareComputation, &self.c2a)]
+            .into_iter()
+            .chain(
+                self.c2b
+                    .iter()
+                    .map(|proof| (ProofType::C2bESmShareComputation, proof)),
+            )
+            .chain(
+                self.c3a
+                    .iter()
+                    .map(|proof| (ProofType::C3aSkShareEncryption, proof)),
+            )
+            .chain(
+                self.c3b
+                    .iter()
+                    .map(|proof| (ProofType::C3bESmShareEncryption, proof)),
+            );
         proofs
             .into_iter()
             .all(|(proof_type, proof)| proof.is_signed_by(dealer, e3, proof_type))
@@ -174,7 +189,14 @@ impl Dkg {
                 signature,
             })
             .collect();
-        let [c1, c2a, c2b, c3 @ ..] = signed.as_slice() else {
+        let has_c2b = usize::from(made.c2b.is_some());
+        let (Some([c1, c2a]), Some(c2b), Some(c3)) = (
+            signed
+                .get(..2)
+                .and_then(|first| <&[SignedProof; 2]>::try_from(first).ok()),
+            signed.get(2..2 + has_c2b).map(|c2b| c2b.first().cloned()),
+            signed.get(2 + has_c2b..),
+        ) else {
             return Vec::new();
         };
         let mut c3 = c3.iter().cloned();
@@ -197,7 +219,7 @@ impl Dkg {
                 .collect()
         };
         let dealt = Dealt {
-            contribution: Dealer::new(self.me, made.pk_share, &made.c2a, &made.c2b),
+            contribution: Dealer::new(self.me, made.pk_share, &made.c2a, made.c2b.as_ref()),
             pk_share: made.pk_share,
             own_share: made.own_share,
             c0: own.proof.clone(),
@@ -207,11 +229,20 @@ impl Dkg {
             c3a: c3(|recipient| &recipient.c3a),
             c3b: c3(|recipient| &recipient.c3b),
         };
+        let join = (
+            dealt.c0.clone(),
+            dealt.c1.proof.clone(),
+            dealt.c2a.clone(),
+            dealt.c3a.clone(),
+            dealt.pk_share,
+        );
         self.phase = Phase::Dealt(own.clone(), Box::new(dealt));
         let mut effects: Vec<Effect> = messages
             .into_iter()
             .map(|message| self.gossip(DkgMessage::Shares(Box::new(message))))
             .collect();
+        let (c0, c1, c2, c3, pk_share) = join;
+        effects.extend(self.start_dealer_join(c0, c1, c2, c3, pk_share));
         effects.extend(self.send_ready_if_due());
         effects
     }
@@ -327,7 +358,7 @@ impl Dkg {
                         *dealer,
                         message.pk_share,
                         &message.c2a.proof,
-                        &message.c2b.proof,
+                        message.c2b.as_ref().map(|c2b| &c2b.proof),
                     ))
                 }),
         );

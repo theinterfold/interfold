@@ -339,6 +339,8 @@ pub enum Kind {
     DecryptionKey,
     Keyshare,
     NodeFold,
+    Join,
+    Setup,
     DecryptionShares,
     Accusation,
     Vote,
@@ -354,6 +356,8 @@ impl Body {
             Body::Dkg(DkgMessage::DecryptionKey(_)) => Kind::DecryptionKey,
             Body::Dkg(DkgMessage::Keyshare(_)) => Kind::Keyshare,
             Body::Dkg(DkgMessage::NodeFold(_)) => Kind::NodeFold,
+            Body::Dkg(DkgMessage::Join(_)) => Kind::Join,
+            Body::Dkg(DkgMessage::Setup(_)) => Kind::Setup,
             Body::Decryption(DecryptionMessage::Shares(_)) => Kind::DecryptionShares,
             Body::Accusation(AccusationMessage::Accuse { .. }) => Kind::Accusation,
             Body::Accusation(AccusationMessage::Vote(_)) => Kind::Vote,
@@ -403,6 +407,9 @@ impl PeerMessage {
 pub struct Job {
     pub e3: E3Id,
     pub params: CryptoParams,
+    /// A synchronized E3's setup binding, which every one of its statements names; none for a
+    /// secret-shared E3.
+    pub binding: Option<B256>,
     pub work: Work,
 }
 
@@ -426,6 +433,9 @@ impl Work {
                     | DkgWork::FoldProofs { .. }
                     | DkgWork::FoldRoster { .. }
                     | DkgWork::AggregateKey { .. }
+                    | DkgWork::JoinDealer { .. }
+                    | DkgWork::JoinRecipient { .. }
+                    | DkgWork::PublishKey { .. }
             ) | Work::Decryption(
                 DecryptionWork::MakeShares { .. } | DecryptionWork::AggregatePlaintext { .. }
             )
@@ -459,6 +469,11 @@ impl Work {
             Work::Dkg(DkgWork::CheckKeyshare { .. }) => "dkg: check a keyshare",
             Work::Dkg(DkgWork::FoldRoster { .. }) => "dkg: fold roster members' proofs",
             Work::Dkg(DkgWork::AggregateKey { .. }) => "dkg: aggregate the committee key",
+            Work::Dkg(DkgWork::JoinDealer { .. }) => "dkg: join this node's dealer proofs",
+            Work::Dkg(DkgWork::CheckJoin { .. }) => "dkg: check a dealer's join",
+            Work::Dkg(DkgWork::JoinRecipient { .. }) => "dkg: join this node's recipient proofs",
+            Work::Dkg(DkgWork::CheckSetup { .. }) => "dkg: check a member's setup",
+            Work::Dkg(DkgWork::PublishKey { .. }) => "dkg: prove the key's publication",
             Work::Decryption(_) => "decryption",
             Work::Accusation(_) => "accusation: verify a proof",
         }
@@ -2027,6 +2042,7 @@ mod tests {
         let check = Effect::Run(Job {
             e3: e3(1),
             params: params(e3_committee::CiphernodesCommitteeSize::Minimum),
+            binding: None,
             work: Work::Dkg(DkgWork::CheckEncryptionKey {
                 sender: address(1),
                 key: BlobRef::of(b"key"),
@@ -2496,7 +2512,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "d901f28e1114bb20dd9cada7314c203b1dc1506899ecf26846063fa81a3b13e2"
+                    "90c6c320e6a5e7c63ae484db16e53b90cc2bd0549332e13f833bffd68f8caba9"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \
@@ -2752,7 +2768,7 @@ mod tests {
                 commitment: B256::ZERO,
                 public_key: BlobRef::of(b"key"),
                 proof: proof(1),
-                attestations: Vec::new(),
+                authorization: crate::dkg::Authorization::Fold(Vec::new()),
                 finalized_block: 11,
             }),
         });

@@ -266,6 +266,15 @@ impl Prover<'_> {
         })
     }
 
+    /// Runs `check`, which verifies proofs whose statements the prover module checks.
+    pub(crate) fn checking<T, E: Display>(
+        &self,
+        check: impl FnOnce(&ZkProver) -> Result<T, E>,
+    ) -> Result<T, JobError> {
+        self.stop_if_cancelled()?;
+        self.outcome(check(&self.zk))
+    }
+
     /// Small proofs a place holds.
     pub(crate) fn width(&self) -> usize {
         self.circuits.width
@@ -346,13 +355,27 @@ impl<B: Blobs> Jobs<'_, B> {
         input: &C::Input,
         work: &str,
     ) -> Result<ZkProof, JobError> {
+        let artifacts = self.artifacts(params)?;
+        self.prove_with(prover, params, circuit.circuit(), work, |zk, directory| {
+            circuit.prove(zk, config, input, directory, &artifacts)
+        })
+    }
+
+    /// Prove `circuit` with `prove`, which takes the prover and the proof's directory, kept as
+    /// [`Self::prove`] keeps a proof: for the joins and publications, which take other proofs.
+    pub(crate) fn prove_with<E: Display + Send>(
+        &self,
+        prover: &Prover<'_>,
+        params: &CryptoParams,
+        circuit: CircuitName,
+        work: &str,
+        prove: impl FnOnce(&ZkProver, &str) -> Result<Proof, E> + Send,
+    ) -> Result<ZkProof, JobError> {
         if let Some(kept) = self.kept_proof(work)? {
             return Ok(kept);
         }
-        let (directory, artifacts) = (self.work(work), self.artifacts(params)?);
-        let proof = prover.proving(params, circuit.circuit(), |zk| {
-            circuit.prove(zk, config, input, &directory, &artifacts)
-        })?;
+        let directory = self.work(work);
+        let proof = prover.proving(params, circuit, |zk| prove(zk, &directory))?;
         self.keep_proof(work, &proof)
     }
 

@@ -19,10 +19,11 @@ use e3_polynomial_fhe::FromFhePolynomial as _;
 use e3_protocol::{
     accusation::Verdict,
     dkg::{
-        AggregatedKey, DecryptionKeyMessage, DkgProofs, DkgWork, DkgWorkResult, KeyshareMessage,
-        NodeFold, OwnDecryptionKey, OwnKey, OwnShares, RecipientShares, SharesMessage,
+        AggregatedKey, DealerC2, DecryptionKeyMessage, DkgProofs, DkgWork, DkgWorkResult,
+        KeyshareMessage, NodeFold, OwnDecryptionKey, OwnKey, OwnShares, RecipientShares,
+        SharesMessage,
     },
-    node::CryptoParams,
+    node::{CryptoParams, Protocol},
     proof::{ProofType, SignedProof, ZkProof},
     BlobRef, SealedRef,
 };
@@ -71,9 +72,12 @@ use std::{collections::BTreeMap, sync::Arc};
 type C3Statement<'a> = (ProofType, usize, usize, &'a BfvEncryptionWitness);
 
 impl<B: Blobs> Jobs<'_, B> {
+    /// Runs a DKG job. Both protocols share the C0 keys; everything after them is the E3's
+    /// protocol's, a synchronized one's under its setup `binding`.
     pub(crate) fn run_dkg(
         &self,
         params: &CryptoParams,
+        binding: Option<B256>,
         work: &DkgWork,
     ) -> Result<DkgWorkResult, JobError> {
         Ok(match work {
@@ -85,6 +89,18 @@ impl<B: Blobs> Jobs<'_, B> {
                     sender: *sender,
                     verdict: self.check_encryption_key(params, key, proof)?,
                 }
+            }
+            work if params.protocol == Protocol::Synchronized => {
+                self.run_synchronized_dkg(params, binding, work)?
+            }
+            DkgWork::JoinDealer { .. }
+            | DkgWork::CheckJoin { .. }
+            | DkgWork::JoinRecipient { .. }
+            | DkgWork::CheckSetup { .. }
+            | DkgWork::PublishKey { .. } => {
+                return Err(JobError::crypto(
+                    "a secret-shared E3 has no synchronized work",
+                ))
             }
             DkgWork::MakeShares {
                 dealer,
@@ -118,6 +134,7 @@ impl<B: Blobs> Jobs<'_, B> {
                 committee,
                 c2,
                 message,
+                ..
             } => DkgWorkResult::DecryptionKeyChecked {
                 member: *member,
                 verdict: self.check_decryption_key(params, *member, committee, c2, message)?,
@@ -424,7 +441,7 @@ impl<B: Blobs> Jobs<'_, B> {
             own_share: self.seal(&own)?,
             c1,
             c2a,
-            c2b,
+            c2b: Some(c2b),
             recipients,
         })
     }
@@ -552,9 +569,12 @@ impl<B: Blobs> Jobs<'_, B> {
                     .all(|(_, proof)| placeholder::commits_to(proof, &bytes));
             return Ok(placeholder::verdict(committed));
         };
+        let Some(c2b) = &message.c2b else {
+            return Ok(Verdict::Invalid);
+        };
         let c2 = [
             (ProofType::C2aSkShareComputation, &message.c2a.proof),
-            (ProofType::C2bESmShareComputation, &message.c2b.proof),
+            (ProofType::C2bESmShareComputation, &c2b.proof),
         ];
         self.checked(prover, params, c2.into_iter().chain(c3), || {
             let Some(shares) = decrypted() else {
@@ -603,10 +623,10 @@ impl<B: Blobs> Jobs<'_, B> {
                             && c2.public_inputs.get(1 + party * rows + row) == commitment.as_ref()
                     })
         };
-        let [esi] = shares.esi.as_slice() else {
+        let ([esi], Some(c2b)) = (shares.esi.as_slice(), &message.c2b) else {
             return Ok(false);
         };
-        Ok(committed(&shares.sk, &message.c2a.proof) && committed(esi, &message.c2b.proof))
+        Ok(committed(&shares.sk, &message.c2a.proof) && committed(esi, &c2b.proof))
     }
 
     /// Sum the roster dealers' shares for this node, its own included, into its decryption key.
@@ -843,7 +863,7 @@ impl<B: Blobs> Jobs<'_, B> {
         params: &CryptoParams,
         member: Address,
         committee: &[Address],
-        c2: &BTreeMap<Address, (ZkProof, ZkProof)>,
+        c2: &BTreeMap<Address, DealerC2>,
         message: &DecryptionKeyMessage,
     ) -> Result<Verdict, JobError> {
         let Some(prover) = self.prover() else {
@@ -866,7 +886,7 @@ impl<B: Blobs> Jobs<'_, B> {
         params: &CryptoParams,
         member: Address,
         committee: &[Address],
-        c2: &BTreeMap<Address, (ZkProof, ZkProof)>,
+        c2: &BTreeMap<Address, DealerC2>,
         message: &DecryptionKeyMessage,
     ) -> Result<bool, JobError> {
         let [c4b] = message.c4b.as_slice() else {
@@ -875,15 +895,17 @@ impl<B: Blobs> Jobs<'_, B> {
         let rows = trbfv::threshold_params(params)?.moduli().len();
         let party = trbfv::party(committee, member)?;
         // C4's public inputs: each roster dealer's row commitments, in roster order.
-        let takes = |c4: &ZkProof, dealt: fn(&(ZkProof, ZkProof)) -> &ZkProof| {
+        let takes = |c4: &ZkProof, dealt: fn(&DealerC2) -> Option<&ZkProof>| {
             c2.values().enumerate().all(|(dealer, proofs)| {
                 (0..rows).all(|row| {
-                    let committed = dealt(proofs).public_inputs.get(1 + party * rows + row);
+                    let committed =
+                        dealt(proofs).and_then(|c2| c2.public_inputs.get(1 + party * rows + row));
                     committed.is_some() && c4.public_inputs.get(dealer * rows + row) == committed
                 })
             })
         };
-        Ok(takes(&message.c4a.proof, |proofs| &proofs.0) && takes(&c4b.proof, |proofs| &proofs.1))
+        Ok(takes(&message.c4a.proof, |proofs| Some(&proofs.c2a))
+            && takes(&c4b.proof, |proofs| proofs.c2b.as_ref()))
     }
 
     /// A keyshare counts when its C1 proof holds, and its public-key share decodes and is the one
@@ -1099,7 +1121,10 @@ pub(crate) fn c3_names_this_node(
                         == c2.public_inputs.get(1 + party * rows + row).copied()
             })
     };
-    names(&message.c3a, &message.c2a.proof) && names(&message.c3b, &message.c2b.proof)
+    let Some(c2b) = &message.c2b else {
+        return false;
+    };
+    names(&message.c3a, &message.c2a.proof) && names(&message.c3b, &c2b.proof)
 }
 
 /// Secret-shared key generation always draws the smudging noise that C1 and C2b prove.

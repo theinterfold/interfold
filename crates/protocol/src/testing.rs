@@ -157,7 +157,7 @@ pub fn own_shares(recipients: &[u64]) -> OwnShares {
         },
         c1: proof(0xc1),
         c2a: proof(0xca),
-        c2b: proof(0xcb),
+        c2b: Some(proof(0xcb)),
         recipients: recipients
             .iter()
             .map(|n| {
@@ -209,7 +209,10 @@ pub fn shares(e3: E3Id, dealer: u64, recipient: u64, signer: u64) -> Input {
                 len: 1_000,
             },
             c2a: signed(ProofType::C2aSkShareComputation, proof(dealer as u8)),
-            c2b: signed(ProofType::C2bESmShareComputation, proof(!(dealer as u8))),
+            c2b: Some(signed(
+                ProofType::C2bESmShareComputation,
+                proof(!(dealer as u8)),
+            )),
             c3a: rows(ProofType::C3aSkShareEncryption),
             c3b: rows(ProofType::C3bESmShareEncryption),
         }))),

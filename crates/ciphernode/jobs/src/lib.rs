@@ -15,6 +15,7 @@ mod placeholder;
 mod proofs;
 #[cfg(any(test, feature = "testing"))]
 mod requester;
+mod synchronized;
 #[cfg(test)]
 mod tests;
 mod trbfv;
@@ -174,7 +175,9 @@ impl<S: BlobStore> JobRunner<S> {
             }
             let jobs = self.jobs(job, attempt)?;
             match &job.work {
-                Work::Dkg(work) => jobs.run_dkg(&job.params, work).map(WorkResult::Dkg),
+                Work::Dkg(work) => jobs
+                    .run_dkg(&job.params, job.binding, work)
+                    .map(WorkResult::Dkg),
                 Work::Decryption(work) => jobs
                     .run_decryption(&job.params, work)
                     .map(WorkResult::Decryption),

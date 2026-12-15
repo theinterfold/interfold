@@ -16,6 +16,7 @@ use e3_evm_contracts::{
     ICiphernodeRegistry::ICiphernodeRegistryErrors as RegistryError,
     IInterfold::{IInterfoldErrors as InterfoldError, InvalidStage},
     ISlashingManager::ISlashingManagerErrors as SlashingError,
+    ISynchronizedDkgPublication::ISynchronizedDkgPublicationErrors as SynchronizedError,
 };
 
 /// What a revert says about the call.
@@ -92,6 +93,16 @@ pub(super) fn publish_committee(revert: &[u8]) -> Option<Verdict> {
         InterfoldError::InvalidStage(stage) if early(&stage) => Retry,
         InterfoldError::InvalidStage(_) | InterfoldError::DKGDeadlinePassed(_) => Obsolete,
         _ => return None,
+    })
+}
+
+/// The registry and the Interfold check a synchronized publication as they check
+/// `publishCommittee`; its verifier and consent checks fail for this publication alone.
+pub(super) fn publish_synchronized_committee(revert: &[u8]) -> Option<Verdict> {
+    publish_committee(revert).or_else(|| {
+        SynchronizedError::abi_decode(revert)
+            .is_ok()
+            .then_some(Obsolete)
     })
 }
 

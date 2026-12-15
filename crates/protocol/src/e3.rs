@@ -9,11 +9,13 @@
 
 use crate::{
     accusation::{Accusations, Fault, Slashing, Verdict},
-    decryption::{Decryption, DecryptionWorkResult, Handover, PublishedKey},
+    decryption::{
+        committee_hash, setup_binding, Decryption, DecryptionWorkResult, Handover, PublishedKey,
+    },
     dkg::{AttestationContext, Dkg, DkgTiming, DkgWorkResult, KeyAnchors},
     node::{
         BlobFetch, Body, Classified, CommitteeRequest, CommitteeSeed, CryptoParams, DataRef,
-        Effect, FetchFailed, Kind, Note, Noted, PeerMessage, Purpose, Stage, Submission,
+        Effect, FetchFailed, Kind, Note, Noted, PeerMessage, Protocol, Purpose, Stage, Submission,
         Transaction, WorkResult,
     },
     resend::Resend,
@@ -368,9 +370,19 @@ impl E3 {
             .iter()
             .position(|member| *member == self.me)
             .map(|party| party as u64);
-        self.accusations = self.slashing.map(|slashing| {
+        // A synchronized E3 accuses no one: a failed check only leaves the sender's slot empty.
+        let accuses = self.params.protocol == Protocol::SecretShared;
+        self.accusations = self.slashing.filter(|_| accuses).map(|slashing| {
             let members = members.clone();
             Accusations::new(self.id, self.me, self.params, members, slashing)
+        });
+        let binding = (self.params.protocol == Protocol::Synchronized).then(|| {
+            setup_binding(
+                self.id,
+                self.interfold,
+                committee_hash(&members),
+                self.params.config,
+            )
         });
         let (dkg, effects) = Dkg::start(
             self.id,
@@ -379,6 +391,7 @@ impl E3 {
             self.params,
             timing,
             self.attestation,
+            binding,
             now,
         );
         self.dkg = Some(dkg);

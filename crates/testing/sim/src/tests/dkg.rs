@@ -188,7 +188,9 @@ fn no_member_sends_two_different_keys_or_shares() {
                         | DkgMessage::Roster(_)
                         | DkgMessage::DecryptionKey(_)
                         | DkgMessage::Keyshare(_)
-                        | DkgMessage::NodeFold(_),
+                        | DkgMessage::NodeFold(_)
+                        | DkgMessage::Join(_)
+                        | DkgMessage::Setup(_),
                     )
                     | Body::Decryption(_)
                     | Body::Accusation(_) => {}

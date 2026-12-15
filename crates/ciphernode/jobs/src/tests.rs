@@ -44,6 +44,7 @@ fn job(work: Work) -> Job {
     Job {
         e3: E3,
         params: params(),
+        binding: None,
         work,
     }
 }
@@ -217,7 +218,7 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
             pk_share: dealt[dealer].pk_share,
             shares: shares.shares.expect("every member has a key"),
             c2a: unsigned(dealt[dealer].c2a.clone()),
-            c2b: unsigned(dealt[dealer].c2b.clone()),
+            c2b: dealt[dealer].c2b.clone().map(unsigned),
             c3a: shares.c3a.iter().cloned().map(unsigned).collect(),
             c3b: shares.c3b.iter().cloned().map(unsigned).collect(),
         }
@@ -277,6 +278,7 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
                 DkgWork::MakeDecryptionKey {
                     member: members[member],
                     committee: members.clone(),
+                    roster: roster.iter().map(|member| members[*member]).collect(),
                     secret: keys[member].secret,
                     own_share: dealt[member].own_share,
                     shares,
@@ -302,6 +304,7 @@ async fn a_committee_s_jobs_decrypt_what_its_key_encrypts() {
             DkgWork::CheckKeyshare {
                 member: members[0],
                 committee: members.clone(),
+                threshold_key: None,
                 keyshare: Box::new(keyshare.clone()),
             },
         );
@@ -526,6 +529,7 @@ fn a_proof_larger_than_a_place_runs_alone_where_the_memory_holds_it() {
     let aggregation = |params: CryptoParams| Job {
         e3: E3,
         params,
+        binding: None,
         work: Work::Dkg(DkgWork::AggregateKey {
             committee: Vec::new(),
             roster: Vec::new(),
@@ -581,7 +585,7 @@ fn c3_proofs_must_name_this_node_s_key_and_its_rows() {
             pk_share: BlobRef::of(&[1]),
             shares: BlobRef::of(&[2]),
             c2a: unsigned(c2a.clone()),
-            c2b: unsigned(c2b.clone()),
+            c2b: Some(unsigned(c2b.clone())),
             c3a,
             c3b,
         };

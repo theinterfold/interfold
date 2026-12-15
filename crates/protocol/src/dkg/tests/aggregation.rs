@@ -7,7 +7,10 @@
 use super::*;
 use crate::{
     decryption::DecryptionWork,
-    dkg::{DkgProofs, DkgWork, FoldAttestation, KeyPublication, OwnShares, RecipientShares},
+    dkg::{
+        Authorization, DkgProofs, DkgWork, FoldAttestation, KeyPublication, OwnShares,
+        RecipientShares,
+    },
     node::{Job, Submission, Transaction, Work},
     proof::ZkProof,
 };
@@ -146,7 +149,7 @@ fn a_roster_member_folds_every_dkg_proof_it_made_and_attests_the_fold_for_its_sl
         c0: own_key(0xee).proof,
         c1: made.c1.clone(),
         c2a: made.c2a.clone(),
-        c2b: made.c2b.clone(),
+        c2b: made.c2b.clone().expect("a secret-shared dealer's C2b"),
         c3a: c3(|recipient| &recipient.c3a),
         c3b: c3(|recipient| &recipient.c3b),
         c4a: own_decryption_key(0xd4).c4a,
@@ -324,11 +327,10 @@ fn the_aggregator_asks_the_chain_writer_to_publish_the_key_with_every_attestatio
         panic!("one publication, got {effects:?}");
     };
     assert_eq!(publication.commitment, B256::repeat_byte(!0x5e));
-    let slots: Vec<u64> = publication
-        .attestations
-        .iter()
-        .map(|a| a.party_id)
-        .collect();
+    let Authorization::Fold(attestations) = &publication.authorization else {
+        panic!("fold attestations, got {:?}", publication.authorization);
+    };
+    let slots: Vec<u64> = attestations.iter().map(|a| a.party_id).collect();
     assert_eq!(slots, vec![0, 1]);
 }
 

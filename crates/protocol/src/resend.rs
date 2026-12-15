@@ -35,6 +35,8 @@ enum Slot {
     DecryptionKey,
     Keyshare,
     NodeFold,
+    Join,
+    Setup,
     DecryptionShares,
     /// This node's accusation or vote in one window.
     Accusation(Ballot),
@@ -50,6 +52,8 @@ impl Slot {
             Body::Dkg(DkgMessage::DecryptionKey(_)) => Self::DecryptionKey,
             Body::Dkg(DkgMessage::Keyshare(_)) => Self::Keyshare,
             Body::Dkg(DkgMessage::NodeFold(_)) => Self::NodeFold,
+            Body::Dkg(DkgMessage::Join(_)) => Self::Join,
+            Body::Dkg(DkgMessage::Setup(_)) => Self::Setup,
             Body::Decryption(DecryptionMessage::Shares(_)) => Self::DecryptionShares,
             Body::Accusation(AccusationMessage::Accuse { vote, .. })
             | Body::Accusation(AccusationMessage::Vote(vote)) => {

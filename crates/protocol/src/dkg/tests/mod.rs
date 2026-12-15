@@ -99,7 +99,7 @@ fn members(operators: &[u64]) -> Vec<Address> {
 fn contribution(n: u64, node: u64) -> Dealer {
     if n == node {
         let own = own_shares(&[]);
-        return Dealer::new(address(n), own.pk_share, &own.c2a, &own.c2b);
+        return Dealer::new(address(n), own.pk_share, &own.c2a, own.c2b.as_ref());
     }
     let Input::Peer(PeerMessage {
         body: Body::Dkg(DkgMessage::Shares(message)),
@@ -112,7 +112,7 @@ fn contribution(n: u64, node: u64) -> Dealer {
         address(n),
         message.pk_share,
         &message.c2a.proof,
-        &message.c2b.proof,
+        message.c2b.as_ref().map(|c2b| &c2b.proof),
     )
 }
 

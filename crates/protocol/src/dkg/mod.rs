@@ -6,7 +6,8 @@
 
 //! One committee member's DKG for one E3: its encryption key (C0), the threshold shares it deals
 //! and receives (C1-C3), the roster, its decryption key (C4), its keyshare and proof fold, and,
-//! as the key aggregator, the committee key (C5) and its publication.
+//! as the key aggregator, the committee key (C5) and its publication. A synchronized E3 replaces
+//! the folds and attestations with joins and consents (`synchronized`).
 
 mod aggregation;
 mod attestation;
@@ -16,6 +17,7 @@ mod fold;
 mod keys;
 mod roster;
 mod shares;
+mod synchronized;
 mod timing;
 
 pub use aggregation::roster_fold_step;
@@ -40,6 +42,7 @@ use roster::Rosters;
 use serde::{Deserialize, Serialize};
 use shares::{Dealt, Shares};
 use std::collections::{BTreeMap, BTreeSet};
+use synchronized::Synchronized;
 
 /// What committee members send each other during the DKG.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,6 +62,43 @@ pub enum DkgMessage {
     Keyshare(KeyshareMessage),
     /// A roster member's recursive fold of its own DKG proofs, for the public-key aggregator.
     NodeFold(NodeFoldMessage),
+    /// A synchronized dealer's join of its own C1-C3 proofs, which every member's recipient join
+    /// takes in. The sender's envelope authenticates it, and no contract checks it.
+    Join(ZkProof),
+    /// A synchronized roster member's recipient join and its consent, for the key aggregator.
+    Setup(SetupMessage),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupMessage {
+    pub join: ZkProof,
+    /// The member's EIP-712 [`Consent`] to the publication's rows, which the registry checks.
+    pub consent: Bytes,
+}
+
+/// What a synchronized member's recipient join fixes: the setup the key's publication repeats,
+/// and the member's own row of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Setup {
+    /// One threshold-key commitment per roster member, in roster order.
+    pub threshold_keys: Vec<B256>,
+    pub dealer_batch: B256,
+    /// The commitment of the key the roster members' public-key shares sum to.
+    pub pk_commitment: B256,
+    pub row: SetupRow,
+}
+
+/// One roster member's row of a synchronized key's authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetupRow {
+    pub sk_commitment: B256,
+    pub key_bundle: B256,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OwnSetup {
+    pub join: ZkProof,
+    pub setup: Setup,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,16 +167,29 @@ pub struct NodeFold {
     pub esm_agg_commit: B256,
 }
 
-/// What `publishCommittee` and the key chunks need.
+/// What the key's publication call and its chunks need.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyPublication {
     pub commitment: B256,
     pub public_key: BlobRef,
     pub proof: ZkProof,
-    /// One per roster member, ascending by party ID.
-    pub attestations: Vec<SignedAttestation>,
+    pub authorization: Authorization,
     /// The block the committee was finalized in: no chunk of the key is older.
     pub finalized_block: u64,
+}
+
+/// What lets the registry take the key, by protocol.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Authorization {
+    /// `publishCommittee`: one fold attestation per roster member, ascending by party ID.
+    Fold(Vec<SignedAttestation>),
+    /// `publishSynchronizedCommittee`: the roster's committee slots, ascending, its dealer batch,
+    /// and each roster member's consent in the same order.
+    Synchronized {
+        dealer_batch: B256,
+        party_ids: Vec<u32>,
+        consents: Vec<Bytes>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,7 +229,8 @@ pub struct SharesMessage {
     /// recipient's C0 key.
     pub shares: BlobRef,
     pub c2a: SignedProof,
-    pub c2b: SignedProof,
+    /// None for a synchronized dealer, which shares no smudging noise.
+    pub c2b: Option<SignedProof>,
     /// One proof per threshold Shamir row.
     pub c3a: Vec<SignedProof>,
     pub c3b: Vec<SignedProof>,
@@ -191,7 +245,7 @@ pub struct Dealer {
 }
 
 impl Dealer {
-    fn new(member: Address, pk_share: BlobRef, c2a: &ZkProof, c2b: &ZkProof) -> Self {
+    fn new(member: Address, pk_share: BlobRef, c2a: &ZkProof, c2b: Option<&ZkProof>) -> Self {
         let statement = |proof: &ZkProof| {
             keccak256(
                 proof
@@ -201,9 +255,15 @@ impl Dealer {
                     .collect::<Vec<u8>>(),
             )
         };
+        let statements = [Some(c2a), c2b].into_iter().flatten().map(statement);
+        let bound: Vec<u8> = [pk_share.hash]
+            .into_iter()
+            .chain(statements)
+            .flat_map(|word| word.0)
+            .collect();
         Self {
             member,
-            contribution: keccak256([pk_share.hash, statement(c2a), statement(c2b)].concat()),
+            contribution: keccak256(bound),
         }
     }
 }
@@ -213,8 +273,9 @@ impl DkgMessage {
         match self {
             Self::EncryptionKey(message) => vec![message.key, message.proof.proof.data],
             Self::Shares(message) => {
-                let proofs = [&message.c2a, &message.c2b]
+                let proofs = [Some(&message.c2a), message.c2b.as_ref()]
                     .into_iter()
+                    .flatten()
                     .chain(&message.c3a)
                     .chain(&message.c3b)
                     .map(|signed| signed.proof.data);
@@ -231,6 +292,8 @@ impl DkgMessage {
                 .collect(),
             Self::Keyshare(message) => vec![message.pk_share, message.c1.proof.data],
             Self::NodeFold(message) => vec![message.fold.proof.data],
+            Self::Join(join) => vec![join.data],
+            Self::Setup(message) => vec![message.join.data],
         }
     }
 }
@@ -269,20 +332,23 @@ pub enum DkgWork {
     },
     /// This node's decryption key, the sum of the roster dealers' shares for it, and its C4
     /// proofs. `shares` holds the encrypted shares of every roster dealer but this node, which
-    /// uses `own_share`; `c2` holds every roster dealer's C2a and C2b proofs, which C4 binds.
+    /// uses `own_share`; `c2` holds every roster dealer's C2 proofs, which C4 binds, and for a
+    /// synchronized member outside the roster also its own, whose keys its C4 opens.
     MakeDecryptionKey {
         member: Address,
         committee: Vec<Address>,
+        roster: Vec<Address>,
         secret: SealedRef,
         own_share: SealedRef,
         shares: BTreeMap<Address, BlobRef>,
-        c2: BTreeMap<Address, (ZkProof, ZkProof)>,
+        c2: BTreeMap<Address, DealerC2>,
     },
     /// Check a roster member's C4 proofs against the roster dealers' C2 proofs.
     CheckDecryptionKey {
         member: Address,
         committee: Vec<Address>,
-        c2: BTreeMap<Address, (ZkProof, ZkProof)>,
+        roster: Vec<Address>,
+        c2: BTreeMap<Address, DealerC2>,
         message: Box<DecryptionKeyMessage>,
     },
     /// Fold this node's DKG proofs into one recursive proof.
@@ -291,10 +357,12 @@ pub enum DkgWork {
         committee: Vec<Address>,
         proofs: Box<DkgProofs>,
     },
-    /// Check a roster member's C1 proof against its public-key share.
+    /// Check a roster member's C1 proof against its public-key share and, for a synchronized
+    /// member, against its threshold-key commitment in this node's setup.
     CheckKeyshare {
         member: Address,
         committee: Vec<Address>,
+        threshold_key: Option<B256>,
         keyshare: Box<KeyshareMessage>,
     },
     /// Fold the next roster members' proofs into the roster's accumulator: `folds` go into the
@@ -316,20 +384,104 @@ pub enum DkgWork {
         folds: Vec<NodeFold>,
         accumulator: ZkProof,
     },
+    /// A synchronized dealer's join of its own C1, C2 and C3 proofs, C3 by recipient.
+    JoinDealer {
+        member: Address,
+        committee: Vec<Address>,
+        c1: ZkProof,
+        c2: ZkProof,
+        c3: BTreeMap<Address, Vec<ZkProof>>,
+    },
+    /// Check a roster dealer's join against what it sent this node: its public-key share, its C2,
+    /// and C3s to this node's key, whose C0 proof is `own_key`.
+    CheckJoin {
+        dealer: Address,
+        committee: Vec<Address>,
+        own_key: ZkProof,
+        shares: Box<SharesMessage>,
+        join: ZkProof,
+    },
+    /// This node's recipient join over its C0, C2 and C4 and the roster dealers' joins, in roster
+    /// order, and the setup it fixes, with the commitment of the key the roster's public-key
+    /// shares sum to.
+    JoinRecipient {
+        member: Address,
+        committee: Vec<Address>,
+        roster: Vec<Address>,
+        c0: ZkProof,
+        c2: ZkProof,
+        c4: ZkProof,
+        joins: Vec<ZkProof>,
+        pk_shares: Vec<BlobRef>,
+    },
+    /// Check a roster member's recipient join against this node's setup; the member's own row is
+    /// what the join proves.
+    CheckSetup {
+        member: Address,
+        committee: Vec<Address>,
+        roster: Vec<Address>,
+        setup: Setup,
+        join: ZkProof,
+    },
+    /// Sum the roster's public-key shares into the committee key, prove C5 and the publication
+    /// over the roster members' recipient joins. All come in roster order; `member` is the key
+    /// aggregator.
+    PublishKey {
+        member: Address,
+        committee: Vec<Address>,
+        roster: Vec<Address>,
+        keyshares: Vec<KeyshareMessage>,
+        joins: Vec<ZkProof>,
+        setup: Setup,
+        rows: Vec<SetupRow>,
+    },
+}
+
+/// A dealer's C2 proofs, which every C4 over its shares binds; a synchronized dealer has no C2b.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DealerC2 {
+    pub c2a: ZkProof,
+    pub c2b: Option<ZkProof>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DkgWorkResult {
     EncryptionKeyMade(OwnKey),
-    EncryptionKeyChecked { sender: Address, verdict: Verdict },
+    EncryptionKeyChecked {
+        sender: Address,
+        verdict: Verdict,
+    },
     SharesMade(OwnShares),
-    SharesChecked { dealer: Address, verdict: Verdict },
+    SharesChecked {
+        dealer: Address,
+        verdict: Verdict,
+    },
     DecryptionKeyMade(OwnDecryptionKey),
-    DecryptionKeyChecked { member: Address, verdict: Verdict },
+    DecryptionKeyChecked {
+        member: Address,
+        verdict: Verdict,
+    },
     ProofsFolded(NodeFold),
-    KeyshareChecked { member: Address, verdict: Verdict },
-    RosterFolded { first: u32, accumulator: ZkProof },
+    KeyshareChecked {
+        member: Address,
+        verdict: Verdict,
+    },
+    RosterFolded {
+        first: u32,
+        accumulator: ZkProof,
+    },
     KeyAggregated(AggregatedKey),
+    DealerJoined(ZkProof),
+    JoinChecked {
+        dealer: Address,
+        verdict: Verdict,
+    },
+    RecipientJoined(OwnSetup),
+    /// The member's row, if its recipient join holds.
+    SetupChecked {
+        member: Address,
+        row: Option<SetupRow>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,6 +499,8 @@ pub enum DkgSignature {
     /// C4a, then each C4b proof.
     DecryptionKeyProofs,
     FoldAttestation,
+    /// A synchronized roster member's [`Consent`].
+    Consent,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,7 +517,8 @@ pub struct OwnShares {
     pub own_share: SealedRef,
     pub c1: ZkProof,
     pub c2a: ZkProof,
-    pub c2b: ZkProof,
+    /// None for a synchronized dealer.
+    pub c2b: Option<ZkProof>,
     /// Every other member's shares and their C3 proofs.
     pub recipients: BTreeMap<Address, RecipientShares>,
 }
@@ -466,9 +621,14 @@ pub struct Dkg {
     sealed_key: Option<SealedRef>,
     /// The chain published the committee key: the DKG is over.
     published: bool,
+    /// A synchronized E3's joins and setups; none for a secret-shared one.
+    synchronized: Option<Synchronized>,
 }
 
 impl Dkg {
+    /// `binding` is a synchronized E3's setup binding, which every one of its statements and
+    /// consents names; none for a secret-shared E3.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn start(
         e3: E3Id,
         me: Address,
@@ -476,6 +636,7 @@ impl Dkg {
         params: CryptoParams,
         timing: DkgTiming,
         attestation: AttestationContext,
+        binding: Option<B256>,
         now: UnixSecs,
     ) -> (Self, Vec<Effect>) {
         let mut dkg = Self {
@@ -496,6 +657,7 @@ impl Dkg {
             phase: Phase::MakingKey,
             sealed_key: None,
             published: false,
+            synchronized: binding.map(Synchronized::new),
         };
         if now >= timing.key_cutoff() {
             let noted = dkg.fail(DkgFailure::StartedAfterKeyCutoff, Vec::new());
@@ -573,6 +735,14 @@ impl Dkg {
                 self.receive_fold(sender, message);
                 Vec::new()
             }
+            DkgMessage::Join(join) => {
+                self.receive_join(sender, join);
+                Vec::new()
+            }
+            DkgMessage::Setup(message) => {
+                self.receive_setup(sender, message);
+                Vec::new()
+            }
         };
         effects.extend(self.advance(now));
         effects
@@ -590,6 +760,8 @@ impl Dkg {
                 DkgMessage::DecryptionKey(message) => self.admits_decryption_key(sender, message),
                 DkgMessage::Keyshare(message) => self.admits_keyshare(sender, message),
                 DkgMessage::NodeFold(message) => self.admits_fold(sender, message),
+                DkgMessage::Join(_) => self.admits_join(sender),
+                DkgMessage::Setup(_) => self.admits_setup(sender),
             }
     }
 
@@ -620,6 +792,16 @@ impl Dkg {
                 Vec::new()
             }
             DkgWorkResult::KeyAggregated(key) => self.key_aggregated(key),
+            DkgWorkResult::DealerJoined(join) => self.dealer_joined(join),
+            DkgWorkResult::JoinChecked { dealer, verdict } => {
+                self.join_checked(dealer, verdict.is_valid());
+                Vec::new()
+            }
+            DkgWorkResult::RecipientJoined(own) => self.recipient_joined(own),
+            DkgWorkResult::SetupChecked { member, row } => {
+                self.setup_checked(member, row);
+                Vec::new()
+            }
         };
         effects.extend(self.advance(now));
         effects
@@ -639,6 +821,7 @@ impl Dkg {
             DkgSignature::DealerProofs => self.shares_signed(signatures),
             DkgSignature::DecryptionKeyProofs => self.decryption_key_signed(signatures),
             DkgSignature::FoldAttestation => self.fold_signed(signatures),
+            DkgSignature::Consent => self.consent_signed(signatures),
         };
         effects.extend(self.advance(now));
         effects
@@ -739,6 +922,7 @@ impl Dkg {
     /// Every input ends here, since any of them can complete a roster or an aggregation.
     fn advance(&mut self, now: UnixSecs) -> Vec<Effect> {
         let mut effects = self.advance_roster(now);
+        effects.extend(self.advance_joins());
         effects.extend(self.advance_aggregation(now));
         effects
     }
@@ -768,6 +952,7 @@ impl Dkg {
         Effect::Run(Job {
             e3: self.e3,
             params: self.params,
+            binding: self.synchronized.as_ref().map(Synchronized::binding),
             work: Work::Dkg(work),
         })
     }
@@ -789,8 +974,9 @@ impl Dkg {
             .get(&member)
             .into_iter()
             .flat_map(|shares| {
-                [&shares.c2a, &shares.c2b]
+                [Some(&shares.c2a), shares.c2b.as_ref()]
                     .into_iter()
+                    .flatten()
                     .chain(&shares.c3a)
                     .chain(&shares.c3b)
             });

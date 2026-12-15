@@ -8,11 +8,12 @@
 //! member checks the roster members' C4 proofs; a roster member sends its keyshare once every
 //! other roster member's C4 is checked and more than T roster members hold a valid key.
 //! Members outside the roster only check: decryption admits roster members alone, and the key
-//! aggregates roster keyshares alone.
+//! aggregates roster keyshares alone. In a synchronized E3 every member makes its C4, which its
+//! recipient join needs, but only roster members send theirs and check the others'.
 
 use super::{
-    DecryptionKeyMessage, Dkg, DkgFailure, DkgMessage, DkgSignature, DkgWork, KeyshareMessage,
-    OwnDecryptionKey, Phase,
+    DealerC2, DecryptionKeyMessage, Dkg, DkgFailure, DkgMessage, DkgSignature, DkgWork,
+    KeyshareMessage, OwnDecryptionKey, Phase,
 };
 use crate::{
     node::Effect,
@@ -31,7 +32,7 @@ pub(super) struct DecryptionKeys {
     /// Each roster member's C4 verdict.
     checked: BTreeMap<Address, bool>,
     /// The roster dealers' C2 proofs, which every C4 binds; fixed with the roster.
-    c2: BTreeMap<Address, (ZkProof, ZkProof)>,
+    c2: BTreeMap<Address, DealerC2>,
 }
 
 impl DecryptionKeyMessage {
@@ -69,30 +70,40 @@ impl Dkg {
         self.decryption_keys.c2 = roster
             .iter()
             .filter_map(|member| match *member == self.me {
-                true => Some((*member, (dealt.c2a.clone(), dealt.c2b.clone()))),
+                true => Some((*member, dealt.c2())),
                 false => {
                     let shares = self.shares.received.get(member)?;
-                    Some((
-                        *member,
-                        (shares.c2a.proof.clone(), shares.c2b.proof.clone()),
-                    ))
+                    let c2 = DealerC2 {
+                        c2a: shares.c2a.proof.clone(),
+                        c2b: shares.c2b.as_ref().map(|c2b| c2b.proof.clone()),
+                    };
+                    Some((*member, c2))
                 }
             })
             .collect();
+        let in_roster = roster.contains(&self.me);
+        let synchronized = self.synchronized.is_some();
+        let shares: BTreeMap<Address, _> = roster
+            .iter()
+            .filter(|member| **member != self.me)
+            .filter_map(|member| Some((*member, self.shares.received.get(member)?.shares)))
+            .collect();
+        // A synchronized member outside the roster makes its C4 only with every roster dealer's
+        // shares; one without them cannot join.
+        let complete = shares.len() == roster.len();
         let mut effects = Vec::new();
-        if roster.contains(&self.me) {
-            let shares = roster
-                .iter()
-                .filter(|member| **member != self.me)
-                .filter_map(|member| Some((*member, self.shares.received.get(member)?.shares)))
-                .collect();
+        if in_roster || (synchronized && complete) {
+            // A synchronized member's C4 also opens the keys it dealt itself.
+            let mut c2 = self.decryption_keys.c2.clone();
+            c2.entry(self.me).or_insert_with(|| dealt.c2());
             effects.push(self.run(DkgWork::MakeDecryptionKey {
                 member: self.me,
                 committee: self.members.clone(),
+                roster: roster.clone(),
                 secret,
                 own_share: dealt.own_share,
                 shares,
-                c2: self.decryption_keys.c2.clone(),
+                c2,
             }));
             self.phase = Phase::MakingDecryptionKey(dealt);
         } else {
@@ -102,6 +113,9 @@ impl Dkg {
         self.decryption_keys
             .received
             .retain(|member, _| *member != me && roster.contains(member));
+        if synchronized && !in_roster {
+            return effects;
+        }
         effects.extend(
             self.decryption_keys
                 .received
@@ -131,10 +145,10 @@ impl Dkg {
         member: Address,
         message: DecryptionKeyMessage,
     ) -> Vec<Effect> {
-        let check = self
-            .roster()
-            .is_some()
-            .then(|| self.check_decryption_key(member, &message));
+        let checks = self
+            .roster_members()
+            .is_some_and(|roster| self.synchronized.is_none() || roster.contains(&self.me));
+        let check = checks.then(|| self.check_decryption_key(member, &message));
         self.decryption_keys.received.insert(member, message);
         check.into_iter().collect()
     }
@@ -175,13 +189,20 @@ impl Dkg {
             c4a,
             c4b: signed.collect(),
         };
-        let proofs = dealt.proofs(made);
+        let (dealt, made) = (dealt.clone(), made.clone());
         self.sealed_key = Some(made.key);
-        self.phase = Phase::DecryptionKeySent(dealt.clone());
-        let mut effects = vec![
-            self.gossip(DkgMessage::DecryptionKey(message)),
-            self.start_fold(proofs),
-        ];
+        self.own_decryption_key_proved(made.c4a.clone());
+        let in_roster = self
+            .roster_members()
+            .is_some_and(|roster| roster.contains(&self.me));
+        if !in_roster {
+            self.phase = Phase::Observing;
+            return Vec::new();
+        }
+        let fold = dealt.proofs(&made).filter(|_| self.synchronized.is_none());
+        self.phase = Phase::DecryptionKeySent(dealt);
+        let mut effects = vec![self.gossip(DkgMessage::DecryptionKey(message))];
+        effects.extend(fold.map(|proofs| self.start_fold(proofs)));
         effects.extend(self.send_keyshare_if_due());
         effects
     }
@@ -236,6 +257,7 @@ impl Dkg {
         self.run(DkgWork::CheckDecryptionKey {
             member,
             committee: self.members.clone(),
+            roster: self.roster_members().unwrap_or_default(),
             c2: self.decryption_keys.c2.clone(),
             message: Box::new(message.clone()),
         })

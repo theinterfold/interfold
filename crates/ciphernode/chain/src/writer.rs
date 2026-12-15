@@ -14,10 +14,11 @@ use e3_data_availability::public_key::ChunkLayout;
 use e3_evm::error_decoder::decode_error;
 use e3_evm_contracts::{
     IBondingRegistry, ICiphernodeRegistry as Registry, IInterfold, ISlashingManager,
+    ISynchronizedDkgPublication,
 };
 use e3_protocol::{
     accusation::{disputed_proof, slash_evidence, EvidenceError},
-    dkg::SignedAttestation,
+    dkg::{Authorization, SignedAttestation},
     node::{Submission, Transaction},
     proof::{verifier_calldata, ZkProof},
 };
@@ -387,16 +388,47 @@ fn calls(
             )]
         }
         // The key's chunks are only logs, from which readers assemble any complete copy that
-        // matches the commitment. So they go out even when another aggregator's equal commitment
-        // landed first and `publishCommittee` reverts.
+        // matches the commitment. So they go out even when another aggregator's publication
+        // landed first and this one reverts.
         Transaction::PublishCommittee(publication) => {
             let key = blobs.get(&publication.public_key)?;
             let layout = ChunkLayout::new(key.len()).map_err(|_| WriteError::KeySize(key.len()))?;
-            let publish = Registry::publishCommitteeCall {
-                e3Id: e3,
-                pkCommitment: publication.commitment,
-                proof: proof_calldata(blobs, &publication.proof)?,
-                dkgAttestationBundle: attestation_bundle(&publication.attestations),
+            let proof = proof_calldata(blobs, &publication.proof)?;
+            let publish = match &publication.authorization {
+                Authorization::Fold(attestations) => {
+                    let data = Registry::publishCommitteeCall {
+                        e3Id: e3,
+                        pkCommitment: publication.commitment,
+                        proof,
+                        dkgAttestationBundle: attestation_bundle(attestations),
+                    };
+                    registry(
+                        "publishCommittee",
+                        data.abi_encode(),
+                        reverts::publish_committee,
+                    )
+                }
+                Authorization::Synchronized {
+                    dealer_batch,
+                    party_ids,
+                    consents,
+                } => {
+                    let data = ISynchronizedDkgPublication::publishSynchronizedCommitteeCall {
+                        e3Id: e3,
+                        publication: ISynchronizedDkgPublication::Publication {
+                            pkCommitment: publication.commitment,
+                            dealerBatch: *dealer_batch,
+                            partyIds: party_ids.iter().map(|id| U256::from(*id)).collect(),
+                            proof,
+                            signatures: consents.clone(),
+                        },
+                    };
+                    registry(
+                        "publishSynchronizedCommittee",
+                        data.abi_encode(),
+                        reverts::publish_synchronized_committee,
+                    )
+                }
             };
             let candidate = keccak256(&key);
             let chunks = (0..layout.chunk_count()).map(|index| {
@@ -423,13 +455,7 @@ fn calls(
                 });
                 step
             });
-            iter::once(registry(
-                "publishCommittee",
-                publish.abi_encode(),
-                reverts::publish_committee,
-            ))
-            .chain(chunks)
-            .collect()
+            iter::once(publish).chain(chunks).collect()
         }
         Transaction::PublishPlaintext(publication) => {
             let data = IInterfold::publishPlaintextOutputCall {

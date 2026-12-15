@@ -4,17 +4,17 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
-use alloy_primitives::{keccak256, Address, B256};
+use alloy_primitives::{keccak256, Address, B256, U256};
 use e3_protocol::{
     accusation::{AccusationWork, AccusationWorkResult, Fault, Verdict},
     decryption::{
         DecryptionWork, DecryptionWorkResult, OwnShares as DecryptionShares, PlaintextPublication,
     },
     dkg::{
-        AggregatedKey, DkgWork, DkgWorkResult, NodeFold, OwnDecryptionKey, OwnKey, OwnShares,
-        RecipientShares,
+        AggregatedKey, DealerC2, DkgWork, DkgWorkResult, NodeFold, OwnDecryptionKey, OwnKey,
+        OwnSetup, OwnShares, RecipientShares, Setup, SetupRow,
     },
-    node::{CryptoParams, Job, Work, WorkResult},
+    node::{CryptoParams, Job, Protocol, Work, WorkResult},
     proof::{ProofType, ZkProof},
     BlobRef, E3Id, SealedRef,
 };
@@ -70,6 +70,7 @@ impl MockJobs {
     /// key and share generation are. A check passes when the checked bytes are the ones the mock
     /// derived for them.
     fn mock(&mut self, job: &Job) -> WorkResult {
+        let synchronized = job.params.protocol == Protocol::Synchronized;
         let result = match &job.work {
             Work::Dkg(DkgWork::MakeEncryptionKey) => {
                 let proof = self.proof();
@@ -103,10 +104,14 @@ impl MockJobs {
                                 [pk_share.hash.as_slice(), member.as_slice()].concat(),
                             ))
                         });
+                        let c3a = (0..3).map(|_| self.proof()).collect();
                         let shares = RecipientShares {
                             shares: delivered,
-                            c3a: (0..3).map(|_| self.proof()).collect(),
-                            c3b: (0..3).map(|_| self.proof()).collect(),
+                            c3a,
+                            c3b: match synchronized {
+                                true => Vec::new(),
+                                false => (0..3).map(|_| self.proof()).collect(),
+                            },
                         };
                         (*member, shares)
                     })
@@ -126,7 +131,7 @@ impl MockJobs {
                         },
                         false => self.proof(),
                     },
-                    c2b: self.proof(),
+                    c2b: (!synchronized).then(|| self.proof()),
                     recipients,
                 })
             }
@@ -142,7 +147,9 @@ impl MockJobs {
                 );
                 DkgWorkResult::SharesChecked {
                     dealer: *dealer,
+                    // A synchronized check accuses no one: the dealer's slot stays empty.
                     verdict: match message.c2a.proof.public_inputs == [FAILS] {
+                        true if synchronized => Verdict::Invalid,
                         true => Verdict::Fails(fault(
                             ProofType::C2aSkShareComputation,
                             &message.c2a.proof,
@@ -156,10 +163,14 @@ impl MockJobs {
                     public_inputs: vec![c2_commitment(c2)],
                     ..proof
                 };
+                let c4a = binds(self.proof());
                 DkgWorkResult::DecryptionKeyMade(OwnDecryptionKey {
                     key: sealed(self.hash()),
-                    c4a: binds(self.proof()),
-                    c4b: vec![binds(self.proof())],
+                    c4a,
+                    c4b: match synchronized {
+                        true => Vec::new(),
+                        false => vec![binds(self.proof())],
+                    },
                 })
             }
             Work::Dkg(DkgWork::CheckDecryptionKey {
@@ -177,11 +188,120 @@ impl MockJobs {
                 esm_agg_commit: self.hash(),
             }),
             Work::Dkg(DkgWork::CheckKeyshare {
-                member, keyshare, ..
+                member,
+                threshold_key,
+                keyshare,
+                ..
             }) => DkgWorkResult::KeyshareChecked {
                 member: *member,
-                verdict: verdict(keyshare.c1.proof.public_inputs == [keyshare.pk_share.hash]),
+                verdict: verdict(
+                    keyshare.c1.proof.public_inputs == [keyshare.pk_share.hash]
+                        && threshold_key.is_none_or(|key| key == keyshare.pk_share.hash),
+                ),
             },
+            Work::Dkg(DkgWork::JoinDealer { member, c1, .. }) => {
+                let pk_share = c1.public_inputs.first().copied().unwrap_or_default();
+                DkgWorkResult::DealerJoined(ZkProof {
+                    public_inputs: vec![dealer_join(pk_share, *member)],
+                    ..self.proof()
+                })
+            }
+            Work::Dkg(DkgWork::CheckJoin {
+                dealer,
+                shares,
+                join,
+                ..
+            }) => DkgWorkResult::JoinChecked {
+                dealer: *dealer,
+                verdict: verdict(
+                    join.public_inputs == [dealer_join(shares.pk_share.hash, *dealer)],
+                ),
+            },
+            Work::Dkg(DkgWork::JoinRecipient {
+                member,
+                c4,
+                joins,
+                pk_shares,
+                ..
+            }) => {
+                let shares: Vec<B256> = pk_shares.iter().map(|share| share.hash).collect();
+                let c4 = words(&c4.public_inputs);
+                let setup = Setup {
+                    dealer_batch: keccak256(words(
+                        joins.iter().flat_map(|join| &join.public_inputs),
+                    )),
+                    pk_commitment: committee_key(&shares).1,
+                    threshold_keys: shares,
+                    row: SetupRow {
+                        sk_commitment: keccak256([c4.as_slice(), b"sk"].concat()),
+                        key_bundle: keccak256([c4.as_slice(), b"bundle"].concat()),
+                    },
+                };
+                let join = ZkProof {
+                    public_inputs: vec![
+                        shared_setup(&setup, *member),
+                        setup.row.sk_commitment,
+                        setup.row.key_bundle,
+                    ],
+                    ..self.proof()
+                };
+                DkgWorkResult::RecipientJoined(OwnSetup { join, setup })
+            }
+            Work::Dkg(DkgWork::CheckSetup {
+                member,
+                setup,
+                join,
+                ..
+            }) => DkgWorkResult::SetupChecked {
+                member: *member,
+                row: match join.public_inputs.as_slice() {
+                    [shared, sk_commitment, key_bundle]
+                        if *shared == shared_setup(setup, *member) =>
+                    {
+                        Some(SetupRow {
+                            sk_commitment: *sk_commitment,
+                            key_bundle: *key_bundle,
+                        })
+                    }
+                    _ => None,
+                },
+            },
+            Work::Dkg(DkgWork::PublishKey {
+                committee,
+                roster,
+                keyshares,
+                setup,
+                rows,
+                ..
+            }) => {
+                let shares: Vec<B256> = keyshares.iter().map(|share| share.pk_share.hash).collect();
+                let (public_key, commitment) = committee_key(&shares);
+                // The verifier's layout, `6 + 4H`: the roster's slots from the fifth input, then
+                // its dealer batch, threshold keys, SK and bundle commitments, and the key's.
+                let slots = roster.iter().map(|member| {
+                    let party = committee.iter().position(|candidate| candidate == member);
+                    B256::from(U256::from(
+                        party.expect("a roster member is in the committee"),
+                    ))
+                });
+                let public_inputs = [B256::ZERO; 4]
+                    .into_iter()
+                    .chain(slots)
+                    .chain([setup.dealer_batch])
+                    .chain(setup.threshold_keys.iter().copied())
+                    .chain(rows.iter().map(|row| row.sk_commitment))
+                    .chain(rows.iter().map(|row| row.key_bundle))
+                    .chain([commitment])
+                    .collect();
+                DkgWorkResult::KeyAggregated(AggregatedKey {
+                    public_key,
+                    commitment,
+                    proof: ZkProof {
+                        public_inputs,
+                        ..self.proof()
+                    },
+                })
+            }
             Work::Decryption(work) => return self.decrypt(work),
             Work::Accusation(AccusationWork::Verify { proof_type, proof }) => {
                 return WorkResult::Accusation(AccusationWorkResult::Verified {
@@ -196,14 +316,11 @@ impl MockJobs {
                 accumulator: self.proof(),
             },
             Work::Dkg(DkgWork::AggregateKey { keyshares, .. }) => {
-                let shares: Vec<u8> = keyshares
-                    .iter()
-                    .flat_map(|keyshare| keyshare.pk_share.hash.0)
-                    .collect();
-                let public_key = blob(keccak256(shares));
+                let shares: Vec<B256> = keyshares.iter().map(|share| share.pk_share.hash).collect();
+                let (public_key, commitment) = committee_key(&shares);
                 DkgWorkResult::KeyAggregated(AggregatedKey {
                     public_key,
-                    commitment: keccak256(public_key.hash),
+                    commitment,
                     proof: self.proof(),
                 })
             }
@@ -271,13 +388,40 @@ fn blob(hash: B256) -> BlobRef {
 }
 
 /// What a mock C4 proof commits to: the roster dealers' C2 statements, in roster order.
-fn c2_commitment(c2: &BTreeMap<Address, (ZkProof, ZkProof)>) -> B256 {
-    let statements: Vec<u8> = c2
-        .values()
-        .flat_map(|(c2a, c2b)| c2a.public_inputs.iter().chain(&c2b.public_inputs))
-        .flat_map(|word| word.0)
-        .collect();
-    keccak256(statements)
+fn c2_commitment(c2: &BTreeMap<Address, DealerC2>) -> B256 {
+    let statements = c2.values().flat_map(|c2| {
+        let c2b = c2.c2b.iter().flat_map(|c2b| &c2b.public_inputs);
+        c2.c2a.public_inputs.iter().chain(c2b)
+    });
+    keccak256(words(statements))
+}
+
+fn words<'a>(words: impl IntoIterator<Item = &'a B256>) -> Vec<u8> {
+    words.into_iter().flat_map(|word| word.0).collect()
+}
+
+/// The mock committee key of the roster's public-key shares, and its commitment.
+fn committee_key(shares: &[B256]) -> (BlobRef, B256) {
+    let public_key = blob(keccak256(words(shares)));
+    (public_key, keccak256(public_key.hash))
+}
+
+/// What a mock dealer join states: the dealer's public-key share, for its slot.
+fn dealer_join(pk_share: B256, dealer: Address) -> B256 {
+    keccak256([pk_share.as_slice(), dealer.as_slice()].concat())
+}
+
+/// What a mock recipient join states of the setup it shares with the roster, for its member.
+fn shared_setup(setup: &Setup, member: Address) -> B256 {
+    let keys = words(&setup.threshold_keys);
+    keccak256(
+        [
+            keys.as_slice(),
+            setup.dealer_batch.as_slice(),
+            member.as_slice(),
+        ]
+        .concat(),
+    )
 }
 
 fn verdict(valid: bool) -> Verdict {

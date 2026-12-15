@@ -13,7 +13,7 @@ use e3_evm_contracts::E3Stage;
 use e3_protocol::{
     accusation::{SignedVote, Vote},
     decryption::PlaintextPublication,
-    dkg::KeyPublication,
+    dkg::{Authorization, KeyPublication},
     proof::ProofType,
     E3Id,
 };
@@ -326,7 +326,7 @@ fn committee_publication(blobs: &MemoryBlobs) -> Submission {
             data: blobs.of(E3).put(b"proof").unwrap(),
             public_inputs: vec![B256::repeat_byte(1)],
         },
-        attestations: Vec::new(),
+        authorization: Authorization::Fold(Vec::new()),
         finalized_block: 11,
     }))
 }
@@ -636,7 +636,7 @@ async fn a_committee_publishes_its_proof_then_its_key_in_chunks() {
             data: blobs.of(E3).put(b"proof").unwrap(),
             public_inputs: vec![B256::repeat_byte(1)],
         },
-        attestations: Vec::new(),
+        authorization: Authorization::Fold(Vec::new()),
         finalized_block: 11,
     };
     let publish = submission(Transaction::PublishCommittee(publication));
@@ -664,6 +664,67 @@ async fn a_committee_publishes_its_proof_then_its_key_in_chunks() {
         .flat_map(|chunk| chunk.chunk.to_vec())
         .collect();
     assert_eq!(joined, key);
+}
+
+/// A synchronized key goes out through `publishSynchronizedCommittee`, with the roster's slots and
+/// consents in roster order and the proof as its verifier decodes it, then in chunks as any key.
+#[tokio::test]
+async fn a_synchronized_key_publishes_its_roster_consents_then_its_chunks() {
+    let (account, blobs) = (FakeAccount::default(), MemoryBlobs::default());
+    let proof = ZkProof {
+        data: blobs.of(E3).put(b"proof").unwrap(),
+        public_inputs: vec![B256::repeat_byte(1), B256::repeat_byte(2)],
+    };
+    let consents = vec![Bytes::from(vec![7; 65]), Bytes::from(vec![8; 65])];
+    let publish = submission(Transaction::PublishCommittee(KeyPublication {
+        commitment: B256::repeat_byte(0xc0),
+        public_key: blobs.of(E3).put(&[1; 200 * 1024]).unwrap(),
+        proof: proof.clone(),
+        authorization: Authorization::Synchronized {
+            dealer_batch: B256::repeat_byte(0xba),
+            party_ids: vec![0, 2],
+            consents: consents.clone(),
+        },
+        finalized_block: 11,
+    }));
+    writer(&account, &blobs).submit(&publish).await.unwrap();
+    let labels = account.labels();
+    assert_eq!(labels[0], "publishSynchronizedCommittee");
+    assert!(labels[1..]
+        .iter()
+        .all(|label| *label == "publishCommitteePublicKey"));
+    let sent = &account.sent()[0].0.data;
+    let call =
+        ISynchronizedDkgPublication::publishSynchronizedCommitteeCall::abi_decode(sent).unwrap();
+    assert_eq!(call.e3Id, E3.number);
+    assert_eq!(call.publication.pkCommitment, B256::repeat_byte(0xc0));
+    assert_eq!(call.publication.dealerBatch, B256::repeat_byte(0xba));
+    assert_eq!(call.publication.partyIds, [U256::from(0), U256::from(2)]);
+    assert_eq!(call.publication.signatures, consents);
+    assert_eq!(
+        call.publication.proof,
+        verifier_calldata(b"proof", &proof.public_inputs)
+    );
+}
+
+/// The verifier's and the consents' rejections end a synchronized publication; the registry's
+/// answers mean what they mean for `publishCommittee`.
+#[test]
+fn a_rejected_synchronized_publication_is_obsolete() {
+    use e3_evm_contracts::ISynchronizedDkgPublication::{
+        InvalidPublication, InvalidSynchronizedDkgPublication,
+    };
+    let reading = reverts::publish_synchronized_committee;
+    assert_eq!(
+        reading(&InvalidSynchronizedDkgPublication {}.abi_encode()),
+        Some(Verdict::Obsolete)
+    );
+    assert_eq!(
+        reading(&InvalidPublication {}.abi_encode()),
+        Some(Verdict::Obsolete)
+    );
+    let published = e3_evm_contracts::ICiphernodeRegistry::CommitteeAlreadyPublished {};
+    assert_eq!(reading(&published.abi_encode()), Some(Verdict::Applied));
 }
 
 const MANAGER: Address = address!("0x00000000000000000000000000000000000000bb");

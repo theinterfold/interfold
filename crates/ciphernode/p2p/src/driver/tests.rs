@@ -221,7 +221,7 @@ fn shares(node: &Node, sender: u64, recipient: u64) -> PeerMessage {
             .put(format!("shares for {recipient}").as_bytes())
             .unwrap(),
         c2a: proof(&node.blobs, b"c2a"),
-        c2b: proof(&node.blobs, b"c2b"),
+        c2b: Some(proof(&node.blobs, b"c2b")),
         c3a: vec![proof(&node.blobs, b"c3a")],
         c3b: vec![proof(&node.blobs, b"c3b")],
     };

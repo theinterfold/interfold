@@ -20,6 +20,7 @@ fn a_member_makes_signs_and_sends_a_key_its_peers_accept() {
     let make = Effect::Run(Job {
         e3: e3(1),
         params: params(CiphernodesCommitteeSize::Minimum),
+        binding: None,
         work: Work::Dkg(DkgWork::MakeEncryptionKey),
     });
     assert_eq!(effects, vec![make]);
@@ -39,6 +40,7 @@ fn a_member_makes_signs_and_sends_a_key_its_peers_accept() {
     let check = Effect::Run(Job {
         e3: e3(1),
         params: params(CiphernodesCommitteeSize::Minimum),
+        binding: None,
         work: Work::Dkg(DkgWork::CheckEncryptionKey {
             sender: address(ME),
             key: own.public,
