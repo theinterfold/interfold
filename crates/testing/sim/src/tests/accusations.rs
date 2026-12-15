@@ -7,8 +7,9 @@
 use super::*;
 use alloy_primitives::{Bytes, B256};
 use e3_protocol::{
-    accusation::{SignedVote, Vote},
-    node::Transaction,
+    accusation::{AccusationMessage, SignedVote, Vote},
+    dkg::DkgMessage,
+    node::{Body, Transaction},
     proof::ProofType,
     testing::{DECRYPTION_DEADLINE, TIMING},
 };
@@ -60,8 +61,9 @@ fn the_chain_takes_a_slash_only_with_h_distinct_votes_on_one_hash() {
 }
 
 /// A dealer that signs a C1 or C2a proof that fails is left out of the roster: every recipient
-/// checks both before it reports the dealer Ready. The members accuse it and slash it out of the
-/// committee, which publishes its key without it and decrypts.
+/// checks both before it reports the dealer Ready. The members accuse it of that proof, with the
+/// signed proof it dealt, and slash it out of the committee, which publishes its key without it
+/// and decrypts.
 #[test]
 fn a_dealer_whose_signed_proof_fails_is_slashed_and_the_others_decrypt() {
     let size = CiphernodesCommitteeSize::Minimum;
@@ -82,6 +84,49 @@ fn a_dealer_whose_signed_proof_fails_is_slashed_and_the_others_decrypt() {
                 matches!(submission.transaction, Transaction::PublishPlaintext(_))
             });
             assert!(decrypted, "{case}");
+
+            let mut dealt = Vec::new();
+            let mut accused = Vec::new();
+            for message in sim.gossip() {
+                match &message.body {
+                    Body::Dkg(DkgMessage::Ready(dealers) | DkgMessage::Roster(dealers))
+                        if message.sender != faulty =>
+                    {
+                        assert!(
+                            dealers.iter().all(|dealer| dealer.member != faulty),
+                            "{case}: an honest member named the faulty dealer"
+                        );
+                    }
+                    Body::Dkg(DkgMessage::Shares(shares)) if message.sender == faulty => {
+                        dealt.push(match proof_type {
+                            ProofType::C1PkGeneration => shares.c1.clone(),
+                            _ => shares.c2a.clone(),
+                        });
+                    }
+                    Body::Accusation(AccusationMessage::Accuse {
+                        accused: member,
+                        proof_type: accused_type,
+                        proof,
+                        ..
+                    }) => accused.push((*member, *accused_type, proof.clone())),
+                    _ => {}
+                }
+            }
+            assert!(!accused.is_empty(), "{case}: no accusation");
+            for (member, accused_type, proof) in accused {
+                assert_eq!((member, accused_type), (faulty, proof_type), "{case}");
+                assert!(dealt.contains(&proof), "{case}: not the proof it dealt");
+            }
+            for submission in sim.submissions() {
+                if let Transaction::ProposeSlash {
+                    accused,
+                    proof_type: slashed_type,
+                    ..
+                } = &submission.transaction
+                {
+                    assert_eq!((*accused, *slashed_type), (faulty, proof_type), "{case}");
+                }
+            }
         }
     }
 }
