@@ -7,8 +7,8 @@
 //! The runtime over stand-ins for the chain, the network and the availability layer.
 
 use super::*;
-use alloy_primitives::U256;
-use e3_blobs::MemoryBlobs;
+use alloy_primitives::{B256, U256};
+use e3_blobs::{BlobError, MemoryBlobs};
 use e3_chain::{
     Call, Deadlines, Estimate, KeyChunk, LogsError, OnChain, RawLog, RpcError, Sortition,
 };
@@ -18,10 +18,10 @@ use e3_engine::{Step, Store};
 use e3_jobs::{JobLimits, Proofs};
 use e3_p2p::{InboxWriter, NetworkError};
 use e3_protocol::{
-    node::{Admission, Effect, Note, Noted, PeerMessage},
+    node::{Admission, CryptoConfigs, Effect, Note, Noted, PeerMessage},
     proof::ProofType,
     wire::Envelope,
-    E3Id,
+    BlobRef, E3Id, SealedRef,
 };
 use futures::stream::BoxStream;
 use std::{
@@ -163,6 +163,22 @@ async fn parts(
     Parts<Chain, NoAccount, Counting, MemoryBlobs>,
     InboxWriter,
 ) {
+    parts_with(
+        dir,
+        chain,
+        MemoryBlobs::default(),
+        e3_jobs::crypto_configs(),
+    )
+    .await
+}
+
+/// The parts over `blobs`, for a node and a job runner that take part in `crypto_configs`.
+async fn parts_with<B: BlobStore>(
+    dir: &Path,
+    chain: Chain,
+    blobs: B,
+    crypto_configs: CryptoConfigs,
+) -> (Settings, Parts<Chain, NoAccount, Counting, B>, InboxWriter) {
     let contracts = Contracts {
         chain_id: 1,
         interfold: Address::repeat_byte(1),
@@ -170,7 +186,7 @@ async fn parts(
         bonding: Address::repeat_byte(3),
         slashing: BTreeSet::new(),
         randomness: BTreeSet::new(),
-        crypto_configs: e3_jobs::crypto_configs(),
+        crypto_configs: crypto_configs.clone(),
     };
     let settings = Settings {
         contracts,
@@ -186,7 +202,6 @@ async fn parts(
         proof_slots: 1,
     };
     let (peers, inbox) = e3_p2p::inbox();
-    let blobs = MemoryBlobs::default();
     let limits = JobLimits {
         threads: 1,
         scope: Default::default(),
@@ -196,14 +211,7 @@ async fn parts(
         operator: PrivateKeySigner::random(),
         journal: Journal::open(dir.join("journal.redb")).unwrap(),
         blobs: blobs.clone(),
-        jobs: JobRunner::new(
-            blobs,
-            cipher,
-            Proofs::Placeholder,
-            limits,
-            e3_jobs::crypto_configs(),
-        )
-        .unwrap(),
+        jobs: JobRunner::new(blobs, cipher, Proofs::Placeholder, limits, crypto_configs).unwrap(),
         rpc: chain,
         account: NoAccount,
         network: Counting::default(),
@@ -642,37 +650,47 @@ fn decrypting(deadline: UnixSecs) -> Node {
     node
 }
 
-/// A step can commit a decryption share just before the window ends, and the machine sees the end
-/// only at its next tick: the share still must not leave the node after the deadline, while a
-/// message with no window, a vote, does.
+/// A step can commit a decryption share just before the window ends, or a DKG message just
+/// before the DKG deadline, and the machine sees the end only at its next tick: neither leaves the
+/// node after its deadline, while a vote in a window still open does.
 #[tokio::test]
-async fn a_decryption_message_past_its_window_does_not_go_out() {
+async fn a_message_past_its_window_does_not_go_out() {
     use alloy_primitives::{Bytes, B256};
     use e3_protocol::{
         accusation::{AccusationMessage, SignedVote, Vote},
         node::Body,
         testing::*,
+        Machine,
     };
     let dir = tempfile::tempdir().unwrap();
     let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
-    // The wall clock is long past the fixture's deadline, which the machine has not seen.
-    let node = decrypting(DECRYPTION_DEADLINE);
+    // The wall clock is long past the fixture's deadlines, which the machine has not seen.
+    let mut node = decrypting(DECRYPTION_DEADLINE);
+    let members = vec![address(1), address(2), address(ME)];
+    node.step(0, requested(14, e3(2)));
+    node.step(0, finalized(15, e3(2), members));
+    assert!(node.owes(&Owing::new(e3(2), Scope::Dkg)));
     let network = Arc::new(Counting::default());
     let (mut effects, mut done) = effects(settings, parts, network.clone(), NoAccount);
     let share = EffectKey { seq: 1, index: 0 };
     let voted = EffectKey { seq: 1, index: 1 };
+    let key = EffectKey { seq: 1, index: 2 };
     let vote = Vote {
         e3: e3(1),
         accusation_id: B256::repeat_byte(1),
         voter: address(ME),
         data_hash: B256::repeat_byte(2),
-        issued_at: 0,
-        deadline: 0,
+        issued_at: now(),
+        deadline: now() + 600,
     };
     let pending = vec![
         Pending {
             key: share,
             effect: gossip(decryption_shares(e3(1), ME, ME)),
+        },
+        Pending {
+            key,
+            effect: gossip(key_from(e3(2), ME)),
         },
         Pending {
             key: voted,
@@ -686,10 +704,45 @@ async fn a_decryption_message_past_its_window_does_not_go_out() {
             }),
         },
     ];
-    let now = effects.dispatch(&node, pending);
-    assert!(matches!(now.as_slice(), [Event::Done(done)] if *done == share));
+    let ended = effects.dispatch(&node, pending);
+    assert!(
+        matches!(ended.as_slice(), [Event::Done(a), Event::Done(b)] if *a == share && *b == key)
+    );
     assert!(matches!(done.recv().await, Some(Event::Done(done)) if done == voted));
     assert_eq!(network.0.load(Ordering::SeqCst), 1);
+}
+
+/// A task under way when its time ends stops then, before the step that ends its work: the
+/// machine wakes for that step, and nothing it no longer owes runs meanwhile.
+#[tokio::test]
+async fn a_task_past_its_time_stops_before_the_step_that_ends_its_work() {
+    use e3_protocol::{node::BlobFetch, testing::*};
+    let dir = tempfile::tempdir().unwrap();
+    let (settings, parts, _peers) = parts(dir.path(), Chain::default()).await;
+    let deadline = now() + 2;
+    let node = decrypting(deadline);
+    let (mut effects, _done) = effects(settings, parts, Arc::new(Stalled::default()), NoAccount);
+    let fetch = EffectKey { seq: 1, index: 0 };
+    let Input::Peer(message) = decryption_shares(e3(1), 1, 1) else {
+        unreachable!("the fixture makes a peer's message")
+    };
+    let pending = vec![Pending {
+        key: fetch,
+        effect: Effect::FetchBlobs(BlobFetch {
+            message,
+            attempt: 0,
+        }),
+    }];
+    assert!(effects.dispatch(&node, pending).is_empty());
+    assert!(
+        effects.stop_ended(&node).is_empty(),
+        "owed until the window ends"
+    );
+    while now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(node.owes(&Owing::new(e3(1), Scope::Decryption)));
+    assert_eq!(effects.stop_ended(&node), [fetch]);
 }
 
 /// A network that never finishes a send, and keeps the window each send was given.
@@ -854,15 +907,85 @@ async fn a_plaintext_call_carries_the_decryption_window() {
     assert_eq!(*account.0.lock().unwrap(), [Some(deadline)]);
 }
 
-/// Resolves once the node in `dir` recorded its first note, or after a minute. A start past the
-/// DKG deadline notes the DKG's failure in the same pass that ends or starts its recovered work.
+/// Resolves once the node in `dir` recorded its first note. A start past the DKG deadline notes the
+/// DKG's failure in the same pass that ends or starts its recovered work.
 async fn first_note(dir: &Path) {
     let noted = async {
         while crate::notes::read(&dir.join("notes"), 0, 1).map_or(true, |notes| notes.is_empty()) {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    let _ = tokio::time::timeout(Duration::from_secs(60), noted).await;
+    tokio::time::timeout(Duration::from_secs(60), noted)
+        .await
+        .expect("the start notes the DKG's failure within a minute");
+}
+
+/// A store that counts the reads of an E3's data: a job that starts reads what it works on.
+#[derive(Clone, Default)]
+struct CountingBlobs {
+    blobs: MemoryBlobs,
+    reads: Arc<AtomicUsize>,
+}
+
+impl CountingBlobs {
+    fn read(&self) {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+impl BlobStore for CountingBlobs {
+    fn put(&self, e3: E3Id, bytes: &[u8]) -> Result<BlobRef, BlobError> {
+        self.blobs.put(e3, bytes)
+    }
+
+    fn get(&self, e3: E3Id, blob: &BlobRef) -> Result<Vec<u8>, BlobError> {
+        self.read();
+        self.blobs.get(e3, blob)
+    }
+
+    fn has(&self, e3: E3Id, blob: &BlobRef) -> bool {
+        self.read();
+        self.blobs.has(e3, blob)
+    }
+
+    fn serve(&self, e3: E3Id, hash: &B256) -> Option<Vec<u8>> {
+        self.blobs.serve(e3, hash)
+    }
+
+    fn put_sealed(&self, e3: E3Id, bytes: &[u8]) -> Result<SealedRef, BlobError> {
+        self.blobs.put_sealed(e3, bytes)
+    }
+
+    fn get_sealed(&self, e3: E3Id, secret: &SealedRef) -> Result<Vec<u8>, BlobError> {
+        self.read();
+        self.blobs.get_sealed(e3, secret)
+    }
+
+    fn keep(&self, e3: E3Id, key: &B256, value: &[u8]) -> Result<(), BlobError> {
+        self.blobs.keep(e3, key, value)
+    }
+
+    fn kept(&self, e3: E3Id, key: &B256) -> Result<Option<Vec<u8>>, BlobError> {
+        self.read();
+        self.blobs.kept(e3, key)
+    }
+
+    fn record(&self, e3: E3Id, key: &B256, value: &[u8]) -> Result<Vec<u8>, BlobError> {
+        self.blobs.record(e3, key, value)
+    }
+
+    fn recorded(&self, e3: E3Id, key: &B256) -> Result<Option<Vec<u8>>, BlobError> {
+        self.read();
+        self.blobs.recorded(e3, key)
+    }
+
+    fn close(&self, e3: E3Id) -> Result<(), BlobError> {
+        self.blobs.close(e3)
+    }
+
+    fn retain(&self, keep: impl Fn(&E3Id) -> bool) -> Result<(), BlobError> {
+        self.blobs.retain(keep)
+    }
 }
 
 /// DKG work a stopped node left past the DKG deadline does not go out after a start. A DKG message
@@ -921,19 +1044,18 @@ async fn recovered_dkg_work_past_its_deadline_does_not_go_out() {
 
 /// A check of a member's proof that no accusation needs ends when its verdict stops counting: a
 /// restart past that time does not start it again, whether the stopped node committed the end or
-/// the start's first tick does. The key's blob is not stored, so a started check would fail and
-/// stay in the outbox.
+/// the start's first tick does. The runner takes part in the E3's configuration, so a check that
+/// started would read the key it checks.
 #[tokio::test]
 async fn a_recovered_check_past_its_deadline_does_not_run() {
     use e3_protocol::{
-        node::{CryptoConfigs, Protocol},
+        node::Protocol,
         testing::{address, e3, finalized, key_from, operator, requested, ME, TIMING},
     };
     for ended_before_the_stop in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let (mut settings, _, _peers) = parts(dir.path(), Chain::default()).await;
         let members = vec![address(1), address(2), address(ME)];
-        {
+        let configs = {
             let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
             let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
             let mut checks = Vec::new();
@@ -960,17 +1082,24 @@ async fn a_recovered_check_past_its_deadline_does_not_run() {
                 assert!(!engine.machine().owes(&checks[0]));
             }
             let request = engine.machine().e3(&e3(1)).unwrap().params;
-            settings.contracts.crypto_configs = CryptoConfigs::new([(
+            CryptoConfigs::new([(
                 request.param_set,
                 request.committee_size,
                 request.config,
                 Protocol::SecretShared,
-            )]);
-        }
-        let (_, mut second, _peers) = parts(dir.path(), Chain::default()).await;
+            )])
+        };
+        let blobs = CountingBlobs::default();
+        let (settings, mut second, _peers) =
+            parts_with(dir.path(), Chain::default(), blobs.clone(), configs).await;
         second.operator = operator(ME);
         let stop = first_note(dir.path());
         run(settings, second, stop).await.unwrap();
+        assert_eq!(
+            blobs.reads.load(Ordering::SeqCst),
+            0,
+            "no attempt of the check starts (ended before the stop: {ended_before_the_stop})"
+        );
         let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
         assert!(
             stored.outbox.is_empty(),
