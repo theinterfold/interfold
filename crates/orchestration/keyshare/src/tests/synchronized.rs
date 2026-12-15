@@ -158,6 +158,8 @@ struct Setup {
     c2: BTreeMap<u64, SignedProofPayload>,
     responses: Vec<GenPkShareAndSkSssResponse>,
     encryption_keys: Vec<Arc<EncryptionKey>>,
+    /// Wall-clock DKG window that `Node::from_store` gives each actor.
+    dkg_window_secs: u64,
 }
 
 fn signed(
@@ -376,6 +378,7 @@ impl Setup {
             responses,
             encryption_keys: public,
             c2: BTreeMap::new(),
+            dkg_window_secs: 7200,
         })
     }
 

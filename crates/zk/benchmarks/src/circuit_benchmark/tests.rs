@@ -30,14 +30,15 @@ fn configured_leaf_selection_rejects_unknown_or_restricted_cases() {
 }
 
 #[test]
-fn x3_only_selects_complete_minimum_and_micro_actor_protocols() {
+fn x3_only_selects_complete_actor_protocols() {
     let temp = tempfile::tempdir().unwrap();
     let output = temp.path().join("not-created");
     for (operation, committee, extra, valid) in [
         ("protocol", "micro", vec![], true),
         ("protocol", "minimum", vec![], true),
-        ("protocol", "small", vec![], false),
-        ("protocol", "medium", vec![], false),
+        ("protocol", "small", vec![], true),
+        ("protocol", "medium", vec![], true),
+        ("protocol", "large", vec![], false),
         ("request", "minimum", vec![], false),
         ("request", "micro", vec![], false),
         ("gas", "micro", vec![], false),

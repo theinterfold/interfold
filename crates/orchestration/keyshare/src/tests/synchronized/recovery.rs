@@ -561,8 +561,8 @@ impl Node {
                 setup.signers[owner].address().to_string(),
             );
             state.dkg_deadline_unix_secs =
-                Some(crate::domain::timeout_policy::now_unix_secs() + 7200);
-            state.dkg_window_secs = Some(7200);
+                Some(crate::domain::timeout_policy::now_unix_secs() + setup.dkg_window_secs);
+            state.dkg_window_secs = Some(setup.dkg_window_secs);
             state_repo.write_sync(&state).await?;
             root_repo
                 .write_sync(&ThresholdKeyshareRecoveryState {

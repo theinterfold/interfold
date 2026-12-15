@@ -117,12 +117,13 @@ refuses to reuse a non-empty directory.
 Its two folded proofs and timings come from the same checked request. Use `--dry-run` to inspect the
 selection. `--committee minimum` runs the same scenario with three actors, two roster consents and
 two signed C6 contributions. `--mode sync-insecure-64` selects the same private scenario with the
-degree-64 x3 identity, key width and verifier pins. The saved actor measurements are secure Minimum
-and Micro only. Small and Medium have request definitions but no ordinary actor benchmark. Select
-one committee per run with the pinned Nargo and bb:
+degree-64 x3 identity, key width and verifier pins. `--committee small` and `--committee medium` run
+it with 19 and 45 actors; their ten and 23 designated owners are a strict prefix of the 14- and
+34-member roster. Medium's DKG joins and publication proof take hours. The saved actor measurements
+are secure Minimum and Micro only. Select one committee per run with the pinned Nargo and bb:
 
 ```bash
-size=minimum  # or micro
+size=minimum  # micro, small or medium
 E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 python3 scripts/circuits/guard-proof-rss.py \
   pnpm bench:circuits protocol --mode sync-secure-8192 --committee "$size" --output "$runs/$size-x3"
 ```

@@ -65,6 +65,18 @@ async fn micro_syncdec_x3_signed_dkg_to_plaintext() -> Result<()> {
 }
 
 #[actix::test]
+#[ignore = "real secure Small x3 signed DKG, ten C6 proofs from fourteen roster members and final plaintext proof; requires pinned nargo/bb"]
+async fn small_syncdec_x3_signed_dkg_to_plaintext() -> Result<()> {
+    synchronized::x3_actor_request(e3_committee::CiphernodesCommitteeSize::Small).await
+}
+
+#[actix::test]
+#[ignore = "real secure Medium x3 signed DKG, 23 C6 proofs from 34 roster members and final plaintext proof; requires pinned nargo/bb"]
+async fn medium_syncdec_x3_signed_dkg_to_plaintext() -> Result<()> {
+    synchronized::x3_actor_request(e3_committee::CiphernodesCommitteeSize::Medium).await
+}
+
+#[actix::test]
 #[ignore = "requires pinned nargo/bb, solc 0.8.28, Anvil, pnpm and built contract artifacts; nine disk-backed Micro actors"]
 async fn micro_x3_disk_reopen_to_mined_plaintext() -> Result<()> {
     synchronized::real_recovery(e3_committee::CiphernodesCommitteeSize::Micro).await

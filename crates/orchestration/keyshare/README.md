@@ -167,9 +167,10 @@ For phase timings, sampled peak RSS and both public folded proofs, use the
 [`protocol` benchmark](../../zk/benchmarks/README.md#secure-micro-x3-actors) in place of the Cargo
 command. It runs this same test once. For a smaller check, `--committee minimum` selects
 `minimum_syncdec_x3_signed_dkg_to_plaintext`: three actors follow the same path with two consents
-and two signed C6 contributions under the Minimum request pins. The benchmark's
-`--mode sync-insecure-64` runs the same Minimum or Micro test using degree-64 transport and its own
-x3 pins. The recorded actor runs used the secure profile.
+and two signed C6 contributions under the Minimum request pins. `small_` and
+`medium_syncdec_x3_signed_dkg_to_plaintext` add the C3 group to the DKG tree and decrypt with a
+strict prefix of H. The benchmark's `--mode sync-insecure-64` runs the same test at any size using
+degree-64 transport and its own x3 pins. The recorded actor runs used the secure profile.
 
 The test builds the Micro x3 request circuits in a temporary directory. Nine in-process keyshare
 actors use fresh DKG material. After checking the recursive DKG proof and all five roster consents,
