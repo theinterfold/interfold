@@ -15,8 +15,8 @@ use alloy_primitives::{keccak256, Address, B256};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_protocol::{
     decryption::{DecryptionMessage, DecryptionWork, Plan},
-    dkg::{Authorization, DkgMessage},
-    node::{Body, CryptoParams, Job, Transaction, Work, WorkResult},
+    dkg::{Authorization, DkgMessage, KeyAnchors, SynchronizedAuthority},
+    node::{Body, ChainFact, CryptoParams, Job, Transaction, Work, WorkResult},
     testing::{e3, DECRYPTION_DEADLINE, TIMING},
     BlobRef, E3Id,
 };
@@ -283,8 +283,12 @@ fn with_real_threshold_bfv_a_synchronized_committee_decrypts_the_requester_s_mes
         sim.run_until(DECRYPTION_DEADLINE);
         let plaintexts = plaintexts(&sim);
         let first = plaintexts.first().expect("a published plaintext");
-        let values = sim.jobs().values(e3(1), first);
-        assert_eq!(values[..message.len()], message[..], "seed {seed}");
+        // The contract takes 50 little-endian `u64` coefficients, 400 bytes: the message, then
+        // zeros.
+        let mut expected = message.clone();
+        expected.resize(50, 0);
+        assert_eq!(first.len, 400, "seed {seed}");
+        assert_eq!(sim.jobs().values(e3(1), first), expected, "seed {seed}");
     }
 }
 
@@ -355,4 +359,59 @@ fn with_real_threshold_bfv_a_designated_owner_makes_one_share_however_often_it_r
     let first = plaintexts.first().expect("a published plaintext");
     let values = sim.jobs().jobs.values(e3(1), first);
     assert_eq!(values[..message.len()], message[..]);
+}
+
+/// The synchronized authority and key commitment of a published key.
+fn published(fact: &mut ChainFact) -> (&mut SynchronizedAuthority, &mut B256) {
+    match fact {
+        ChainFact::KeyPublished {
+            anchors: KeyAnchors::Synchronized(authority),
+            commitment,
+            ..
+        } => (authority, commitment),
+        other => panic!("not a synchronized key: {other:?}"),
+    }
+}
+
+/// A member holds its decryption key only if the chain's authority repeats the setup it consented
+/// to, anchor by anchor, and the key commitment the one it aggregated: under any other, its share
+/// could open its key to whoever chose the authority, so no member makes one.
+#[test]
+fn a_key_published_under_another_setup_than_the_members_consented_to_gets_no_share() {
+    type Forge = fn(&mut ChainFact);
+    let forges: [(&str, Forge); 6] = [
+        ("setup binding", |fact| {
+            published(fact).0.setup_binding = forged()
+        }),
+        ("dealer batch", |fact| {
+            published(fact).0.dealer_batch = forged()
+        }),
+        ("threshold keys", |fact| {
+            published(fact).0.threshold_keys[0] = forged()
+        }),
+        ("sk commitments", |fact| {
+            published(fact).0.sk_commitments.fill(forged())
+        }),
+        ("key bundles", |fact| {
+            published(fact).0.key_bundles.fill(forged())
+        }),
+        ("key commitment", |fact| *published(fact).1 = forged()),
+    ];
+    for (anchor, forge) in forges {
+        let mut sim = committee_for(
+            synchronized_params(CiphernodesCommitteeSize::Minimum),
+            0,
+            MockJobs::new(0),
+        );
+        sim.forge_published_key(forge);
+        sim.run_until(DECRYPTION_DEADLINE);
+        assert!(sim.key_published(&e3(1)), "{anchor}");
+        assert!(share_senders(&sim).is_empty(), "{anchor}: no share");
+        assert!(plaintexts(&sim).is_empty(), "{anchor}: no plaintext");
+    }
+}
+
+/// An anchor no member made.
+fn forged() -> B256 {
+    B256::repeat_byte(0xf0)
 }

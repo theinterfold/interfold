@@ -139,6 +139,9 @@ pub struct Sim<J = MockJobs> {
     ciphertext_at: UnixSecs,
     /// The bytes the availability layer holds, by hash.
     available: BTreeMap<B256, BlobRef>,
+    /// Changes each key the chain takes after its consent check: a chain that publishes another
+    /// authority than the one its members consented to.
+    forge_key: Option<fn(&mut ChainFact)>,
 }
 
 struct Delivery {
@@ -179,11 +182,16 @@ impl<J: Jobs> Sim<J> {
             jobs,
             ciphertext_at: 0,
             available: BTreeMap::new(),
+            forge_key: None,
         }
     }
 
     pub fn set_ciphertext_at(&mut self, at: UnixSecs) {
         self.ciphertext_at = at;
+    }
+
+    pub fn forge_published_key(&mut self, forge: fn(&mut ChainFact)) {
+        self.forge_key = Some(forge);
     }
 
     pub fn jobs(&self) -> &J {
@@ -374,7 +382,7 @@ impl<J: Jobs> Sim<J> {
     /// of an E3 count, as on chain once they are set.
     fn submit(&mut self, sender: Address, submission: Submission) {
         let e3 = submission.e3;
-        let now = self.now;
+        let (now, forge_key) = (self.now, self.forge_key);
         let Some(request) = self.requests.get_mut(&e3) else {
             return;
         };
@@ -398,10 +406,13 @@ impl<J: Jobs> Sim<J> {
                 },
             }),
             Transaction::PublishCommittee(publication) => {
-                let published = (!request.key_published)
+                let mut published = (!request.key_published)
                     .then(|| request.publication(e3, publication))
                     .flatten();
                 request.key_published |= published.is_some();
+                if let (Some(fact), Some(forge)) = (&mut published, forge_key) {
+                    forge(fact);
+                }
                 published
             }
             Transaction::PublishPlaintext(_) => (!std::mem::replace(&mut request.completed, true))
