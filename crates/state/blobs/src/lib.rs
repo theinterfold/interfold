@@ -319,6 +319,9 @@ impl BlobStore for MemoryBlobs {
 pub struct FileBlobs {
     dir: PathBuf,
     closing: Arc<Closing>,
+    /// The space folders whose entries, and their E3 folder's, this process has synced. A folder
+    /// that a failed sync or an earlier process left is synced before an item in it counts.
+    reached: Arc<Mutex<BTreeSet<(E3Id, Space)>>>,
 }
 
 /// Numbers each write's partial file, so two writers of one item never share one.
@@ -344,6 +347,7 @@ impl FileBlobs {
         Ok(Self {
             dir,
             closing: Arc::default(),
+            reached: Arc::default(),
         })
     }
 
@@ -386,11 +390,7 @@ impl FileBlobs {
     ) -> Result<(), BlobError> {
         let path = self.path(e3, space, name);
         let folder = path.parent().expect("an item's path has a folder");
-        if !folder.exists() {
-            fs::create_dir_all(folder)?;
-            sync_dir(&self.e3_dir(e3))?;
-            sync_dir(&self.dir)?;
-        }
+        self.reach(e3, space)?;
         let write = WRITES.fetch_add(1, Ordering::Relaxed);
         let partial = path.with_extension(format!("{}-{write}.partial", std::process::id()));
         let mut file = File::create(&partial)?;
@@ -398,6 +398,20 @@ impl FileBlobs {
         file.sync_all()?;
         place(&partial, &path)?;
         sync_dir(folder)?;
+        Ok(())
+    }
+
+    /// Makes the way to `space`'s folder last: its entry in the E3's folder, and the E3 folder's
+    /// entry in the store.
+    fn reach(&self, e3: E3Id, space: Space) -> Result<(), BlobError> {
+        let reached = || self.reached.lock().expect("no holder of the lock panics");
+        if reached().contains(&(e3, space)) {
+            return Ok(());
+        }
+        fs::create_dir_all(self.e3_dir(e3).join(space.folder()))?;
+        sync_dir(&self.e3_dir(e3))?;
+        sync_dir(&self.dir)?;
+        reached().insert((e3, space));
         Ok(())
     }
 
@@ -506,18 +520,25 @@ impl BlobStore for FileBlobs {
         self.recorded(e3, key)?.ok_or(BlobError::Missing(*key))
     }
 
+    /// A record in view counts only once it lasts: a write that failed after its link, or a crash
+    /// of an earlier process, can leave one in view that a power loss still takes.
     fn recorded(&self, e3: E3Id, key: &B256) -> Result<Option<Vec<u8>>, BlobError> {
-        let file = match fs::read(self.path(e3, Space::Records, key)) {
+        let path = self.path(e3, Space::Records, key);
+        let file = match fs::read(&path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
         };
-        match file.split_at_checked(KEPT_CHECK) {
-            Some((check, value)) if keccak256(value).as_slice() == check => {
-                Ok(Some(value.to_vec()))
-            }
-            _ => Err(BlobError::DamagedRecord(*key)),
-        }
+        let Some((_, value)) = file
+            .split_at_checked(KEPT_CHECK)
+            .filter(|(check, value)| keccak256(value).as_slice() == *check)
+        else {
+            return Err(BlobError::DamagedRecord(*key));
+        };
+        // Its bytes were synced before the link that put it in view.
+        self.reach(e3, Space::Records)?;
+        sync_dir(path.parent().expect("an item's path has a folder"))?;
+        Ok(Some(value.to_vec()))
     }
 
     fn close(&self, e3: E3Id) -> Result<(), BlobError> {
