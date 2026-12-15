@@ -751,8 +751,12 @@ impl Effect {
     pub fn scope(&self) -> Scope {
         match self {
             // A check of what a member signed is owed even after the DKG is over: a bad proof is
-            // still an accusation.
-            Effect::Run(job) if job.work.checks_a_member() => Scope::Held,
+            // still an accusation. A synchronized check accuses no one.
+            Effect::Run(job)
+                if job.work.checks_a_member() && job.params.protocol == Protocol::SecretShared =>
+            {
+                Scope::Held
+            }
             Effect::Run(job) => match job.work {
                 Work::Dkg(_) => Scope::Dkg,
                 Work::Decryption(_) => Scope::Decryption,
