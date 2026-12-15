@@ -61,16 +61,15 @@ impl Nonces {
     /// replacement leaves the transaction it was to replace as it was, fees included, so the next
     /// replacement raises them from what the chain has.
     fn refused(&mut self, nonce: u64, replaced: Option<Pending>) -> io::Result<()> {
-        match replaced {
-            Some(earlier) => self.unmined.insert(nonce, earlier),
-            None => {
-                self.unmined.change(|sends| {
-                    sends.remove(&nonce);
-                })?;
-                self.sent.remove(&nonce);
-                Ok(())
-            }
+        if replaced.is_none() {
+            self.sent.remove(&nonce);
         }
+        self.unmined.settle(|sends| {
+            match replaced {
+                Some(earlier) => sends.insert(nonce, earlier),
+                None => sends.remove(&nonce),
+            };
+        })
     }
 }
 
@@ -116,15 +115,22 @@ impl Unmined {
         Some((*nonce, *pending))
     }
 
+    /// Keeps a send before its broadcast. It counts only once the file holds it for good, so a
+    /// broadcast is never made that a restart would not know.
     fn insert(&mut self, nonce: u64, pending: Pending) -> io::Result<()> {
-        self.change(|sends| {
-            sends.insert(nonce, pending);
-        })
+        if self.sends.get(&nonce) == Some(&pending) {
+            return Ok(());
+        }
+        let mut sends = self.sends.clone();
+        sends.insert(nonce, pending);
+        self.write(&sends)?;
+        self.sends = sends;
+        Ok(())
     }
 
     /// Forgets the send at `nonce` if it still carries `call`.
     fn landed(&mut self, nonce: u64, call: &B256) -> io::Result<()> {
-        self.change(|sends| {
+        self.settle(|sends| {
             if sends
                 .get(&nonce)
                 .is_some_and(|sent| sent.call == Some(*call))
@@ -136,31 +142,31 @@ impl Unmined {
 
     /// Forgets the sends whose nonces the chain used, `mined` being the account's mined count.
     fn forget_mined(&mut self, mined: u64) -> io::Result<()> {
-        self.change(|sends| sends.retain(|nonce, _| *nonce >= mined))
+        self.settle(|sends| sends.retain(|nonce, _| *nonce >= mined))
     }
 
-    /// Applies `change` once the file holds its result, so a send the file does not know is never
-    /// taken for one that went out.
-    fn change(&mut self, change: impl FnOnce(&mut BTreeMap<u64, Pending>)) -> io::Result<()> {
-        let mut sends = self.sends.clone();
-        change(&mut sends);
-        if sends == self.sends {
-            return Ok(());
+    /// Applies what the process learned of sends that ended or never went out: it counts at once,
+    /// and the file follows. Until it does, a restart meets such a send as one that may have gone
+    /// out, which it handles as any other.
+    fn settle(&mut self, change: impl FnOnce(&mut BTreeMap<u64, Pending>)) -> io::Result<()> {
+        let before = self.sends.clone();
+        change(&mut self.sends);
+        match self.sends == before {
+            true => Ok(()),
+            false => self.write(&self.sends),
         }
+    }
+
+    fn write(&self, sends: &BTreeMap<u64, Pending>) -> io::Result<()> {
         let partial = self.path.with_extension("partial");
         let mut file = fs::File::create(&partial)?;
-        file.write_all(&serde_json::to_vec(&sends)?)?;
+        file.write_all(&serde_json::to_vec(sends)?)?;
         file.sync_all()?;
         fs::rename(&partial, &self.path)?;
-        // The file now holds the change, so it counts. A crash before the folder is synced can
-        // lose it, which a restart meets as any send the chain node took and this file missed.
-        if let Some(dir) = self.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            if let Err(error) = fs::File::open(dir).and_then(|dir| dir.sync_all()) {
-                warn!(%error, "the unmined sends were saved, but not yet made durable");
-            }
+        match self.path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            Some(dir) => fs::File::open(dir)?.sync_all(),
+            None => Ok(()),
         }
-        self.sends = sends;
-        Ok(())
     }
 }
 
@@ -754,29 +760,76 @@ mod tests {
         assert!(!nonces.unmined.sends.contains_key(&8));
     }
 
-    /// A send whose record cannot be saved never goes out, so it must leave no record: a retry
-    /// would take it for a stuck transaction and raise fees that nothing on chain paid.
-    #[cfg(unix)]
-    #[test]
-    fn a_send_the_file_does_not_hold_is_not_kept() {
-        use std::os::unix::fs::PermissionsExt;
+    /// An unmined-sends file whose writes fail while `broken` holds: a folder stands where the
+    /// write's partial file goes, whoever runs the test.
+    fn breakable() -> (tempfile::TempDir, PathBuf, impl Fn(bool)) {
         let dir = tempfile::tempdir().unwrap();
-        let mut unmined = Unmined::open(dir.path().join("unmined.json")).unwrap();
-        let call = B256::repeat_byte(1);
-        let pending = |fee| Pending {
-            call: Some(call),
+        let path = dir.path().join("unmined.json");
+        let partial = path.with_extension("partial");
+        let broken = move |broken: bool| match broken {
+            true => fs::create_dir(&partial).unwrap(),
+            false => fs::remove_dir(&partial).unwrap(),
+        };
+        (dir, path, broken)
+    }
+
+    fn stuck(fee: u128) -> Pending {
+        Pending {
+            call: Some(B256::repeat_byte(1)),
             fees: fees(fee, 10),
             at: 1_000,
+        }
+    }
+
+    /// A send whose record cannot be saved never goes out, so it must leave no record: a retry
+    /// would take it for a stuck transaction and raise fees that nothing on chain paid.
+    #[test]
+    fn a_send_the_file_does_not_hold_is_not_kept() {
+        let (_dir, path, broken) = breakable();
+        let mut unmined = Unmined::open(path.clone()).unwrap();
+        let call = B256::repeat_byte(1);
+        unmined.insert(7, stuck(100)).unwrap();
+        broken(true);
+        assert!(unmined.insert(7, stuck(126)).is_err());
+        broken(false);
+        assert_eq!(unmined.of(&call), Some((7, stuck(100))));
+        assert_eq!(
+            Unmined::open(path).unwrap().of(&call),
+            Some((7, stuck(100)))
+        );
+    }
+
+    /// A refused replacement never went out, so the process takes it back even when the file
+    /// cannot follow at once; the next write brings the file up to date.
+    #[test]
+    fn a_refused_send_is_taken_back_when_the_file_cannot_follow() {
+        let (_dir, path, broken) = breakable();
+        let mut nonces = Nonces {
+            sent: BTreeMap::new(),
+            unmined: Unmined::open(path.clone()).unwrap(),
+            suspects: BTreeSet::new(),
         };
-        unmined.insert(7, pending(100)).unwrap();
-        let mode = |mode| fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode));
-        mode(0o500).unwrap();
-        let failed = unmined.insert(7, pending(126));
-        mode(0o700).unwrap();
-        assert!(failed.is_err());
-        assert_eq!(unmined.of(&call), Some((7, pending(100))));
-        let reopened = Unmined::open(dir.path().join("unmined.json")).unwrap();
-        assert_eq!(reopened.of(&call), Some((7, pending(100))));
+        let call = B256::repeat_byte(1);
+        nonces.unmined.insert(7, stuck(100)).unwrap();
+        nonces.unmined.insert(7, stuck(126)).unwrap();
+        broken(true);
+        assert!(nonces.refused(7, Some(stuck(100))).is_err());
+        assert_eq!(nonces.unmined.of(&call), Some((7, stuck(100))));
+        broken(false);
+        nonces
+            .unmined
+            .insert(
+                8,
+                Pending {
+                    call: None,
+                    ..stuck(50)
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            Unmined::open(path).unwrap().of(&call),
+            Some((7, stuck(100)))
+        );
     }
 
     /// Nodes refuse a replacement that raises either fee by less than a tenth.

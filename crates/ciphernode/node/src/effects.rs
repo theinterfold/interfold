@@ -296,10 +296,11 @@ where
         tokio::spawn(async move {
             let hold = match hold {
                 Ok(hold) => hold,
-                // It waits, without a place, until the node no longer owes it or restarts.
+                // It waits, without a place, until the node no longer owes it, which ends it as
+                // any task, or a restart runs it again.
                 Err(unfit) => {
                     error!(e3 = %job.e3, %unfit, "a job waits for more capacity");
-                    return;
+                    return std::future::pending().await;
                 }
             };
             let mut backoff = Backoff::JOB;
