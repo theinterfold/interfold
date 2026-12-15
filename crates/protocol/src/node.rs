@@ -19,7 +19,7 @@ use crate::{
     },
     dkg::{
         AttestationContext, DkgFailure, DkgMessage, DkgSignature, DkgTiming, DkgWork,
-        DkgWorkResult, KeyAnchor, KeyPublication,
+        DkgWorkResult, KeyAnchors, KeyPublication,
     },
     proof::{ProofType, ZkProof},
     registry::Registry,
@@ -29,7 +29,7 @@ use crate::{
 use alloy_primitives::{keccak256, Address, Bytes, B256, U256};
 use e3_committee::CiphernodesCommitteeSize;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 /// A failed E3 that may still see accusations keeps its work for this long after the failure,
 /// plus the chain's maximum vote validity: longer than the DKG and decryption windows in which
@@ -104,6 +104,66 @@ pub struct CryptoParams {
     /// The request's crypto configuration ID. Two profiles can share a parameter set, so only this
     /// ID names the profile.
     pub config: B256,
+    /// How the committee shares and uses its key, as the profile names it.
+    pub protocol: Protocol,
+}
+
+/// How a committee shares and uses its key. One protocol per E3, fixed by the request's profile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Protocol {
+    /// Secret-shared smudging noise: any T+1 roster members decrypt.
+    SecretShared,
+    /// Pairwise PRF keys: the lowest T+1 roster members decrypt, as a fixed set.
+    Synchronized,
+}
+
+/// The crypto configurations a node takes part in: each parameter set, committee size and config ID
+/// the Interfold contract records for a request, with the protocol its profile runs. Decode,
+/// recovery and every job check this one set.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CryptoConfigs(HashMap<(u8, CiphernodesCommitteeSize, B256), Protocol>);
+
+impl CryptoConfigs {
+    pub fn new(
+        configs: impl IntoIterator<Item = (u8, CiphernodesCommitteeSize, B256, Protocol)>,
+    ) -> Self {
+        Self(
+            configs
+                .into_iter()
+                .map(|(param_set, size, config, protocol)| ((param_set, size, config), protocol))
+                .collect(),
+        )
+    }
+
+    /// A request's parameters, if the node takes part in its configuration.
+    pub fn params(
+        &self,
+        param_set: u8,
+        committee_size: CiphernodesCommitteeSize,
+        config: B256,
+        seed: B256,
+    ) -> Option<CryptoParams> {
+        let protocol = *self.0.get(&(param_set, committee_size, config))?;
+        Some(CryptoParams {
+            param_set,
+            committee_size,
+            seed,
+            config,
+            protocol,
+        })
+    }
+
+    /// Whether the node takes part in `params`, protocol included.
+    pub fn admits(&self, params: &CryptoParams) -> bool {
+        self.params(
+            params.param_set,
+            params.committee_size,
+            params.config,
+            params.seed,
+        )
+        .as_ref()
+            == Some(params)
+    }
 }
 
 /// What a request froze for forming its committee: the registry's selection inputs (and
@@ -164,8 +224,9 @@ pub enum ChainFact {
         commitment: B256,
         /// The deadline for the ciphertext.
         compute_deadline: UnixSecs,
-        /// Each roster member's key commitments, from the proof's public inputs.
-        anchors: BTreeMap<Address, KeyAnchor>,
+        /// What the key fixes for later checks: each roster member's key commitments, or the
+        /// synchronized authority.
+        anchors: KeyAnchors,
     },
     /// `CiphertextOutputReferencePublished`: where the ciphertext's bytes are, and the decryption
     /// deadline.
@@ -2081,7 +2142,7 @@ mod tests {
             roster: members([1, 2]),
             commitment: KEY_COMMITMENT,
             compute_deadline,
-            anchors: Default::default(),
+            anchors: KeyAnchors::SecretShared(Default::default()),
         };
         node.step(restarted + 1 + 30 * place, chain(12, published));
         let ciphertext = ChainFact::CiphertextReady {
@@ -2269,7 +2330,7 @@ mod tests {
         assert!(node.step(0, announced(key)).is_empty());
     }
 
-    /// A failed fetch reopens exactly that attempt: the next copy tries again.
+    /// A failed fetch reopens exactly that attempt: the next copy tries again, whatever it carries.
     #[test]
     fn a_failed_fetch_lets_the_next_copy_try_again() {
         let mut node = node();
@@ -2293,12 +2354,19 @@ mod tests {
         node.step(0, failed(7));
         assert_eq!(node.classify(0, &key), Classified::Drop, "another attempt");
         node.step(0, failed(0));
+        let corrected = peer_message(crate::testing::key(e3(1), 1, proof(0x77), 1));
         assert_eq!(node.classify(0, &key), Classified::Fetch);
+        assert_eq!(node.classify(0, &corrected), Classified::Fetch);
         let effects = node.step(0, Input::Announced(key.clone()));
         assert!(matches!(
             &effects[..],
             [Effect::FetchBlobs(BlobFetch { attempt: 1, .. })]
         ));
+        assert_eq!(
+            node.classify(0, &corrected),
+            Classified::Drop,
+            "one at a time"
+        );
     }
 
     #[test]
@@ -2374,7 +2442,7 @@ mod tests {
                 data_hash: B256::repeat_byte(0xd2),
             }),
         }));
-        let anchor = |fill: u8| KeyAnchor {
+        let anchor = |fill: u8| crate::dkg::KeyAnchor {
             sk_agg_commit: B256::repeat_byte(fill),
             esm_agg_commit: B256::repeat_byte(!fill),
         };
@@ -2386,7 +2454,9 @@ mod tests {
                 roster: members([1, 2]),
                 commitment: KEY_COMMITMENT,
                 compute_deadline: COMPUTE_DEADLINE,
-                anchors: [(address(1), anchor(0xa1)), (address(2), anchor(0xa2))].into(),
+                anchors: KeyAnchors::SecretShared(
+                    [(address(1), anchor(0xa1)), (address(2), anchor(0xa2))].into(),
+                ),
             },
         ));
         step(failure(20, e3(1), FailureReason::DkgInvalidShares));
@@ -2430,7 +2500,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "f3e7ec087e61ee021d7189348349c25b9293843f2837132e403e62650df3de4b"
+                    "d901f28e1114bb20dd9cada7314c203b1dc1506899ecf26846063fa81a3b13e2"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \
@@ -2743,6 +2813,36 @@ mod tests {
         let roster = vec![address(1), address(ME)];
         let effects = node.step(0, key_published(12, e3(1), members([1, 2]), roster));
         assert_eq!(fetched_from(&effects), vec![address(1)]);
+    }
+
+    /// The contracts route each request to one protocol; a key of the other starts no decryption.
+    #[test]
+    fn a_key_published_under_another_protocol_starts_no_decryption() {
+        let mut node = node();
+        node.step(0, requested(10, e3(1)));
+        node.step(0, finalized(11, e3(1), members([1, 2])));
+        node.step(0, announced(decryption_shares(e3(1), 1, 1)));
+        let authority = crate::dkg::SynchronizedAuthority {
+            verifier: address(7),
+            config: B256::ZERO,
+            setup_binding: B256::ZERO,
+            dealer_batch: B256::ZERO,
+            party_ids: vec![0, 1],
+            threshold_keys: vec![B256::ZERO; 2],
+            sk_commitments: vec![B256::ZERO; 2],
+            key_bundles: vec![B256::ZERO; 2],
+        };
+        let published = ChainFact::KeyPublished {
+            e3: e3(1),
+            committee: members([1, 2]),
+            roster: vec![address(1), address(ME)],
+            commitment: KEY_COMMITMENT,
+            compute_deadline: COMPUTE_DEADLINE,
+            anchors: KeyAnchors::Synchronized(authority),
+        };
+        let effects = node.step(0, chain(12, published));
+        assert!(fetched_from(&effects).is_empty());
+        assert!(node.e3(&e3(1)).unwrap().decryption.is_none());
     }
 
     #[test]

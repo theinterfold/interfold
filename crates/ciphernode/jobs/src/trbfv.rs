@@ -8,41 +8,61 @@
 //! node derives it: the request's threshold preset, and its DKG counterpart for share encryption.
 
 use crate::JobError;
-use alloy_primitives::{Address, B256};
+use alloy_primitives::Address;
 use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::{
-    create_deterministic_crp_from_default_seed, encode_bfv_params, BfvParamSet, BfvPreset,
-    BfvProfile, LambdaConfig,
+    create_deterministic_crp_from_default_seed, encode_bfv_params, BfvDecryptionProtocol,
+    BfvParamSet, BfvPreset, BfvProfile, LambdaConfig,
 };
-use e3_protocol::node::CryptoParams;
+use e3_protocol::node::{CryptoConfigs, CryptoParams, Protocol};
 use e3_trbfv::TrBFVConfig;
 use e3_utils::utility_types::ArcBytes;
 use fhe::{bfv::BfvParameters, mbfv::CommonRandomPoly};
 use fhe_traits::Serialize as _;
-use std::collections::HashSet;
 use std::sync::Arc;
 
-/// The crypto configurations this build admits, as the Interfold contract records them for a
-/// request: each admitted profile's ID for each committee size it supports, with its parameter set.
-pub fn crypto_configs() -> HashSet<(u8, CiphernodesCommitteeSize, B256)> {
-    let admitted = BfvProfile::ALL
-        .into_iter()
-        .filter(|profile| profile.admission_enabled());
-    admitted
-        .flat_map(|profile| {
-            CiphernodesCommitteeSize::ALL
-                .into_iter()
-                .filter_map(move |size| Some((size, profile.crypto_config_id(size).ok()?)))
-                .map(move |(size, config)| (profile.param_set(), size, config))
-        })
-        .collect()
+/// The crypto configurations this release takes part in: those of every profile it admits.
+pub fn crypto_configs() -> CryptoConfigs {
+    configs_of(
+        BfvProfile::ALL
+            .into_iter()
+            .filter(|profile| profile.admission_enabled()),
+    )
 }
 
-/// The BFV profile that the request's crypto configuration names, if this build still admits it.
-pub fn profile(params: &CryptoParams) -> Result<BfvProfile, JobError> {
+/// The crypto configurations of `profiles`, admitted or not: for simulations and tests of profiles
+/// a release does not run.
+#[cfg(any(test, feature = "testing"))]
+pub fn crypto_configs_of(profiles: impl IntoIterator<Item = BfvProfile>) -> CryptoConfigs {
+    configs_of(profiles.into_iter())
+}
+
+/// Each profile's ID for each committee size it supports, with its parameter set and protocol, as
+/// the Interfold contract records them for a request.
+fn configs_of(profiles: impl Iterator<Item = BfvProfile>) -> CryptoConfigs {
+    CryptoConfigs::new(profiles.flat_map(|profile| {
+        CiphernodesCommitteeSize::ALL
+            .into_iter()
+            .filter_map(move |size| Some((size, profile.crypto_config_id(size).ok()?)))
+            .map(move |(size, config)| (profile.param_set(), size, config, protocol(profile)))
+    }))
+}
+
+fn protocol(profile: BfvProfile) -> Protocol {
+    match profile.protocol() {
+        BfvDecryptionProtocol::SecretShared => Protocol::SecretShared,
+        BfvDecryptionProtocol::Synchronized => Protocol::Synchronized,
+    }
+}
+
+/// The BFV profile that the request's crypto configuration names. The job runner admits a job's
+/// configuration before it runs, so this only finds the profile.
+pub(crate) fn profile(params: &CryptoParams) -> Result<BfvProfile, JobError> {
     let profile =
         BfvProfile::from_crypto_config_id(params.param_set, params.committee_size, params.config)?;
-    profile.ensure_admission_enabled()?;
+    if protocol(profile) != params.protocol {
+        return Err(JobError::NotAdmitted);
+    }
     Ok(profile)
 }
 

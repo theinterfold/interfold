@@ -163,7 +163,7 @@ async fn parts(
         bonding: Address::repeat_byte(3),
         slashing: BTreeSet::new(),
         randomness: BTreeSet::new(),
-        crypto_configs: Default::default(),
+        crypto_configs: e3_jobs::crypto_configs(),
     };
     let settings = Settings {
         contracts,
@@ -189,7 +189,14 @@ async fn parts(
         operator: PrivateKeySigner::random(),
         journal: Journal::open(dir.join("journal.redb")).unwrap(),
         blobs: blobs.clone(),
-        jobs: JobRunner::new(blobs, cipher, Proofs::Placeholder, limits).unwrap(),
+        jobs: JobRunner::new(
+            blobs,
+            cipher,
+            Proofs::Placeholder,
+            limits,
+            e3_jobs::crypto_configs(),
+        )
+        .unwrap(),
         rpc: chain,
         account: NoAccount,
         network: Quiet,

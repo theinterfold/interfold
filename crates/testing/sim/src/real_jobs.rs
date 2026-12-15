@@ -7,6 +7,7 @@
 use crate::Jobs;
 use alloy_primitives::B256;
 use e3_crypto::Cipher;
+use e3_fhe_params::BfvProfile;
 use e3_jobs::{BlobStore, Blobs, JobLimits, JobRunner, MemoryBlobs, Proofs};
 use e3_protocol::{
     node::{CryptoParams, Job, WorkResult},
@@ -34,7 +35,8 @@ impl RealJobs {
                     threads: 2,
                     scope: B256::with_last_byte(node as u8),
                 };
-                JobRunner::new(blobs.clone(), cipher, Proofs::Placeholder, limits)
+                let configs = e3_jobs::crypto_configs_of(BfvProfile::ALL);
+                JobRunner::new(blobs.clone(), cipher, Proofs::Placeholder, limits, configs)
                     .expect("a job runner")
             })
             .collect();

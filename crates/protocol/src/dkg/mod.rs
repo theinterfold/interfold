@@ -23,7 +23,9 @@ pub use timing::DkgTiming;
 
 use crate::{
     accusation::Verdict,
-    node::{Body, CryptoParams, Effect, Job, Note, Noted, PeerMessage, Purpose, Signing, Work},
+    node::{
+        Body, CryptoParams, Effect, Job, Note, Noted, PeerMessage, Protocol, Purpose, Signing, Work,
+    },
     proof::{SignedProof, ZkProof},
     BlobRef, E3Id, SealedRef, UnixSecs,
 };
@@ -71,6 +73,49 @@ pub struct NodeFoldMessage {
 pub struct KeyAnchor {
     pub sk_agg_commit: B256,
     pub esm_agg_commit: B256,
+}
+
+/// What the chain's confirmed key fixes for the checks after it, by the protocol that published
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyAnchors {
+    /// Each roster member's aggregate commitments, from the proof's public inputs.
+    SecretShared(BTreeMap<Address, KeyAnchor>),
+    /// The synchronized publication's authority, which its proof's public inputs repeat.
+    Synchronized(SynchronizedAuthority),
+}
+
+impl KeyAnchors {
+    pub fn protocol(&self) -> Protocol {
+        match self {
+            Self::SecretShared(_) => Protocol::SecretShared,
+            Self::Synchronized(_) => Protocol::Synchronized,
+        }
+    }
+
+    /// A secret-shared roster member's commitments, which its C6 proofs must name.
+    pub fn of(&self, member: &Address) -> Option<KeyAnchor> {
+        match self {
+            Self::SecretShared(anchors) => anchors.get(member).copied(),
+            Self::Synchronized(_) => None,
+        }
+    }
+}
+
+/// A synchronized key's authority, as the registry stores it (version 1): the verifier and
+/// configuration the request froze, the setup binding, and one row per roster member in ascending
+/// committee slot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SynchronizedAuthority {
+    pub verifier: Address,
+    pub config: B256,
+    pub setup_binding: B256,
+    pub dealer_batch: B256,
+    /// The roster members' committee slots, ascending.
+    pub party_ids: Vec<u32>,
+    pub threshold_keys: Vec<B256>,
+    pub sk_commitments: Vec<B256>,
+    pub key_bundles: Vec<B256>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

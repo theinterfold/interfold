@@ -11,7 +11,7 @@ use alloy_sol_types::SolValue;
 use e3_data_availability::AvailLocator;
 use e3_evm_contracts::{ICiphernodeRegistry, IInterfold, IRandomnessProvider, ISlashingManager};
 use e3_protocol::{
-    dkg::{AttestationContext, KeyAnchor},
+    dkg::{AttestationContext, KeyAnchor, KeyAnchors},
     node::{CommitteeSeed, CryptoParams, DataRef},
     E3Id,
 };
@@ -333,14 +333,16 @@ async fn facts_that_need_contract_state_carry_its_values_at_the_confirmed_head()
             roster: vec![Address::repeat_byte(1)],
             commitment: KEY_COMMITMENT,
             compute_deadline: COMPUTE_DEADLINE,
-            anchors: [(
-                Address::repeat_byte(1),
-                KeyAnchor {
-                    sk_agg_commit: SK_AGG_COMMIT,
-                    esm_agg_commit: ESM_AGG_COMMIT,
-                },
-            )]
-            .into(),
+            anchors: KeyAnchors::SecretShared(
+                [(
+                    Address::repeat_byte(1),
+                    KeyAnchor {
+                        sk_agg_commit: SK_AGG_COMMIT,
+                        esm_agg_commit: ESM_AGG_COMMIT,
+                    },
+                )]
+                .into(),
+            ),
         },
         ChainFact::CiphertextReady {
             e3: e3(),
@@ -558,6 +560,7 @@ async fn a_request_carries_the_seed_its_own_transaction_fulfilled() {
             committee_size: e3_committee::CiphernodesCommitteeSize::Minimum,
             seed: B256::from(U256::from(42)),
             config: CONFIG,
+            protocol: e3_protocol::node::Protocol::SecretShared,
         },
         interfold: c.interfold,
         attestation: AttestationContext {

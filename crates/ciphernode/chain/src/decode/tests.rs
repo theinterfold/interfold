@@ -61,6 +61,7 @@ fn a_request_is_read_with_the_parts_its_transaction_logged_first() {
         committee_size: CiphernodesCommitteeSize::Minimum,
         seed: B256::from(U256::from(42)),
         config: CONFIG,
+        protocol: Protocol::SecretShared,
     };
     assert_eq!(*params, expected);
     assert_eq!(*time, request(CONFIG)[2].time);
@@ -75,7 +76,7 @@ fn a_request_is_read_with_the_parts_its_transaction_logged_first() {
 fn a_request_for_any_supported_committee_size_is_read() {
     for size in CiphernodesCommitteeSize::ALL {
         let mut contracts = contracts();
-        contracts.crypto_configs = HashSet::from([(1, size, CONFIG)]);
+        contracts.crypto_configs = CryptoConfigs::new([(1, size, CONFIG, Protocol::SecretShared)]);
         let mut logs = request(CONFIG);
         let mut requested = e3_requested(CONFIG);
         requested.e3.committeeSize = size as u8;
@@ -92,6 +93,76 @@ fn a_request_for_any_supported_committee_size_is_read() {
 fn a_request_for_another_crypto_configuration_is_skipped() {
     let other = request(B256::repeat_byte(0xdd));
     assert!(decode(&contracts(), &other).unwrap().is_empty());
+}
+
+const SYNC_CONFIG: B256 = B256::repeat_byte(0x5c);
+
+/// The node also takes part in a synchronized configuration.
+fn with_synchronized() -> Contracts {
+    let mut contracts = contracts();
+    contracts.crypto_configs = CryptoConfigs::new([
+        (
+            1,
+            CiphernodesCommitteeSize::Minimum,
+            CONFIG,
+            Protocol::SecretShared,
+        ),
+        (
+            1,
+            CiphernodesCommitteeSize::Minimum,
+            SYNC_CONFIG,
+            Protocol::Synchronized,
+        ),
+    ]);
+    contracts
+}
+
+/// A request transaction whose registry froze a synchronized context for `frozen`.
+fn synchronized_request(frozen: B256, requested: B256) -> Vec<RawLog> {
+    let c = contracts();
+    let context = ISynchronizedDkgPublication::SynchronizedDkgContextEstablished {
+        e3Id: U256::from(7),
+        registry: c.registry,
+        verifier: Address::repeat_byte(0x6e),
+        cryptoConfigId: frozen,
+    };
+    vec![
+        log(c.registry, &context, 1, 0),
+        log(c.interfold, &e3_requested(requested), 1, 1),
+    ]
+}
+
+#[test]
+fn a_synchronized_request_is_read_with_its_synchronized_context() {
+    let decoded = decode(
+        &with_synchronized(),
+        &synchronized_request(SYNC_CONFIG, SYNC_CONFIG),
+    )
+    .unwrap();
+    let [Decoded::Read(PendingRead::Request {
+        params,
+        attestation,
+        ..
+    })] = decoded.as_slice()
+    else {
+        panic!("a request read, got {decoded:?}");
+    };
+    assert_eq!(params.protocol, Protocol::Synchronized);
+    assert_eq!(attestation.verifier, Address::repeat_byte(0x6e));
+}
+
+/// A request signs under the context of its own protocol, frozen for its own configuration, or
+/// the node does not take part.
+#[test]
+fn a_request_with_a_context_of_the_wrong_kind_or_configuration_is_skipped() {
+    let contracts = with_synchronized();
+    for logs in [
+        synchronized_request(CONFIG, CONFIG),
+        synchronized_request(CONFIG, SYNC_CONFIG),
+        request(SYNC_CONFIG),
+    ] {
+        assert!(decode(&contracts, &logs).unwrap().is_empty());
+    }
 }
 
 /// `finalizeCommittee` calls the Interfold, which logs `CommitteeFinalized`, before the registry
@@ -142,6 +213,102 @@ fn the_key_proof_names_the_roster_by_committee_slot() {
         panic!("a published key, got {decoded:?}");
     };
     assert_eq!(*roster, vec![committee[0], committee[2]]);
+}
+
+/// A synchronized authority for a roster of committee slots 0, 2 and 3, and the public inputs of
+/// the proof that carries it.
+fn synchronized_authority() -> (ISynchronizedDkgPublication::Authority, Vec<B256>) {
+    let authority = ISynchronizedDkgPublication::Authority {
+        version: 1,
+        verifier: Address::repeat_byte(0x6e),
+        cryptoConfigId: SYNC_CONFIG,
+        setupBinding: B256::repeat_byte(0xb1),
+        dealerBatch: B256::repeat_byte(0xdb),
+        pkCommitment: B256::repeat_byte(0x99),
+        partyIds: [0, 2, 3].map(U256::from).to_vec(),
+        thresholdPkCommits: (1..=3).map(B256::repeat_byte).collect(),
+        skAggCommits: (4..=6).map(B256::repeat_byte).collect(),
+        keyBundleCommits: (7..=9).map(B256::repeat_byte).collect(),
+    };
+    let half = B256::left_padding_from(&[0xb1; 16]);
+    let inputs = [B256::repeat_byte(0x7e), B256::repeat_byte(0xc5), half, half]
+        .into_iter()
+        .chain(authority.partyIds.iter().map(|id| B256::from(*id)))
+        .chain([authority.dealerBatch])
+        .chain(authority.thresholdPkCommits.iter().copied())
+        .chain(authority.skAggCommits.iter().copied())
+        .chain(authority.keyBundleCommits.iter().copied())
+        .chain([authority.pkCommitment])
+        .collect();
+    (authority, inputs)
+}
+
+/// A synchronized publication's transaction: the registry logs the authority, then the proof.
+fn synchronized_publication(
+    authority: &ISynchronizedDkgPublication::Authority,
+    inputs: Vec<B256>,
+) -> Result<Vec<Decoded>, DecodeError> {
+    let c = contracts();
+    let logged = ISynchronizedDkgPublication::SynchronizedDkgAuthorityPublished {
+        e3Id: U256::from(7),
+        authority: authority.clone(),
+    };
+    let published = ICiphernodeRegistry::CommitteeProofPublished {
+        e3Id: U256::from(7),
+        nodes: (1..=4).map(Address::repeat_byte).collect(),
+        pkCommitment: authority.pkCommitment,
+        proof: (Bytes::from(vec![1, 2, 3]), inputs)
+            .abi_encode_params()
+            .into(),
+    };
+    decode(
+        &c,
+        &[
+            log(c.registry, &logged, 3, 0),
+            log(c.registry, &published, 3, 1),
+        ],
+    )
+}
+
+/// The synchronized proof's `6 + 4H` inputs would not name a roster in the secret-shared layout;
+/// the authority its transaction logged first names it.
+#[test]
+fn a_synchronized_key_is_read_with_the_authority_its_transaction_logged() {
+    let (authority, inputs) = synchronized_authority();
+    let decoded = synchronized_publication(&authority, inputs).unwrap();
+    let [Decoded::Read(PendingRead::Key {
+        roster, anchors, ..
+    })] = decoded.as_slice()
+    else {
+        panic!("a published key, got {decoded:?}");
+    };
+    assert_eq!(*roster, [1, 3, 4].map(Address::repeat_byte).to_vec());
+    let KeyAnchors::Synchronized(read) = anchors else {
+        panic!("a synchronized authority, got {anchors:?}");
+    };
+    assert_eq!(read.party_ids, vec![0, 2, 3]);
+    assert_eq!(read.key_bundles, authority.keyBundleCommits);
+    assert_eq!(read.setup_binding, authority.setupBinding);
+}
+
+/// The contracts store the authority the proof verified: anything else means they changed.
+#[test]
+fn a_synchronized_key_whose_proof_or_version_differs_from_its_authority_stops_decoding() {
+    let (authority, inputs) = synchronized_authority();
+    let mut changed = inputs.clone();
+    changed[5] = B256::from(U256::from(1));
+    assert!(matches!(
+        synchronized_publication(&authority, changed),
+        Err(DecodeError::Authority)
+    ));
+    let later = ISynchronizedDkgPublication::Authority {
+        version: 2,
+        ..authority
+    };
+    assert!(matches!(
+        synchronized_publication(&later, inputs),
+        Err(DecodeError::UnknownEnum { .. })
+    ));
 }
 
 #[test]

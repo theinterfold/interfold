@@ -54,10 +54,12 @@ fn decryption(me: u64, roster: &[u64], key: bool) -> Decryption {
         interfold: INTERFOLD,
         committee: committee.clone(),
         commitment: KEY_COMMITMENT,
-        anchors: committee
-            .iter()
-            .map(|member| (*member, anchor_of(*member)))
-            .collect(),
+        anchors: KeyAnchors::SecretShared(
+            committee
+                .iter()
+                .map(|member| (*member, anchor_of(*member)))
+                .collect(),
+        ),
     };
     Decryption::new(
         e3(1),

@@ -10,7 +10,7 @@
 use crate::{
     accusation::{Accusations, Fault, Slashing, Verdict},
     decryption::{Decryption, DecryptionWorkResult, Handover, PublishedKey},
-    dkg::{AttestationContext, Dkg, DkgTiming, DkgWorkResult, KeyAnchor},
+    dkg::{AttestationContext, Dkg, DkgTiming, DkgWorkResult, KeyAnchors},
     node::{
         BlobFetch, Body, Classified, CommitteeRequest, CommitteeSeed, CryptoParams, DataRef,
         Effect, FetchFailed, Kind, Note, Noted, PeerMessage, Purpose, Stage, Submission,
@@ -387,19 +387,23 @@ impl E3 {
 
     /// The chain's key, committee order, and roster are the authority for decryption. This node's
     /// DKG supplies its sealed decryption key only if it summed that key over the same roster;
-    /// shares from a key over another roster would not combine.
+    /// shares from a key over another roster would not combine. A key published under the other
+    /// protocol than the request's starts no decryption: the contracts route each request to one.
     pub(crate) fn key_published(
         &mut self,
         committee: Vec<Address>,
         roster: Vec<Address>,
         commitment: B256,
         compute_deadline: UnixSecs,
-        anchors: BTreeMap<Address, KeyAnchor>,
+        anchors: KeyAnchors,
     ) {
         self.reach(Stage::KeyPublished, compute_deadline);
         let Some(dkg) = &mut self.dkg else {
             return;
         };
+        if anchors.protocol() != self.params.protocol {
+            return;
+        }
         dkg.key_published();
         let same_roster = dkg.roster_members().as_ref() == Some(&roster);
         let key = dkg.decryption_key().filter(|_| same_roster);
@@ -563,7 +567,9 @@ impl E3 {
         }
     }
 
-    /// What to do with `message`, which has its handler here.
+    /// What to do with `message`, which has its handler here. One fetch per sender and kind runs
+    /// at a time; once it fails, any next copy may try, so a sender's corrected copy is not held
+    /// back by the copy that failed.
     pub(crate) fn classify(&self, now: UnixSecs, message: &PeerMessage) -> Classified {
         if !self.admits(now, message) {
             return Classified::Drop;
@@ -574,7 +580,7 @@ impl E3 {
         let slot = (message.sender, message.body.kind());
         match self.fetching.get(&slot) {
             None => Classified::Fetch,
-            Some(fetching) if fetching.id == message.id() && !fetching.running => Classified::Fetch,
+            Some(fetching) if !fetching.running => Classified::Fetch,
             Some(_) => Classified::Drop,
         }
     }

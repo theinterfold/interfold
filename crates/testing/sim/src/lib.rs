@@ -17,7 +17,7 @@ pub use real_jobs::RealJobs;
 use alloy_primitives::{Address, B256, U256};
 use e3_engine::{EffectKey, Engine, MemoryStore, Pending};
 use e3_protocol::{
-    dkg::KeyAnchor,
+    dkg::{KeyAnchor, KeyAnchors},
     node::{
         ChainEvent, ChainFact, CryptoParams, DataRef, Effect, Eligibility, FailureReason, Fetched,
         Input, JobDone, LogPosition, Node, PeerMessage, Stage, Submission, Transaction,
@@ -408,7 +408,7 @@ impl<J: Jobs> Sim<J> {
                         committee,
                         commitment: publication.commitment,
                         compute_deadline: COMPUTE_DEADLINE,
-                        anchors,
+                        anchors: KeyAnchors::SecretShared(anchors),
                     }
                 })
             }

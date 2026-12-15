@@ -9,8 +9,8 @@ use alloy_primitives::{Address, Bytes, B256, U256};
 use alloy_sol_types::SolEvent;
 use e3_committee::CiphernodesCommitteeSize;
 use e3_evm_contracts::IInterfold;
-use e3_protocol::node::LogPosition;
-use std::collections::{BTreeSet, HashSet};
+use e3_protocol::node::{CryptoConfigs, LogPosition, Protocol};
+use std::collections::BTreeSet;
 
 pub const CONFIG: B256 = B256::repeat_byte(0xcc);
 
@@ -24,7 +24,12 @@ pub fn contracts() -> Contracts {
         bonding: Address::repeat_byte(0x3b),
         slashing: BTreeSet::from([Address::repeat_byte(0x4c)]),
         randomness: BTreeSet::from([RANDOMNESS]),
-        crypto_configs: HashSet::from([(1, CiphernodesCommitteeSize::Minimum, CONFIG)]),
+        crypto_configs: CryptoConfigs::new([(
+            1,
+            CiphernodesCommitteeSize::Minimum,
+            CONFIG,
+            Protocol::SecretShared,
+        )]),
     }
 }
 

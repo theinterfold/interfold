@@ -18,7 +18,7 @@ use e3_protocol::{
     accusation::Verdict,
     decryption::{DecryptionWork, DecryptionWorkResult, SharesMessage as DecryptionShares},
     dkg::{DkgWork, DkgWorkResult, KeyshareMessage, OwnKey, OwnShares, SharesMessage},
-    node::{CryptoParams, Job, Work, WorkResult},
+    node::{CryptoParams, Job, Protocol, Work, WorkResult},
     proof::SignedProof,
     BlobRef, E3Id,
 };
@@ -31,6 +31,7 @@ fn params() -> CryptoParams {
         committee_size: size,
         seed: B256::ZERO,
         config: profile.crypto_config_id(size).unwrap(),
+        protocol: Protocol::SecretShared,
     }
 }
 
@@ -80,7 +81,14 @@ fn runner(blobs: MemoryBlobs, cipher: Cipher, node: u8) -> JobRunner<MemoryBlobs
         threads: 2,
         scope: B256::repeat_byte(node),
     };
-    JobRunner::new(blobs, cipher, Proofs::Placeholder, limits).unwrap()
+    JobRunner::new(
+        blobs,
+        cipher,
+        Proofs::Placeholder,
+        limits,
+        crate::crypto_configs(),
+    )
+    .unwrap()
 }
 
 /// A job that runs again after a restart must use the inputs it drew before: its finished proofs
@@ -460,6 +468,7 @@ fn secure_medium() -> CryptoParams {
         committee_size: size,
         seed: B256::ZERO,
         config: profile.crypto_config_id(size).unwrap(),
+        protocol: Protocol::SecretShared,
     }
 }
 

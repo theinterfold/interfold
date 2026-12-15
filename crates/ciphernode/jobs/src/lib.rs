@@ -24,12 +24,14 @@ pub use e3_zk_prover::Cancel;
 pub use proofs::{Circuits, Hold, ProofLimits, Proofs};
 #[cfg(any(test, feature = "testing"))]
 pub use requester::encrypt;
-pub use trbfv::{crypto_configs, profile};
+pub use trbfv::crypto_configs;
+#[cfg(any(test, feature = "testing"))]
+pub use trbfv::crypto_configs_of;
 
 use alloy_primitives::{keccak256, B256};
 use e3_crypto::Cipher;
 use e3_protocol::{
-    node::{Job, Work, WorkResult},
+    node::{CryptoConfigs, Job, Work, WorkResult},
     E3Id, SealedRef,
 };
 use e3_trbfv::shares::{BfvEncryptedShare, ShamirShare};
@@ -49,6 +51,8 @@ pub enum JobError {
     UnsupportedParams(u8),
     #[error("the request's BFV profile: {0}")]
     Profile(#[from] e3_fhe_params::BfvProfileError),
+    #[error("this node does not take part in the request's crypto configuration")]
+    NotAdmitted,
     #[error("sealing: {0}")]
     Seal(String),
     #[error("{0}")]
@@ -113,6 +117,8 @@ pub struct JobRunner<S> {
     /// Every job runs here, so checks and cryptography together use at most its threads.
     pool: ThreadPool,
     scope: B256,
+    /// The crypto configurations the node takes part in, as its chain reader admits requests.
+    configs: CryptoConfigs,
 }
 
 impl<S: BlobStore> JobRunner<S> {
@@ -121,6 +127,7 @@ impl<S: BlobStore> JobRunner<S> {
         cipher: Cipher,
         proofs: Proofs,
         limits: JobLimits,
+        configs: CryptoConfigs,
     ) -> Result<Self, JobError> {
         let pool = ThreadPoolBuilder::new()
             .num_threads(limits.threads.max(1))
@@ -133,6 +140,7 @@ impl<S: BlobStore> JobRunner<S> {
             proofs,
             pool,
             scope: limits.scope,
+            configs,
         })
     }
 
@@ -160,6 +168,9 @@ impl<S: BlobStore> JobRunner<S> {
         self.pool.install(|| {
             if attempt.cancel.is_cancelled() {
                 return Err(JobError::Cancelled);
+            }
+            if !self.configs.admits(&job.params) {
+                return Err(JobError::NotAdmitted);
             }
             let jobs = self.jobs(job, attempt)?;
             match &job.work {

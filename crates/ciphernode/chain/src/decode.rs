@@ -10,13 +10,17 @@ use e3_committee::CiphernodesCommitteeSize;
 use e3_data_availability::AvailLocator;
 use e3_evm_contracts::{
     IBondingRegistry, ICiphernodeRegistry, IInterfold, IRandomnessProvider, ISlashingManager,
+    ISynchronizedDkgPublication,
 };
 use e3_protocol::{
-    dkg::{AttestationContext, KeyAnchor},
-    node::{ChainEvent, ChainFact, CryptoParams, DataRef, FailureReason, LogPosition, Stage},
+    dkg::{AttestationContext, KeyAnchor, KeyAnchors, SynchronizedAuthority},
+    node::{
+        ChainEvent, ChainFact, CryptoConfigs, CryptoParams, DataRef, FailureReason, LogPosition,
+        Protocol, Stage,
+    },
     E3Id, UnixSecs,
 };
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The contracts of one chain whose logs the node reads.
 #[derive(Clone, Debug)]
@@ -31,9 +35,8 @@ pub struct Contracts {
     /// The randomness providers whose fulfillments the node reads: the registry's at start, then
     /// each one a request names or governance sets.
     pub randomness: BTreeSet<Address>,
-    /// The crypto configurations this build admits, each with its parameter set and committee
-    /// size; a request for another is skipped.
-    pub crypto_configs: HashSet<(u8, CiphernodesCommitteeSize, B256)>,
+    /// The crypto configurations the node takes part in; a request for another is skipped.
+    pub crypto_configs: CryptoConfigs,
 }
 
 impl Contracts {
@@ -94,8 +97,8 @@ pub(crate) enum PendingRead {
         time: UnixSecs,
         e3: E3Id,
     },
-    /// `CommitteeProofPublished`, with the roster its proof names: the ciphertext's deadline from
-    /// `getDeadlines`.
+    /// `CommitteeProofPublished`, with the roster its proof names, or for a synchronized key the
+    /// authority its transaction logged first: the ciphertext's deadline from `getDeadlines`.
     Key {
         at: LogPosition,
         time: UnixSecs,
@@ -103,7 +106,7 @@ pub(crate) enum PendingRead {
         committee: Vec<Address>,
         roster: Vec<Address>,
         commitment: B256,
-        anchors: BTreeMap<Address, KeyAnchor>,
+        anchors: KeyAnchors,
     },
     /// `CiphertextOutputReferencePublished`: its decryption deadline from `getDeadlines`.
     Ciphertext {
@@ -126,13 +129,44 @@ pub enum DecodeError {
     UnknownEnum { kind: &'static str, value: u8 },
     #[error("the key proof does not name an ordered roster of committee slots")]
     Roster,
+    #[error("the key proof does not carry its synchronized authority's rows")]
+    Authority,
 }
 
 /// The parts of a request that its transaction logs before `E3Requested`.
 #[derive(Default)]
 struct RequestParts {
-    attestation: Option<AttestationContext>,
+    context: Option<SigningContext>,
     owner_cap: bool,
+}
+
+/// The signing context a request's transaction froze, by the protocol it serves: the registry logs
+/// one of the two before `E3Requested`.
+enum SigningContext {
+    /// `DkgFoldAttestationContextEstablished`, for a secret-shared committee's fold attestations.
+    Fold(AttestationContext),
+    /// `SynchronizedDkgContextEstablished`, for a synchronized committee's consents, with the
+    /// crypto configuration the registry froze it for.
+    Synchronized {
+        context: AttestationContext,
+        config: B256,
+    },
+}
+
+impl SigningContext {
+    /// The context, if it is the kind the request's protocol signs under and, for a synchronized
+    /// one, was frozen for the request's configuration.
+    fn for_request(self, params: &CryptoParams) -> Option<AttestationContext> {
+        match (self, params.protocol) {
+            (Self::Fold(context), Protocol::SecretShared) => Some(context),
+            (Self::Synchronized { context, config }, Protocol::Synchronized)
+                if config == params.config =>
+            {
+                Some(context)
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Decodes `logs`, whole blocks in chain order. A request pairs logs of one transaction, and a
@@ -141,6 +175,7 @@ pub(crate) fn decode(contracts: &Contracts, logs: &[RawLog]) -> Result<Vec<Decod
     let mut decoder = Decoder {
         contracts,
         requests: BTreeMap::new(),
+        authorities: BTreeMap::new(),
     };
     let mut decoded = Vec::new();
     for log in logs {
@@ -153,6 +188,8 @@ struct Decoder<'a> {
     contracts: &'a Contracts,
     /// Request parts per transaction and E3, until its `E3Requested`.
     requests: BTreeMap<(B256, U256), RequestParts>,
+    /// Synchronized authorities per transaction and E3, until its `CommitteeProofPublished`.
+    authorities: BTreeMap<(B256, U256), SynchronizedAuthority>,
 }
 
 impl Decoder<'_> {
@@ -254,10 +291,32 @@ impl Decoder<'_> {
             R::DkgFoldAttestationContextEstablished::SIGNATURE_HASH => {
                 let event: R::DkgFoldAttestationContextEstablished =
                     decode_event(log, "DkgFoldAttestationContextEstablished")?;
-                self.parts(log.transaction, event.e3Id).attestation = Some(AttestationContext {
-                    registry: event.registry,
-                    verifier: event.dkgFoldAttestationVerifier,
-                });
+                self.parts(log.transaction, event.e3Id).context =
+                    Some(SigningContext::Fold(AttestationContext {
+                        registry: event.registry,
+                        verifier: event.dkgFoldAttestationVerifier,
+                    }));
+                return Ok(None);
+            }
+            ISynchronizedDkgPublication::SynchronizedDkgAuthorityPublished::SIGNATURE_HASH => {
+                let event: ISynchronizedDkgPublication::SynchronizedDkgAuthorityPublished =
+                    decode_event(log, "SynchronizedDkgAuthorityPublished")?;
+                let authority = synchronized_authority(event.authority)?;
+                self.authorities
+                    .insert((log.transaction, event.e3Id), authority);
+                return Ok(None);
+            }
+            ISynchronizedDkgPublication::SynchronizedDkgContextEstablished::SIGNATURE_HASH => {
+                let event: ISynchronizedDkgPublication::SynchronizedDkgContextEstablished =
+                    decode_event(log, "SynchronizedDkgContextEstablished")?;
+                self.parts(log.transaction, event.e3Id).context =
+                    Some(SigningContext::Synchronized {
+                        context: AttestationContext {
+                            registry: event.registry,
+                            verifier: event.verifier,
+                        },
+                        config: event.cryptoConfigId,
+                    });
                 return Ok(None);
             }
             R::CommitteeBondOwnerCapEnabled::SIGNATURE_HASH => {
@@ -279,7 +338,14 @@ impl Decoder<'_> {
             R::CommitteeProofPublished::SIGNATURE_HASH => {
                 let event: R::CommitteeProofPublished =
                     decode_event(log, "CommitteeProofPublished")?;
-                let (roster, anchors) = roster(&event.nodes, &event.proof, event.pkCommitment)?;
+                let (proof, commitment) = (&event.proof, event.pkCommitment);
+                let (roster, anchors) =
+                    match self.authorities.remove(&(log.transaction, event.e3Id)) {
+                        Some(authority) => {
+                            synchronized_roster(&event.nodes, proof, commitment, authority)?
+                        }
+                        None => roster(&event.nodes, proof, commitment)?,
+                    };
                 return Ok(Some(Decoded::Read(PendingRead::Key {
                     at: log.at,
                     time: log.time,
@@ -378,26 +444,24 @@ impl Decoder<'_> {
     }
 
     /// A request with the parts its transaction logged before it. Its time is its block's: the
-    /// registry records the request's `block.timestamp`. A request for a crypto configuration or
-    /// committee size this build does not support is skipped.
+    /// registry records the request's `block.timestamp`. A request is skipped if the node does not
+    /// take part in its crypto configuration or committee size, or if its transaction froze no
+    /// signing context of the kind its protocol signs under.
     fn requested(&mut self, log: &RawLog, event: IInterfold::E3Requested) -> Option<Decoded> {
         let parts = self.requests.remove(&(log.transaction, event.e3Id))?;
         let size = CiphernodesCommitteeSize::try_from(event.e3.committeeSize).ok()?;
-        let config = (event.e3.paramSet, size, event.cryptoConfigId);
-        let supported = self.contracts.crypto_configs.contains(&config);
-        let (Some(attestation), true) = (parts.attestation, supported) else {
-            return None;
-        };
+        let params = self.contracts.crypto_configs.params(
+            event.e3.paramSet,
+            size,
+            event.cryptoConfigId,
+            B256::from(event.e3.seed),
+        )?;
+        let attestation = parts.context?.for_request(&params)?;
         Some(Decoded::Read(PendingRead::Request {
             at: log.at,
             time: log.time,
             e3: self.e3(event.e3Id),
-            params: CryptoParams {
-                param_set: event.e3.paramSet,
-                committee_size: size,
-                seed: B256::from(event.e3.seed),
-                config: event.cryptoConfigId,
-            },
+            params,
             interfold: log.address,
             attestation,
             owner_cap: parts.owner_cap,
@@ -439,13 +503,8 @@ fn roster(
     committee: &[Address],
     proof: &[u8],
     commitment: B256,
-) -> Result<(Vec<Address>, BTreeMap<Address, KeyAnchor>), DecodeError> {
-    let (_, inputs) = <(Bytes, Vec<B256>)>::abi_decode_params(proof).map_err(|source| {
-        DecodeError::Malformed {
-            event: "CommitteeProofPublished",
-            source,
-        }
-    })?;
+) -> Result<(Vec<Address>, KeyAnchors), DecodeError> {
+    let inputs = public_inputs(proof)?;
     let h = inputs.len().saturating_sub(6) / 3;
     if h == 0 || inputs.len() != 6 + 3 * h || inputs.last() != Some(&commitment) {
         return Err(DecodeError::Roster);
@@ -467,7 +526,94 @@ fn roster(
         };
         (*member, anchor)
     });
-    Ok((roster.clone(), anchors.collect()))
+    Ok((roster.clone(), KeyAnchors::SecretShared(anchors.collect())))
+}
+
+/// A synchronized key's roster: the committee slots its authority names. The proof's public
+/// inputs, `6 + 4H` of them as the synchronized key verifier reads them, repeat the authority: the
+/// setup binding as two 128-bit fields at `[2, 4)`, the slots at `[4, 4 + H)`, the dealer batch,
+/// the threshold-key, secret-key and key-bundle commitments, and the key commitment last.
+fn synchronized_roster(
+    committee: &[Address],
+    proof: &[u8],
+    commitment: B256,
+    authority: SynchronizedAuthority,
+) -> Result<(Vec<Address>, KeyAnchors), DecodeError> {
+    let inputs = public_inputs(proof)?;
+    let h = authority.party_ids.len();
+    let slots: Vec<usize> = authority.party_ids.iter().map(|id| *id as usize).collect();
+    let ordered = h > 0
+        && slots.windows(2).all(|pair| pair[0] < pair[1])
+        && slots.iter().all(|slot| *slot < committee.len());
+    let binding = authority.setup_binding;
+    let half = |bytes: &[u8]| B256::left_padding_from(bytes);
+    let expected: Vec<B256> = [half(&binding[..16]), half(&binding[16..])]
+        .into_iter()
+        .chain(
+            authority
+                .party_ids
+                .iter()
+                .map(|id| B256::from(U256::from(*id))),
+        )
+        .chain([authority.dealer_batch])
+        .chain(authority.threshold_keys.iter().copied())
+        .chain(authority.sk_commitments.iter().copied())
+        .chain(authority.key_bundles.iter().copied())
+        .chain([commitment])
+        .collect();
+    if !ordered || inputs.len() != 6 + 4 * h || inputs[2..] != expected[..] {
+        return Err(DecodeError::Authority);
+    }
+    let roster = slots.into_iter().map(|slot| committee[slot]).collect();
+    Ok((roster, KeyAnchors::Synchronized(authority)))
+}
+
+/// The public inputs of a key proof, `abi.encode(bytes proof, bytes32[] inputs)`.
+fn public_inputs(proof: &[u8]) -> Result<Vec<B256>, DecodeError> {
+    let (_, inputs) = <(Bytes, Vec<B256>)>::abi_decode_params(proof).map_err(|source| {
+        DecodeError::Malformed {
+            event: "CommitteeProofPublished",
+            source,
+        }
+    })?;
+    Ok(inputs)
+}
+
+/// The authority a synchronized publication logs, in the only layout this node reads (version 1):
+/// one row per roster member in each column. Another version means the contracts changed.
+fn synchronized_authority(
+    authority: ISynchronizedDkgPublication::Authority,
+) -> Result<SynchronizedAuthority, DecodeError> {
+    if authority.version != 1 {
+        return Err(DecodeError::UnknownEnum {
+            kind: "synchronized authority version",
+            value: authority.version,
+        });
+    }
+    let h = authority.partyIds.len();
+    let party_ids = authority
+        .partyIds
+        .iter()
+        .map(|id| u32::try_from(*id).map_err(|_| DecodeError::Authority))
+        .collect::<Result<_, _>>()?;
+    let columns = [
+        &authority.thresholdPkCommits,
+        &authority.skAggCommits,
+        &authority.keyBundleCommits,
+    ];
+    if columns.iter().any(|column| column.len() != h) {
+        return Err(DecodeError::Authority);
+    }
+    Ok(SynchronizedAuthority {
+        verifier: authority.verifier,
+        config: authority.cryptoConfigId,
+        setup_binding: authority.setupBinding,
+        dealer_batch: authority.dealerBatch,
+        party_ids,
+        threshold_keys: authority.thresholdPkCommits,
+        sk_commitments: authority.skAggCommits,
+        key_bundles: authority.keyBundleCommits,
+    })
 }
 
 /// `BondingRegistry` names its parameters as left-aligned ASCII in a `bytes32`.

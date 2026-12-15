@@ -14,12 +14,12 @@ use crate::{
     },
     dkg::{
         AggregatedKey, AttestationContext, DecryptionKeyMessage, DkgMessage, DkgTiming, DkgWork,
-        DkgWorkResult, FoldAttestation, KeyMessage, KeyshareMessage, NodeFold, NodeFoldMessage,
-        OwnDecryptionKey, OwnKey, OwnShares, RecipientShares, SharesMessage,
+        DkgWorkResult, FoldAttestation, KeyAnchors, KeyMessage, KeyshareMessage, NodeFold,
+        NodeFoldMessage, OwnDecryptionKey, OwnKey, OwnShares, RecipientShares, SharesMessage,
     },
     node::{
         Body, ChainEvent, ChainFact, CommitteeRequest, CryptoParams, DataRef, Effect, Fetched,
-        Input, Job, JobDone, LogPosition, PeerMessage, Signed, Signing, Work, WorkResult,
+        Input, Job, JobDone, LogPosition, PeerMessage, Protocol, Signed, Signing, Work, WorkResult,
     },
     proof::{ProofType, SignedProof, ZkProof},
     BlobRef, E3Id, UnixSecs,
@@ -402,7 +402,7 @@ pub fn key_published(block: u64, e3: E3Id, committee: Vec<Address>, roster: Vec<
             roster,
             commitment: KEY_COMMITMENT,
             compute_deadline: COMPUTE_DEADLINE,
-            anchors: Default::default(),
+            anchors: KeyAnchors::SecretShared(Default::default()),
         },
     )
 }
@@ -579,6 +579,7 @@ pub fn params(committee_size: CiphernodesCommitteeSize) -> CryptoParams {
         committee_size,
         seed: B256::repeat_byte(0x5e),
         config: B256::repeat_byte(0xcf),
+        protocol: Protocol::SecretShared,
     }
 }
 

@@ -19,7 +19,7 @@ pub use domain::{committee_hash, decryption_domain};
 
 use crate::{
     accusation::Verdict,
-    dkg::KeyAnchor,
+    dkg::{KeyAnchor, KeyAnchors},
     failover::Failover,
     node::{
         Body, CryptoParams, DataRef, Effect, Fetch, Job, PeerMessage, Purpose, Signing, Submission,
@@ -136,7 +136,7 @@ pub(crate) struct PublishedKey {
     /// The registry's committee, in its order.
     pub(crate) committee: Vec<Address>,
     pub(crate) commitment: B256,
-    pub(crate) anchors: BTreeMap<Address, KeyAnchor>,
+    pub(crate) anchors: KeyAnchors,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,7 +502,7 @@ impl Decryption {
                     committee: self.members.clone(),
                     ciphertext: blob,
                     domain,
-                    anchor: self.published.anchors.get(&member).copied(),
+                    anchor: self.published.anchors.of(&member),
                     message: Box::new(message),
                 }))
             })
