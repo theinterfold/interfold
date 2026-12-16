@@ -481,6 +481,44 @@ pub(crate) mod tests {
         encode_lbfv_key_envelope(&public_key.to_bytes(), &rlk.to_bytes(), preset)
     }
 
+    /// Two committees' envelopes on the insecure l-BFV preset. The SDK proof tests (`packages/
+    /// interfold-sdk`) encrypt to one and check the proof against both.
+    const SDK_FIXTURES: [(&str, &[u8]); 2] = [
+        (
+            "lbfv-envelope-a.bin",
+            include_bytes!("../tests/fixtures/lbfv-envelope-a.bin"),
+        ),
+        (
+            "lbfv-envelope-b.bin",
+            include_bytes!("../tests/fixtures/lbfv-envelope-b.bin"),
+        ),
+    ];
+
+    /// Rewrite the SDK fixtures with two new committees.
+    /// Run `cargo test -p e3-bfv-client --lib write_sdk_envelope_fixtures -- --ignored`.
+    #[test]
+    #[ignore = "rewrites the SDK test fixtures"]
+    fn write_sdk_envelope_fixtures() -> Result<()> {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        std::fs::create_dir_all(&directory)?;
+        for (name, _) in SDK_FIXTURES {
+            std::fs::write(directory.join(name), envelope()?)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sdk_envelope_fixtures_are_valid_and_distinct() -> Result<()> {
+        let preset = BfvPreset::InsecureThresholdLbfv;
+        let commitments = SDK_FIXTURES
+            .iter()
+            .map(|(_, bytes)| Ok(inspect_lbfv_key_envelope(bytes, preset)?.0))
+            .collect::<Result<Vec<_>>>()?;
+        assert_ne!(commitments[0].envelope, commitments[1].envelope);
+        assert_ne!(commitments[0].public_key, commitments[1].public_key);
+        Ok(())
+    }
+
     #[test]
     fn envelope_round_trips_and_validates() -> Result<()> {
         let envelope = envelope()?;
