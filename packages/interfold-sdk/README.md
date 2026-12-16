@@ -434,14 +434,19 @@ await sdk.onInterfoldEvent(
 
 The assembler bounds its memory with two limits. Each is a constructor parameter, in this order:
 
-| Limit          | Default                                             | Meaning                                                                                                                                                                                             |
-| -------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tracked E3s    | `DEFAULT_MAX_TRACKED_COMMITTEE_KEYS` (128)          | The least recently used E3 is evicted first.                                                                                                                                                        |
-| Buffered bytes | `DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES` (64 MiB) | Chunk bytes held in incomplete keys. At least `MAX_COMMITTEE_PUBLIC_KEY_BYTES` (16 MiB). A full buffer evicts older E3s first, then drops the incoming chunk without marking the candidate invalid. |
+| Limit          | Default                                             | Meaning                                                                                                                                                                                                                                                   |
+| -------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tracked E3s    | `DEFAULT_MAX_TRACKED_COMMITTEE_KEYS` (128)          | The least recently used E3 is evicted first.                                                                                                                                                                                                              |
+| Buffered bytes | `DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES` (64 MiB) | Chunk bytes held in incomplete keys. At least `MAX_COMMITTEE_PUBLIC_KEY_BYTES` (16 MiB). A full buffer evicts older E3s first, then candidates of the same E3 that hold fewer bytes, then drops the incoming chunk without marking the candidate invalid. |
 
 The assembler keeps one candidate per publisher. It tracks at most as many candidates for an E3 as
 the E3 has committee members: the `nodes` list that every chunk event carries. The limit is not
 configurable. It fits a 19-member l-BFV committee and a 45-member trBFV committee.
+
+When several publishers stream the same key at once and the buffer is full, the assembler keeps the
+candidate that holds the most bytes (the one that started first, on a tie) and evicts the candidates
+that hold fewer. At least one candidate can always finish, because the buffer holds at least one
+complete key.
 
 `bufferedByteLength` reports the bytes currently held. `clear(e3Id)` releases an E3 and makes the
 assembler ignore its later chunks, so other publishers' chunks of the same key are not buffered
