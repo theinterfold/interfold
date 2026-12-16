@@ -222,10 +222,11 @@ The runs used `cargo test --release` directly, not `pnpm bench:circuits protocol
 directories have no `benchmark_run_meta.json` or protocol results, and `report` treats them as
 incomplete. Apple M5 Ultra (30 cores, 256 GiB), Nargo `1.0.0-rc.3`, bb `6.0.0`, proof jobs serial.
 The host also ran unrelated low-priority fuzzing and, at times, another of these runs, so read
-timings as single observations, not latency bounds. Peak RSS is the `/usr/bin/time` maximum for the
-whole test process tree.
+timings as single observations, not latency bounds. "Max RSS" is the `/usr/bin/time -l` maximum
+resident set size: the largest single process in the test's tree, not their simultaneous sum, so a
+host needs more than this figure.
 
-| Run                                                                        | Source  | Compile + keys | C0–C4 leaves | Joins, C5 and publication | Ciphertext → plaintext | Actor run | Peak RSS |
+| Run                                                                        | Source  | Compile + keys | C0–C4 leaves | Joins, C5 and publication | Ciphertext → plaintext | Actor run |  Max RSS |
 | -------------------------------------------------------------------------- | ------- | -------------: | -----------: | ------------------------: | ---------------------: | --------: | -------: |
 | [Minimum, degree 64](results_x3_insecure_minimum/integration_summary.json) | #2620   |           41 s |         13 s |                      88 s |                   10 s |     111 s | 10.8 GiB |
 | [Small, degree 64](results_x3_insecure_small/integration_summary.json)     | #2620   |          107 s |        563 s |                   5,588 s |                   96 s |   6,254 s | 23.5 GiB |
