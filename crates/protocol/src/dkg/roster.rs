@@ -4,12 +4,15 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
-//! The H-roster: the dealers whose shares every member sums into its decryption key. The roster
-//! aggregator's turn runs from when any H members are mutually ready, so every member's clock for
-//! it starts within a gossip delay of the others'. The aggregator proposes a usable roster another
-//! member already proposed, or else the first H mutually ready dealers its own report names, and
-//! each member accepts the supported roster of the lowest proposer that is not later than the
-//! current aggregator. Acceptance starts C4, which fixes the roster.
+//! The H-roster: the dealers whose shares every member sums into its decryption key. A roster is
+//! usable when its dealers are live and every dealer's Ready report, and this node's own, names all
+//! of it: members that hold the same reports and chain facts judge it alike, whoever proposed it.
+//! The roster aggregator's turn runs from when any H members are mutually ready, so every member's
+//! clock for it starts within `DELIVERY` of the others'. The aggregator proposes a usable roster
+//! another member already proposed, or else the first H mutually ready dealers its own report
+//! names; an aggregator after the committee's first member chooses one of its own only once its
+//! turn has run `HANDOVER`. Each member accepts the usable roster of the lowest proposer that is
+//! not later than the current aggregator. Acceptance starts C4, which fixes the roster.
 
 use super::{Dealer, Dkg, DkgMessage, Phase};
 use crate::{
@@ -25,10 +28,15 @@ use std::collections::BTreeMap;
 /// a usable roster.
 const ROSTER_BUDGET: UnixSecs = 10 * 60;
 
-/// How long a roster takes to reach every member, with how far apart members' clocks for a turn
-/// start: an aggregator chooses no roster of its own this close to its turn's end, so the next
-/// aggregator holds the one it chose before its own turn starts.
-const HANDOVER_MARGIN: UnixSecs = 60;
+/// The longest a message takes to reach every member, with how far apart members' clocks are.
+/// Members agree on one roster while the network keeps to it; beyond it they can fix different
+/// rosters, and the DKG fails at its deadline without a key.
+const DELIVERY: UnixSecs = 30;
+
+/// How long an aggregator after the committee's first member waits into its turn before it
+/// chooses a roster of its own: members' clocks for the turn start up to one `DELIVERY` apart, and
+/// a roster the earlier aggregator chose at the end of its own turn takes up to one more to arrive.
+const HANDOVER: UnixSecs = 2 * DELIVERY;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Rosters {
@@ -36,6 +44,8 @@ pub(super) struct Rosters {
     proposed: BTreeMap<Address, Vec<Dealer>>,
     accepted: Option<Accepted>,
     failover: Failover,
+    /// The end of the last handover wait this node passed; a later turn's wait is a new one.
+    waited: Option<UnixSecs>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +60,7 @@ impl Default for Rosters {
             proposed: BTreeMap::new(),
             accepted: None,
             failover: Failover::new(ROSTER_BUDGET),
+            waited: None,
         }
     }
 }
@@ -75,8 +86,7 @@ impl Dkg {
                 .iter()
                 .all(|dealer| self.is_member(dealer.member) && self.is_live(&dealer.member));
         let held = self.rosters.proposed.get(&proposer);
-        let replaces =
-            held.is_none_or(|held| held.as_slice() != dealers && !self.is_usable(proposer, held));
+        let replaces = held.is_none_or(|held| held.as_slice() != dealers && !self.is_usable(held));
         well_formed && replaces
     }
 
@@ -95,8 +105,8 @@ impl Dkg {
         let held_usable = self
             .rosters
             .proposed
-            .iter()
-            .any(|(proposer, roster)| self.is_usable(*proposer, roster));
+            .values()
+            .any(|roster| self.is_usable(roster));
         if self.rosters.accepted.is_none() && (ready || held_usable) {
             self.rosters
                 .failover
@@ -116,31 +126,44 @@ impl Dkg {
     }
 
     /// What this node proposes now as the aggregator: once, and only a roster it can accept
-    /// itself. A usable roster another member proposed goes again, the lowest proposer's first: a
-    /// later member proposes only once its clock ended this node's turn, and another roster would
-    /// leave the members with two. Otherwise it chooses the first H mutually ready dealers its own
-    /// report names, while its turn has more than `HANDOVER_MARGIN` left.
+    /// itself. A usable roster another member proposed goes again, the lowest proposer's first: some
+    /// members may have fixed it already, and another roster would leave the members with two.
+    /// Otherwise it chooses the first H mutually ready dealers its own report names, once its
+    /// handover wait is over.
     fn roster_to_propose(&self, now: UnixSecs) -> Option<Vec<Dealer>> {
-        let failover = &self.rosters.failover;
-        let proposes = failover.aggregator(&self.members, &self.expelled) == Some(self.me)
-            && self.rosters.accepted.is_none()
-            && !self.rosters.proposed.contains_key(&self.me);
-        if !proposes {
+        if !self.proposes_roster() {
             return None;
         }
         let held = self
             .rosters
             .proposed
-            .iter()
-            .find(|(proposer, roster)| self.is_usable(**proposer, roster));
-        if let Some((_, roster)) = held {
+            .values()
+            .find(|roster| self.is_usable(roster));
+        if let Some(roster) = held {
             return Some(roster.clone());
         }
-        let in_time = failover
-            .next_deadline()
-            .is_none_or(|end| now.saturating_add(HANDOVER_MARGIN) < end);
-        let own = self.ready.get(&self.me).filter(|_| in_time)?;
+        let waited = self.handover_wait().is_none_or(|until| now >= until);
+        let own = self.ready.get(&self.me).filter(|_| waited)?;
         self.select_ready_roster(Some(own))
+    }
+
+    /// Whether this node is the aggregator and has yet to propose.
+    fn proposes_roster(&self) -> bool {
+        let failover = &self.rosters.failover;
+        failover.aggregator(&self.members, &self.expelled) == Some(self.me)
+            && self.rosters.accepted.is_none()
+            && !self.rosters.proposed.contains_key(&self.me)
+    }
+
+    /// Until when this node, as an aggregator after the committee's first member, waits before it
+    /// chooses a roster of its own: `HANDOVER` into its turn, so a roster an earlier aggregator
+    /// chose by the end of its own turn reaches it first. A turn that ran its whole budget waited.
+    fn handover_wait(&self) -> Option<UnixSecs> {
+        if !self.proposes_roster() || self.members.first() == Some(&self.me) {
+            return None;
+        }
+        let started = self.rosters.failover.turn_started()?;
+        Some(started.saturating_add(HANDOVER))
     }
 
     /// `member` proposes no roster for the others any more; whether this is news.
@@ -155,14 +178,25 @@ impl Dkg {
         self.rosters
             .failover
             .pass_deadlines(now, &self.members, &self.expelled);
+        if let Some(until) = self.handover_wait().filter(|until| now >= *until) {
+            self.rosters.waited = Some(until);
+        }
         self.advance_roster(now)
     }
 
     pub(super) fn roster_deadline(&self) -> Option<UnixSecs> {
-        match self.rosters.accepted {
-            Some(_) => None,
-            None => self.rosters.failover.next_deadline(),
+        if self.rosters.accepted.is_some() {
+            return None;
         }
+        let wait = self
+            .handover_wait()
+            .filter(|until| self.rosters.waited != Some(*until));
+        self.rosters
+            .failover
+            .next_deadline()
+            .into_iter()
+            .chain(wait)
+            .min()
     }
 
     fn accept_best_roster(&mut self) -> Vec<Effect> {
@@ -177,9 +211,7 @@ impl Dkg {
             .rosters
             .proposed
             .iter()
-            .find(|(proposer, roster)| {
-                **proposer <= aggregator && self.is_usable(**proposer, roster)
-            })
+            .find(|(proposer, roster)| **proposer <= aggregator && self.is_usable(roster))
             .map(|(proposer, roster)| Accepted {
                 proposer: *proposer,
                 dealers: roster.clone(),
@@ -198,21 +230,19 @@ impl Dkg {
         effects
     }
 
-    /// A roster is usable when no member of it is expelled and it is supported: this node's
-    /// Ready report, the proposer's, and every held report of a selected dealer contain it.
-    fn is_usable(&self, proposer: Address, roster: &[Dealer]) -> bool {
+    /// A roster is usable when no dealer of it is expelled, and this node's Ready report and every
+    /// dealer's name all of it: every dealer can then make its C4 for it. Who proposed it does not
+    /// count, so members holding the same reports and chain facts judge it alike.
+    fn is_usable(&self, roster: &[Dealer]) -> bool {
         let contains = |member: &Address| {
             self.ready
                 .get(member)
                 .is_some_and(|ready| roster.iter().all(|dealer| ready.contains(dealer)))
         };
-        self.is_live(&proposer)
-            && roster.iter().all(|dealer| self.is_live(&dealer.member))
-            && contains(&self.me)
-            && contains(&proposer)
+        contains(&self.me)
             && roster
                 .iter()
-                .all(|dealer| !self.ready.contains_key(&dealer.member) || contains(&dealer.member))
+                .all(|dealer| self.is_live(&dealer.member) && contains(&dealer.member))
     }
 
     /// The first H live reporters, in committee order, whose reports all name each other's own

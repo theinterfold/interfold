@@ -99,6 +99,12 @@ impl Failover {
         self.round.as_ref()?.deadline
     }
 
+    /// When the current aggregator's turn started, while the turn has an end.
+    pub(crate) fn turn_started(&self) -> Option<UnixSecs> {
+        let deadline = self.round.as_ref()?.deadline?;
+        Some(deadline.saturating_sub(self.budget))
+    }
+
     fn start_round(&mut self, now: UnixSecs, members: &[Address], expelled: &BTreeSet<Address>) {
         self.round = self.aggregator(members, expelled).map(|aggregator| Round {
             aggregator,

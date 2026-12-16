@@ -7,12 +7,24 @@
 use super::*;
 use crate::{
     accusation::{accusation_id, AccusationMessage, AccusationWorkResult, SignedVote, Vote},
-    node::{ChainFact, JobDone, WorkResult},
+    node::{ChainFact, JobDone, Note, Noted, WorkResult},
     proof::{ProofType, SignedProof},
 };
 use alloy_primitives::B256;
 
 const ROSTER_BUDGET: u64 = 600;
+const HANDOVER: u64 = 60;
+
+/// The proposer of the roster a step accepted, as the operator reads it.
+fn accepted_from(effects: &[Effect]) -> Option<Address> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Note(Note {
+            event: Noted::RosterAccepted { proposer, .. },
+            ..
+        }) => Some(*proposer),
+        _ => None,
+    })
+}
 
 fn rosters_sent(effects: &[Effect]) -> Vec<Vec<Address>> {
     effects
@@ -96,7 +108,8 @@ fn a_silent_aggregator_s_budget_runs_from_the_first_mutually_ready_reports() {
         node.step(late, shares_from(e3(1), dealer, second));
         node.step(late, shares_checked(e3(1), dealer, true));
     }
-    let effects = node.step(NOW + ROSTER_BUDGET, Input::Tick);
+    node.step(NOW + ROSTER_BUDGET, Input::Tick);
+    let effects = node.step(NOW + ROSTER_BUDGET + HANDOVER, Input::Tick);
     assert_eq!(rosters_sent(&effects), vec![members(&[first, third])]);
 }
 
@@ -118,7 +131,8 @@ fn a_node_still_dealing_starts_the_aggregator_s_budget() {
         node.step(late, shares_from(e3(1), dealer, second));
         node.step(late, shares_checked(e3(1), dealer, true));
     }
-    let effects = node.step(NOW + ROSTER_BUDGET, Input::Tick);
+    node.step(NOW + ROSTER_BUDGET, Input::Tick);
+    let effects = node.step(NOW + ROSTER_BUDGET + HANDOVER, Input::Tick);
     assert_eq!(rosters_sent(&effects), vec![members(&[first, third])]);
 }
 
@@ -135,30 +149,118 @@ fn an_aggregator_carries_on_the_roster_a_later_member_proposed() {
     node.step(SHARE_CHECKPOINT, Input::Tick);
     let at = SHARE_CHECKPOINT + 500;
     node.step(at, ready(second, &[first, second, third], first));
+    node.step(at, ready(third, &[first, third], first));
     let mut effects = node.step(at + 100, roster(second, &[first, third], first));
     effects.extend(node.step(at + 110, shares_checked(e3(1), second, true)));
     assert_eq!(rosters_sent(&effects), vec![members(&[first, third])]);
     assert_eq!(accepted(&node), Some(members(&[first, third])));
 }
 
-/// An aggregator chooses no roster of its own in the last minute of its turn: one chosen then
-/// could reach the next aggregator after that one's turn started, and the members would hold two.
+/// The committee's first member has no aggregator before it, so it chooses a roster up to the
+/// last second of its turn: a margin there could leave a last turn with no roster at all.
 #[test]
-fn an_aggregator_chooses_no_roster_at_the_end_of_its_turn() {
+fn the_first_aggregator_chooses_until_its_turn_ends() {
     let [first, second, third] = ordered();
     let mut node = dealt(first);
     node.step(NOW, ready(second, &[second, third], first));
     node.step(NOW, ready(third, &[second, third], first));
-    let late = NOW + ROSTER_BUDGET - 60;
+    let last = NOW + ROSTER_BUDGET - 1;
     let mut effects = Vec::new();
     for dealer in [second, third] {
-        effects.extend(node.step(late, shares_from(e3(1), dealer, first)));
-        effects.extend(node.step(late, shares_checked(e3(1), dealer, true)));
+        effects.extend(node.step(last, shares_from(e3(1), dealer, first)));
+        effects.extend(node.step(last, shares_checked(e3(1), dealer, true)));
     }
-    assert!(rosters_sent(&effects).is_empty(), "{effects:?}");
+    assert_eq!(rosters_sent(&effects), vec![members(&[second, third])]);
+}
+
+/// The second member's clock started first: the first member's turn ends for it a moment before
+/// the roster the first chose at the end of that turn arrives. It waits into its own turn before it
+/// chooses, so it carries that roster on and the members hold one.
+#[test]
+fn a_later_aggregator_waits_for_the_roster_an_earlier_one_chose() {
+    let [first, second, third] = ordered();
+    let mut node = verified_all(second);
+    node.step(NOW, ready(third, &[first, second, third], second));
+    let effects = node.step(NOW + ROSTER_BUDGET, Input::Tick);
+    assert!(rosters_sent(&effects).is_empty(), "its turn just started");
+    let arrives = NOW + ROSTER_BUDGET + 1;
+    node.step(arrives, ready(first, &[first, second], second));
+    let effects = node.step(arrives, roster(first, &[first, second], second));
+    assert_eq!(rosters_sent(&effects), vec![members(&[first, second])]);
+    assert_eq!(accepted(&node), Some(members(&[first, second])));
+}
+
+/// With no roster from before, a later aggregator chooses its own once its wait is over, and the
+/// node wakes for it.
+#[test]
+fn a_later_aggregator_chooses_its_own_roster_once_its_wait_is_over() {
+    let [first, second, third] = ordered();
+    let mut node = verified_all(second);
+    node.step(NOW, ready(third, &[first, second, third], second));
+    // A re-send at the half-minute mark, so none falls due as the wait ends.
+    node.step(NOW + 30, Input::Tick);
     node.step(NOW + ROSTER_BUDGET, Input::Tick);
-    node.step(NOW + ROSTER_BUDGET, roster(second, &[second, third], first));
-    assert_eq!(accepted(&node), Some(members(&[second, third])));
+    let chooses = NOW + ROSTER_BUDGET + HANDOVER;
+    assert_eq!(node.next_deadline(), Some(chooses));
+    let effects = node.step(chooses - 1, Input::Tick);
+    assert!(rosters_sent(&effects).is_empty());
+    let effects = node.step(chooses, Input::Tick);
+    assert_eq!(rosters_sent(&effects), vec![members(&[second, third])]);
+}
+
+/// A wait that ends while the node has no roster to choose wakes it once, not at every step after.
+#[test]
+fn a_wait_that_ends_without_a_roster_wakes_the_node_once() {
+    let [first, second, third] = ordered();
+    let mut node = dealt(second);
+    node.step(NOW, ready(first, &[first, third], second));
+    node.step(NOW, ready(third, &[first, third], second));
+    // A re-send at the half-minute mark, so none falls due as the wait ends.
+    node.step(NOW + 30, Input::Tick);
+    node.step(NOW + ROSTER_BUDGET, Input::Tick);
+    let ends = NOW + ROSTER_BUDGET + HANDOVER;
+    assert_eq!(node.next_deadline(), Some(ends));
+    let effects = node.step(ends, Input::Tick);
+    assert!(
+        rosters_sent(&effects).is_empty(),
+        "its own report is not out"
+    );
+    assert!(node.next_deadline().is_some_and(|next| next > ends));
+}
+
+/// A roster's proposer gives it nothing: one from a member outside it counts without that member's
+/// report, and still counts once the chain expels that member, so the members that fixed it and
+/// the next aggregator agree.
+#[test]
+fn a_roster_counts_whoever_proposed_it() {
+    let [first, second, third] = ordered();
+    let mut node = verified_all(second);
+    node.step(NOW, roster(first, &[second, third], second));
+    let effects = node.step(NOW, ready(third, &[second, third], second));
+    assert_eq!(accepted_from(&effects), Some(address(first)));
+
+    let mut node = verified_all(second);
+    node.step(NOW, roster(first, &[second, third], second));
+    let expelled = ChainFact::MemberExpelled {
+        e3: e3(1),
+        member: address(first),
+    };
+    node.step(NOW + 10, chain(12, expelled));
+    let effects = node.step(NOW + 20, ready(third, &[second, third], second));
+    assert_eq!(rosters_sent(&effects), vec![members(&[second, third])]);
+    assert_eq!(accepted_from(&effects), Some(address(first)));
+}
+
+/// Every dealer's own report must name the roster: a roster another member proposed before one of
+/// its dealers reported is neither carried on nor accepted, as that dealer may never support it.
+#[test]
+fn a_roster_needs_the_report_of_every_dealer_in_it() {
+    let [first, second, third] = ordered();
+    let mut node = verified_all(first);
+    node.step(NOW, roster(third, &[second, third], first));
+    let effects = node.step(NOW, ready(third, &[first, second, third], first));
+    assert_eq!(rosters_sent(&effects), vec![members(&[first, third])]);
+    assert_eq!(accepted(&node), Some(members(&[first, third])));
 }
 
 #[test]
@@ -312,6 +414,7 @@ fn a_received_roster_that_names_a_convicted_member_is_accepted() {
     let [first, second, third] = ordered();
     let mut node = accusing(second);
     convict(&mut node, second, third, first);
+    node.step(NOW, ready(third, &[second, third], second));
     node.step(NOW, roster(first, &[second, third], second));
     node.step(NOW, ready(first, &[first, second, third], second));
     assert_eq!(accepted(&node), Some(members(&[second, third])));

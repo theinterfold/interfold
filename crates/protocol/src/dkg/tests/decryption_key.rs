@@ -181,7 +181,9 @@ fn small_roster_member(sent: usize, valid: usize) -> (Node, Vec<u64>) {
     let dealers: Vec<u64> = roster_others.iter().copied().chain([ME]).collect();
     let proposer = operators[0];
     assert_ne!(proposer, ME, "another member proposes the roster");
-    node.step(NOW, ready(proposer, &operators, ME));
+    for n in &roster_others {
+        node.step(NOW, ready(*n, &operators, ME));
+    }
     node.step(NOW, roster(proposer, &dealers, ME));
     assert_eq!(accepted(&node), Some(members(&dealers)));
     let effects = node.step(NOW, decryption_key_made(e3(1), own_decryption_key(0xd4)));
