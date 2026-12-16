@@ -506,6 +506,98 @@ fn replay_defers_and_restores_each_lbfv_proof_instance_independently() {
     }
 }
 
+fn lbfv_voting(me: &PrivateKeySigner, accused: &PrivateKeySigner) -> AccusationVoting {
+    let committee = vec![me.address(), accused.address(), signer(3).address()];
+    let mut voting = voting_with(me, committee, 1, 2);
+    voting.params_profile = e3_fhe_params::BfvProfile::SsInsecureLbfv;
+    voting
+}
+
+fn published_instances(actions: &[VoteAction]) -> Vec<u32> {
+    actions
+        .iter()
+        .filter_map(|action| match action {
+            VoteAction::PublishAccusation { accusation, .. } => Some(accusation.proof_instance),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_row_proof_with_an_invalid_row_index_is_accused_under_the_row_independent_instance() {
+    let me = signer(1);
+    let accused = signer(2);
+    let mut voting = lbfv_voting(&me, &accused);
+    // The test signals carry no valid `row_index`, so the proof has no row to name.
+    let failure = proof_failure(&accused, 1, ProofType::LbfvPkGeneration);
+    let actions = voting.on_local_proof_failure(failure.clone(), &ctx());
+    assert_eq!(published_instances(&actions), vec![0]);
+    let key = (
+        accused.address(),
+        ProofIdentity {
+            proof_type: ProofType::LbfvPkGeneration,
+            instance: 0,
+        },
+    );
+    assert!(voting.accused_proofs.contains(&key));
+    assert_eq!(voting.received_data[&key].data_hash, failure.data_hash);
+}
+
+#[test]
+fn a_commitment_violation_with_an_out_of_range_instance_is_accused() {
+    let me = signer(1);
+    let accused = signer(2);
+    let mut voting = lbfv_voting(&me, &accused);
+    let e3_id = voting.e3_id.clone();
+    let violation = |proof_type, proof_instance| LbfvCommitmentConsistencyViolation {
+        e3_id: e3_id.clone(),
+        accused_party_id: 1,
+        accused_address: accused.address(),
+        proof_type,
+        proof_instance,
+        data_hash: [7; 32],
+        evidence: Bytes::from(vec![7]),
+    };
+    let actions =
+        voting.on_consistency_violation(violation(ProofType::LbfvPkGeneration, 1_000), &ctx());
+    assert_eq!(published_instances(&actions), vec![0]);
+    // A proof type with one instance cannot name another one either.
+    let actions = voting.on_consistency_violation(violation(ProofType::C5PkAggregation, 3), &ctx());
+    assert_eq!(published_instances(&actions), vec![0]);
+}
+
+#[test]
+fn the_accused_instance_comes_from_the_signed_proof_row() {
+    let me = signer(1);
+    let accused = signer(2);
+    let voting = lbfv_voting(&me, &accused);
+    let field = e3_zk_config::FIELD_BYTE_LEN;
+    let proof = |circuit, row: u8| {
+        let mut signals = vec![0u8; 10 * field];
+        signals[6 * field - 1] = row;
+        Proof::new(
+            circuit,
+            ArcBytes::from_bytes(&[1]),
+            ArcBytes::from_bytes(&signals),
+        )
+    };
+    let instance = |proof_type, proof: &Proof| {
+        voting
+            .accusation_identity(proof_type, proof)
+            .map(|identity| identity.instance)
+    };
+    let valid = proof(e3_events::CircuitName::RlkAggregation, 1);
+    assert_eq!(instance(ProofType::RlkAggregation, &valid), Some(1));
+    // A relabelled instance differs from the derived one, so a forwarded proof with it is refused.
+    assert_ne!(instance(ProofType::RlkAggregation, &valid), Some(0));
+    // A row outside the preset falls to the row-independent instance.
+    let out_of_range = proof(e3_events::CircuitName::RlkAggregation, 200);
+    assert_eq!(instance(ProofType::RlkAggregation, &out_of_range), Some(0));
+    // A circuit that does not belong to the proof type names no identity.
+    let wrong_circuit = proof(e3_events::CircuitName::PkAggregation, 1);
+    assert_eq!(instance(ProofType::RlkAggregation, &wrong_circuit), None);
+}
+
 /// A held failure is skipped only when this node has voted on the matching peer accusation. A peer
 /// accusation that still waits for this node's re-verification does not stop this node from
 /// accusing at `EffectsEnabled`.
