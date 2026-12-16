@@ -426,7 +426,8 @@ struct Waiting {
     results: Vec<Deferred>,
 }
 
-/// A result of the node's work, with what its effect served if the start saw it go.
+/// A result of the node's work, with what its effect served; none once the start found that work
+/// ended, as when it stopped with its result already on the way.
 struct Deferred {
     key: EffectKey,
     owing: Option<Owing>,
@@ -500,7 +501,7 @@ impl Start {
         waiting.results.retain(|Deferred { key, owing, .. }| {
             let keep = owing
                 .as_ref()
-                .is_none_or(|owing| effects::owed_now(machine, owing));
+                .is_some_and(|owing| effects::owed_now(machine, owing));
             if !keep {
                 done.push(*key);
             }

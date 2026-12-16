@@ -678,7 +678,8 @@ fn a_signature_is_held_through_the_start() {
 }
 
 /// A result waits for the catch-up only while its work is owed: one whose E3 the machine no longer
-/// holds is done at once, so a long start does not pile up results.
+/// holds is done at once, also one that comes after the start found its work ended, so a long
+/// start does not pile up results.
 #[test]
 fn a_result_whose_work_ended_does_not_wait_for_the_catch_up() {
     use e3_protocol::{
@@ -686,16 +687,28 @@ fn a_result_whose_work_ended_does_not_wait_for_the_catch_up() {
         testing::{address, ciphertext_fetched, e3, CIPHERTEXT_DATA, ME},
     };
     let mut start = Start::new();
-    let key = EffectKey { seq: 1, index: 0 };
+    let (key, late) = (
+        EffectKey { seq: 1, index: 0 },
+        EffectKey { seq: 1, index: 1 },
+    );
     let fetch = Effect::Fetch(Fetch {
         e3: e3(1),
         data: CIPHERTEXT_DATA,
     });
-    assert_eq!(start.pass(vec![Pending { key, effect: fetch }]).len(), 1);
+    let fetches = [key, late].map(|key| Pending {
+        key,
+        effect: fetch.clone(),
+    });
+    assert_eq!(start.pass(Vec::from(fetches)).len(), 2);
+    let machine = Node::new(address(ME));
     assert!(start
         .defer(Event::Result(key, ciphertext_fetched(e3(1))))
         .is_none());
-    assert_eq!(start.judge(&Node::new(address(ME))), vec![key]);
+    assert_eq!(start.judge(&machine), vec![key]);
+    assert!(start
+        .defer(Event::Result(late, ciphertext_fetched(e3(1))))
+        .is_none());
+    assert_eq!(start.judge(&machine), vec![late]);
 }
 
 /// A chain node that answers but never confirms the block the node needs holds the start up as
