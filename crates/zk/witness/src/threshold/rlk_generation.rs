@@ -190,6 +190,7 @@ impl RlkGenerationAdapter {
         let error_d2 = &witness.errors_d2[row];
         validate_fhe_poly_context(error_d0, &self.context, "RLK e0 component")?;
         validate_fhe_poly_context(error_d2, &self.context, "RLK e2 component")?;
+        self.validate_reference_strings(share)?;
 
         let moduli = self.params.moduli();
         let degree = self.params.degree();
@@ -599,6 +600,51 @@ mod tests {
             let error = adapter
                 .share_row_components(3, &share)
                 .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        Ok(())
+    }
+
+    /// `row_data` must refuse a share on a foreign URS or CRS before it produces any row data.
+    #[test]
+    fn row_data_rejects_a_share_on_another_reference_string() -> Result<(), WitnessError> {
+        let mut rng = rng();
+        let params = small_params()?;
+        let crp_d1 = CommonRandomPolyVec::new(&params, &mut rng)?;
+        let crp_a = CommonRandomPolyVec::new(&params, &mut rng)?;
+        let foreign = CommonRandomPolyVec::new(&params, &mut rng)?;
+        let adapter = RlkGenerationAdapter::from_rows(&params, &crp_d1, &crp_a)?;
+        let secret_key = SecretKey::random(&params, &mut rng);
+        let committee = CiphernodesCommitteeSize::Minimum.values();
+        let row_data = |d1: &CommonRandomPolyVec, a: &CommonRandomPolyVec| {
+            let (share, witness) = RelinKeyShare::contribute_with_crp_and_witness(
+                &secret_key,
+                d1,
+                a,
+                0,
+                0,
+                &mut rand::rng(),
+            )?;
+            adapter.row_data(
+                committee.clone(),
+                sample_lbfv_proof_domain(),
+                0,
+                1,
+                &secret_key,
+                &share,
+                &witness,
+            )
+        };
+
+        assert!(row_data(&crp_d1, &crp_a).is_ok());
+        for (d1, a, expected) in [
+            (&foreign, &crp_a, "RLK d1 row 0 does not match"),
+            (&crp_d1, &foreign, "RLK a row 0 does not match"),
+        ] {
+            let error = row_data(d1, a)
+                .err()
+                .expect("foreign reference")
                 .to_string();
             assert!(error.contains(expected), "{error}");
         }
