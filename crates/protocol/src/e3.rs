@@ -79,7 +79,7 @@ struct Fetching {
 }
 
 /// Where this node is in the selection of the request's committee.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Selection {
     /// The registry has not accepted the request's randomness.
     Unseeded,
@@ -92,6 +92,12 @@ enum Selection {
     /// The node submitted its ticket. An eligibility read still out no longer matters: no rank
     /// changes a submitted ticket.
     Ticketed(Ticket),
+    /// The answer came while the node was behind the chain: it ranks with it at the catch-up,
+    /// against every fact the chain logged, such as an E3 that failed and gave a ticket back.
+    Answered {
+        seed: CommitteeSeed,
+        eligible: Option<BTreeSet<Address>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,7 +230,7 @@ impl E3 {
     pub(crate) fn seeded(&mut self, seed: CommitteeSeed) {
         let deadline = seed.deadline + self.request.dkg_window;
         self.deadlines.insert(Stage::Requested, deadline);
-        if let Selection::Unseeded | Selection::Seeded(_) = self.selection {
+        if let Selection::Unseeded | Selection::Seeded(_) = &self.selection {
             self.selection = Selection::Seeded(seed);
         }
     }
@@ -463,7 +469,7 @@ impl E3 {
     /// Whether the node starts to wait for which operators may hold a seat: it ranks with `seed`
     /// once it knows, or at `by` without knowing. A wait under way goes on as it was.
     pub(crate) fn await_eligibility(&mut self, seed: CommitteeSeed, by: UnixSecs) -> bool {
-        let waits = matches!(self.selection, Selection::Unseeded | Selection::Seeded(_));
+        let waits = matches!(&self.selection, Selection::Unseeded | Selection::Seeded(_));
         if waits {
             self.selection = Selection::Reading { seed, by };
         }
@@ -477,6 +483,23 @@ impl E3 {
         };
         self.selection = Selection::Seeded(seed);
         Some(seed)
+    }
+
+    /// Keeps the answer that came while the node is behind the chain, for the catch-up.
+    pub(crate) fn hold_answer(&mut self, eligible: Option<BTreeSet<Address>>) {
+        if let Selection::Reading { seed, .. } = self.selection {
+            self.selection = Selection::Answered { seed, eligible };
+        }
+    }
+
+    /// The seed and the answer to rank with at the catch-up, if an answer waited for it.
+    pub(crate) fn held_answer(&mut self) -> Option<(CommitteeSeed, Option<BTreeSet<Address>>)> {
+        let Selection::Answered { seed, eligible } = &self.selection else {
+            return None;
+        };
+        let held = (*seed, eligible.clone());
+        self.selection = Selection::Seeded(*seed);
+        Some(held)
     }
 
     /// The seed to rank with once the answer is late.
@@ -502,8 +525,10 @@ impl E3 {
 
     /// The request's seed while this node holds no ticket, to rank with when its standing changes.
     pub(crate) fn seed_without_ticket(&self) -> Option<CommitteeSeed> {
-        match self.selection {
-            Selection::Seeded(seed) | Selection::Reading { seed, .. } => Some(seed),
+        match &self.selection {
+            Selection::Seeded(seed)
+            | Selection::Reading { seed, .. }
+            | Selection::Answered { seed, .. } => Some(*seed),
             Selection::Unseeded | Selection::Ticketed(_) => None,
         }
     }
@@ -625,7 +650,7 @@ impl E3 {
                     .accusations
                     .as_ref()
                     .is_some_and(|cases| cases.own_vote_counts(ballot)),
-                Some(Serves::Duty(duty)) => self.open(*duty).is_some(),
+                Some(Serves::Duty(duty)) => self.made_call_open(*duty),
             }
     }
 
@@ -967,8 +992,8 @@ impl E3 {
         let work = self.running().then(|| {
             let dkg = self.dkg.as_ref().and_then(Dkg::next_deadline);
             let decryption = self.decryption.as_ref().and_then(Decryption::next_deadline);
-            let reading = match self.selection {
-                Selection::Reading { by, .. } => Some(by),
+            let reading = match &self.selection {
+                Selection::Reading { by, .. } => Some(*by),
                 _ => None,
             };
             dkg.into_iter()
@@ -1015,7 +1040,7 @@ impl E3 {
     /// is for, and the node's place among those that can make it.
     fn open(&self, duty: Duty) -> Option<(Stage, UnixSecs, u64)> {
         Some(match duty {
-            Duty::Finalize => match self.selection {
+            Duty::Finalize => match &self.selection {
                 Selection::Ticketed(ticket) if self.stage == Stage::Requested => {
                     (Stage::Requested, ticket.deadline, ticket.rank as u64)
                 }
@@ -1032,6 +1057,15 @@ impl E3 {
                 _ => return None,
             },
         })
+    }
+
+    /// Whether the call this node made at `duty` is one the chain still waits for: the open call
+    /// for the stage and deadline it was made for. A call made for a stage the E3 has since left
+    /// is not, though the next stage opens the same call again at its own deadline.
+    fn made_call_open(&self, duty: Duty) -> bool {
+        let made = self.calls.get(&duty).and_then(|call| call.made);
+        self.open(duty)
+            .is_some_and(|(stage, deadline, _)| made == Some((stage, deadline)))
     }
 
     /// The call this node owes at `duty`: an open one it has not made yet for its stage and

@@ -615,9 +615,9 @@ async fn a_recovered_dkg_reads_an_expulsion_before_the_checkpoint_it_slept_throu
     assert_eq!(state.dkg.as_ref().unwrap().failure(), None);
 }
 
-/// An eligibility answer is a read of the chain, so it applies while the node catches up: a read
-/// the start recovers is answered before the reader caught up, and the machine does not give up
-/// on it while the node is behind; the read keeps its own time limit.
+/// An eligibility answer goes to the machine while the node catches up: a read the start recovers
+/// is answered before the reader caught up, and the machine keeps the answer for the catch-up
+/// rather than give up on the read; the read keeps its own time limit.
 #[tokio::test]
 async fn an_eligibility_answer_applies_before_the_first_catch_up() {
     use e3_committee::CiphernodesCommitteeSize;

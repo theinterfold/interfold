@@ -412,8 +412,8 @@ where
 /// was down, so until the node has read it to the head the machine is behind (see
 /// [`Input::Behind`]): chain facts apply and no deadline pass runs. A peer's message waits in the
 /// inbox and the result of the node's work waits here while the work is owed, so no decision
-/// rests on chain facts the node has not read yet. An eligibility answer is a read of the chain
-/// and applies on arrival. Work itself runs at once, so a slow start does not eat the time the
+/// rests on chain facts the node has not read yet. An eligibility answer goes to the machine on
+/// arrival, which keeps it for the catch-up. Work itself runs at once, so a slow start does not eat the time the
 /// node has for it. What speaks for the node waits too, judged at every step, so only what is
 /// still owed goes, each message once.
 struct Start(Option<Waiting>);

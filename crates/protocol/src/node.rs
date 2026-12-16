@@ -1347,6 +1347,35 @@ impl Node {
         self.rank(now, e3, seed, None)
     }
 
+    /// The bonding registry said which operators may hold a seat. While the node is behind the
+    /// chain the answer waits for the catch-up: a fact the chain logged earlier, such as an E3 that
+    /// failed and gave a ticket back, may change whether this node takes a seat.
+    fn apply_eligibility(&mut self, now: UnixSecs, answer: Eligibility) -> Vec<Effect> {
+        let Some(state) = self.e3s.get_mut(&answer.e3) else {
+            return Vec::new();
+        };
+        if self.behind {
+            state.hold_answer(answer.eligible);
+            return Vec::new();
+        }
+        match state.answered() {
+            Some(seed) => self.rank(now, answer.e3, seed, answer.eligible.as_ref()),
+            None => Vec::new(),
+        }
+    }
+
+    /// Ranks with each answer that waited for the catch-up.
+    fn rank_held_answers(&mut self, now: UnixSecs) -> Vec<Effect> {
+        let held: Vec<_> = self
+            .e3s
+            .iter_mut()
+            .filter_map(|(e3, state)| Some((*e3, state.held_answer()?)))
+            .collect();
+        held.into_iter()
+            .flat_map(|(e3, (seed, eligible))| self.rank(now, e3, seed, eligible.as_ref()))
+            .collect()
+    }
+
     /// This node's registry standing changed: a request it could not take a ticket in can have
     /// room for it now.
     fn select_again_if_me(&mut self, now: UnixSecs, operator: Address) -> Vec<Effect> {
@@ -1530,11 +1559,24 @@ impl Node {
     }
 
     /// Everything time decides, in one place: each step runs it before its input, and again after
-    /// it for what the input made due. Nothing passes while the node is behind the chain.
+    /// it for what the input made due. No deadline passes while the node is behind the chain, but
+    /// the node still lets go of what nothing can use: that decides nothing, since no fact it has
+    /// yet to read gives a freed fetch slot or an ended E3 a use again, and a long catch-up then
+    /// holds nothing it no longer needs.
     fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {
-        if self.behind {
-            return Vec::new();
+        let effects = match self.behind {
+            true => Vec::new(),
+            false => self.pass_due(now),
+        };
+        for state in self.e3s.values_mut() {
+            state.free_fetches(now);
         }
+        self.end_due(now);
+        self.count_checks(&effects);
+        effects
+    }
+
+    fn pass_due(&mut self, now: UnixSecs) -> Vec<Effect> {
         self.held.pass_deadlines(now);
         let mut effects: Vec<Effect> = self
             .e3s
@@ -1549,11 +1591,6 @@ impl Node {
         for (e3, seed) in unanswered {
             effects.extend(self.rank(now, e3, seed, None));
         }
-        for state in self.e3s.values_mut() {
-            state.free_fetches(now);
-        }
-        self.end_due(now);
-        self.count_checks(&effects);
         effects
     }
 
@@ -1626,12 +1663,9 @@ impl Machine for Node {
                 Some(state) => state.fetched(now, fetched.blob),
                 None => Vec::new(),
             },
-            Input::Tick | Input::Behind | Input::CaughtUp => Vec::new(),
-            Input::Eligibility(answer) => match self.e3s.get_mut(&answer.e3).and_then(E3::answered)
-            {
-                Some(seed) => self.rank(now, answer.e3, seed, answer.eligible.as_ref()),
-                None => Vec::new(),
-            },
+            Input::Tick | Input::Behind => Vec::new(),
+            Input::CaughtUp => self.rank_held_answers(now),
+            Input::Eligibility(answer) => self.apply_eligibility(now, answer),
             Input::Drain(draining) => match draining {
                 true => Vec::new(),
                 false => self.rank_open(now),
@@ -2050,12 +2084,16 @@ mod tests {
         registered(&mut node, &[1, 2, ME], 10);
         node.step(1, requested(1, e3(1)));
         node.step(5, seed_ready(5, e3(1), 42, 100));
+        let (rank, _) = rank(&[1, 2, ME], 42, false).unwrap();
+        let due = 100 + 1 + 30 * rank as u64;
+        let effects = node.step(due, Input::Tick);
+        assert_eq!(submissions(&effects), vec![Transaction::FinalizeCommittee]);
         let finalize = Effect::Submit(Submission {
             e3: e3(1),
             transaction: Transaction::FinalizeCommittee,
         });
         assert!(owes(&node, &finalize));
-        node.step(100, finalized(6, e3(1), members([1, 2])));
+        node.step(due, finalized(6, e3(1), members([1, 2])));
         assert!(!owes(&node, &finalize), "another node's call finalized it");
         assert!(submissions(&node.step(10_000, Input::Tick)).is_empty());
     }
@@ -2103,7 +2141,7 @@ mod tests {
     }
 
     /// The machine does not give up on the read while the node catches up with the chain: an
-    /// answer that comes then counts, and the node ranks with it, not without it.
+    /// answer that comes then waits for the catch-up, which ranks with it, not without it.
     #[test]
     fn an_answer_that_comes_while_the_node_catches_up_counts() {
         let (mut node, _) = capped_request();
@@ -2187,6 +2225,29 @@ mod tests {
         );
         let ticket = |tx: &Transaction| matches!(tx, Transaction::SubmitTicket { .. });
         assert!(submissions(&node.step(8, confirmed(&[1, ME])))
+            .iter()
+            .any(ticket));
+    }
+
+    /// An answer that comes while the node catches up waits for the catch-up, which ranks with it
+    /// against every fact the chain logged: here the failure that gave this node's only ticket
+    /// back, which the reader reads after the answer came.
+    #[test]
+    fn an_answer_during_the_catch_up_ranks_after_every_fact_the_chain_logged() {
+        let mut node = node();
+        registered(&mut node, &[1, 2, ME], 1);
+        node.step(1, requested(1, e3(2)));
+        node.step(2, capped_requested_at(2, e3(1), 1));
+        node.step(5, seed_ready(5, e3(2), 42, 100));
+        node.step(6, seed_ready(6, e3(1), 42, 100));
+        node.step(7, Input::Behind);
+        assert!(submissions(&node.step(8, confirmed(&[1, ME]))).is_empty());
+        node.step(
+            8,
+            failure(8, e3(2), FailureReason::CommitteeFormationTimeout),
+        );
+        let ticket = |tx: &Transaction| matches!(tx, Transaction::SubmitTicket { .. });
+        assert!(submissions(&node.step(9, Input::CaughtUp))
             .iter()
             .any(ticket));
     }
@@ -2943,11 +3004,22 @@ mod tests {
         let first = TIMING.deadline + 1 + 30 * place;
         let effects = node.step(first, Input::Tick);
         assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        let mark_failed = effects
+            .iter()
+            .find(|effect| matches!(effect, Effect::Submit(_)))
+            .expect("the call")
+            .owing();
+        assert!(node.owes(&mark_failed));
         node.step(first, key_published(12, e3(1), members([1]), members([1])));
+        assert!(
+            !node.owes(&mark_failed),
+            "the call made for the DKG stage ends with it"
+        );
         let second = COMPUTE_DEADLINE + 1 + 30 * place;
         assert!(submissions(&node.step(second - 1, Input::Tick)).is_empty());
         let effects = node.step(second, Input::Tick);
         assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        assert!(node.owes(&mark_failed), "the next stage's call");
     }
 
     #[test]
@@ -3210,14 +3282,18 @@ mod tests {
         };
         let (make_key, settle) = (Effect::Run(make_key), submit(Transaction::SettleFailure));
         let mark_failed = submit(Transaction::MarkFailed);
-        assert!(owes(&node, &make_key) && owes(&node, &mark_failed));
+        assert!(owes(&node, &make_key));
         assert!(!owes(&node, &settle), "nothing to settle yet");
 
         node.step(100, failure(20, e3(1), FailureReason::DkgInvalidShares));
         assert!(!owes(&node, &make_key));
         assert!(!owes(&node, &submit(Transaction::FinalizeCommittee)));
         assert!(!owes(&node, &mark_failed), "the chain failed it");
-        assert!(owes(&node, &settle) && owes(&node, &check));
+        assert!(owes(&node, &check));
+        let settles = node.next_deadline().expect("its settlement turn");
+        let effects = node.step(settles, Input::Tick);
+        assert_eq!(submissions(&effects), vec![Transaction::SettleFailure]);
+        assert!(owes(&node, &settle));
         let elsewhere = Effect::Submit(Submission {
             e3: e3(2),
             transaction: Transaction::SettleFailure,
@@ -3356,6 +3432,28 @@ mod tests {
         }
         let live = peer_message(key_from(e3(1), 2));
         assert_eq!(node.classify(0, &live), Classified::Fetch);
+    }
+
+    /// Letting go decides nothing, so it does not wait for the catch-up: an expulsion the reader
+    /// reads while the node is behind the chain frees the member's fetch slot at once, so no fetch
+    /// of it goes out again after a stop, and an E3 the chain completed meanwhile ends.
+    #[test]
+    fn a_node_behind_the_chain_lets_go_of_what_nothing_can_use() {
+        let mut node = node();
+        node.step(0, requested(10, e3(1)));
+        node.step(0, finalized(11, e3(1), members([1, 2])));
+        let effects = node.step(0, key_made(e3(1), own_key(0xee)));
+        node.step(0, sign(ME, signing(&effects)));
+        let key = fetch_owing(&node.step(0, announced(key_from(e3(1), 1))));
+        node.step(1, Input::Behind);
+        node.step(2, expelled(12, 1));
+        assert!(!node.owes(&key));
+        let completed = ChainFact::StageChanged {
+            e3: e3(1),
+            stage: Stage::Complete,
+        };
+        node.step(3, chain(13, completed));
+        assert!(node.e3(&e3(1)).is_none());
     }
 
     /// No roster takes an expelled member, so before any roster is accepted, neither its C4,
