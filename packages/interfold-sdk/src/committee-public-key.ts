@@ -30,6 +30,8 @@ interface Assembly {
   totalLength: number
   chunks: Array<Uint8Array | undefined>
   receivedBytes: number
+  /** The order in which the assembler first stored a chunk for this candidate; lower is earlier. */
+  sequence: number
 }
 
 /**
@@ -50,6 +52,7 @@ export class CommitteePublicKeyAssembler {
   /** E3s the caller has called `clear` on; their late chunks are ignored instead of re-buffered. */
   private readonly clearedE3s = new Set<string>()
   private bufferedBytes = 0
+  private nextSequence = 0
 
   constructor(
     private readonly maxTrackedE3s = DEFAULT_MAX_TRACKED_COMMITTEE_KEYS,
@@ -89,6 +92,7 @@ export class CommitteePublicKeyAssembler {
       totalLength: event.totalLength,
       chunks: Array.from<Uint8Array | undefined>({ length: event.chunkCount }).fill(undefined),
       receivedBytes: 0,
+      sequence: this.nextSequence++,
     }
 
     if (!metadataMatches(assembly, event, metadata.pkCommitment)) {
@@ -103,7 +107,7 @@ export class CommitteePublicKeyAssembler {
     }
     if (!existing) {
       // A full buffer is a capacity condition, not evidence against this candidate: drop the chunk only.
-      if (!this.makeRoom(e3Key, metadata.chunk.length)) return undefined
+      if (!this.makeRoom(assemblyKey, e3Key, assembly, metadata.chunk.length)) return undefined
       assembly.chunks[event.chunkIndex] = metadata.chunk
       assembly.receivedBytes += metadata.chunk.length
       this.bufferedBytes += metadata.chunk.length
@@ -187,14 +191,46 @@ export class CommitteePublicKeyAssembler {
     }
   }
 
-  /** Evicts the least recently used other E3s that hold partial chunks until `bytes` more fit. */
-  private makeRoom(e3Key: string, bytes: number): boolean {
-    if (this.bufferedBytes + bytes <= this.maxBufferedBytes) return true
+  /**
+   * Frees room for `bytes` more chunk bytes of `assembly`, or returns `false` and evicts nothing.
+   *
+   * It evicts the least recently used other E3s first. Then it evicts candidates of the same E3 that
+   * rank below `assembly` once it holds the chunk. A candidate with more bytes ranks higher; among equal
+   * candidates the one that stored its first chunk earlier ranks higher. The highest-ranked candidate
+   * is never evicted by another candidate and can always take its next chunk, because one key is at
+   * most `MAX_COMMITTEE_PUBLIC_KEY_BYTES` and the buffer holds at least that many bytes. So when several
+   * publishers stream the same envelope at once, at least one candidate completes.
+   */
+  private makeRoom(assemblyKey: string, e3Key: string, assembly: Assembly, bytes: number): boolean {
+    const limit = this.maxBufferedBytes - bytes
+    if (this.bufferedBytes <= limit) return true
+
+    const prefix = `${e3Key}:`
+    const projected = assembly.receivedBytes + bytes
+    const lowerRanked = [...this.assemblies]
+      .filter(
+        ([key, other]) =>
+          key !== assemblyKey &&
+          key.startsWith(prefix) &&
+          (other.receivedBytes < projected || (other.receivedBytes === projected && other.sequence > assembly.sequence)),
+      )
+      .sort(([, left], [, right]) => left.receivedBytes - right.receivedBytes || right.sequence - left.sequence)
+
+    let reclaimable = lowerRanked.reduce((total, [, other]) => total + other.receivedBytes, 0)
+    for (const [key, other] of this.assemblies) {
+      if (!key.startsWith(prefix)) reclaimable += other.receivedBytes
+    }
+    if (this.bufferedBytes - reclaimable > limit) return false
+
     for (const other of [...this.trackedE3s.keys()]) {
       if (other === e3Key || !this.hasAssembly(other)) continue
       this.trackedE3s.delete(other)
       this.dropE3(other)
-      if (this.bufferedBytes + bytes <= this.maxBufferedBytes) return true
+      if (this.bufferedBytes <= limit) return true
+    }
+    for (const [key] of lowerRanked) {
+      this.discardAssembly(key, false)
+      if (this.bufferedBytes <= limit) return true
     }
     return false
   }
