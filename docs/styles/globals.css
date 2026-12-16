@@ -98,7 +98,9 @@ img {
   text-wrap: balance;
 }
 
-.if-news .if-session { color: #D9FCE8; }
+.if-news .if-session {
+  color: #d9fce8;
+}
 
 .if-news a {
   color: #82f5ad;
