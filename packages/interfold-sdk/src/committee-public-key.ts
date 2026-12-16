@@ -16,6 +16,10 @@ const LBFV_KEY_ENVELOPE_MAGIC = new TextEncoder().encode('IFLBFVKE')
 const LBFV_KEY_ENVELOPE_HEADER_BYTES = 18
 const LBFV_KEY_ENVELOPE_SCHEMA_VERSION = 3
 
+/**
+ * A complete committee public key. `publicKey` is NOT authenticated: validate it against `pkCommitment`
+ * with `InterfoldSDK.validatePublicKeyCommitment` before you encrypt to it.
+ */
 export interface AssembledCommitteePublicKey {
   e3Id: bigint
   nodes: string[]
@@ -42,6 +46,15 @@ interface Assembly {
  * The registry lets only committee members publish, so an E3 has at most one
  * candidate per committee member: the assembler tracks at most `nodes.length`
  * candidates for an E3, the committee size that every chunk event carries.
+ *
+ * SECURITY: `add` returns the first candidate that completes. The chunks match
+ * the candidate hash, but that hash comes from the publisher. The key is NOT
+ * authenticated: a single committee member can publish a key of its own, and
+ * the assembler returns it if it completes first. The caller MUST check the
+ * returned `publicKey` against the returned `pkCommitment` (the proven
+ * on-chain commitment) with `InterfoldSDK.validatePublicKeyCommitment`, and
+ * MUST NOT encrypt to a key that fails the check. The assembler does not
+ * check this, because it has no BFV parameter preset.
  */
 export class CommitteePublicKeyAssembler {
   private readonly selectedCandidates = new Map<string, Hex>()
