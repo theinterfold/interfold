@@ -556,10 +556,12 @@ where
         effects.network.admit(admission.clone());
         *admitted = admission;
     }
-    let events = effects.dispatch(engine.machine(), pending);
+    // Work the step ended stops before the step's new work starts, so no retry of it runs beside
+    // the work that replaced it.
     for key in effects.stop_ended(engine.machine()) {
         engine.acknowledge(key)?;
     }
+    let events = effects.dispatch(engine.machine(), pending);
     let still = working_e3s(engine.machine());
     for e3 in working.difference(&still) {
         if let Err(error) = effects.blobs.close(*e3) {
