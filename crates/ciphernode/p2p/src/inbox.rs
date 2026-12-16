@@ -6,13 +6,14 @@
 
 //! Where peer messages wait for the node. It is bounded in bytes and per sender, so one peer's
 //! flood costs that peer's share and no one else's. Nothing is pushed out: a sender over its share
-//! is refused, and its re-send brings the message again. The node reads from it only when it is
-//! ready, one message at a time and sender by sender.
+//! is refused, and its re-send brings the message again. A re-send of a message that waits here
+//! takes no room, so a long wait, as while the node catches up with the chain, keeps one copy of
+//! each. The node reads from it only when it is ready, one message at a time and sender by sender.
 
-use alloy_primitives::Address;
+use alloy_primitives::{Address, B256};
 use e3_protocol::node::PeerMessage;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, PoisonError},
 };
 use tokio::sync::Notify;
@@ -32,7 +33,9 @@ struct Queues {
 
 #[derive(Default)]
 struct Sender {
-    messages: VecDeque<(PeerMessage, u64)>,
+    /// Each message waiting, with its size and id.
+    messages: VecDeque<(PeerMessage, u64, B256)>,
+    ids: BTreeSet<B256>,
     bytes: u64,
 }
 
@@ -68,11 +71,16 @@ pub fn inbox() -> (InboxWriter, Inbox) {
 }
 
 impl InboxWriter {
-    /// Queues `message`, which took `size` bytes on the wire; false if it is refused.
+    /// Queues `message`, which took `size` bytes on the wire; false if it is refused. A copy of a
+    /// message already waiting is taken as that one.
     pub fn push(&self, message: PeerMessage, size: u64) -> bool {
+        let id = message.id();
         let mut queues = self.shared.queues();
         let sender = message.sender;
         let queue = queues.senders.entry(sender).or_default();
+        if queue.ids.contains(&id) {
+            return true;
+        }
         let (bytes, count) = (queue.bytes, queue.messages.len());
         if count >= MAX_SENDER_MESSAGES
             || bytes.saturating_add(size) > MAX_SENDER_BYTES
@@ -81,7 +89,8 @@ impl InboxWriter {
             return false;
         }
         let queue = queues.senders.get_mut(&sender).expect("just made");
-        queue.messages.push_back((message, size));
+        queue.messages.push_back((message, size, id));
+        queue.ids.insert(id);
         queue.bytes += size;
         if count == 0 {
             queues.order.push_back(sender);
@@ -135,7 +144,8 @@ impl Queues {
     fn pop(&mut self) -> Option<PeerMessage> {
         let sender = self.order.pop_front()?;
         let queue = self.senders.get_mut(&sender)?;
-        let (message, size) = queue.messages.pop_front()?;
+        let (message, size, id) = queue.messages.pop_front()?;
+        queue.ids.remove(&id);
         queue.bytes -= size;
         self.bytes -= size;
         match queue.messages.is_empty() {
@@ -156,11 +166,16 @@ mod tests {
         node::Body,
         testing::{address, e3},
     };
-    use std::time::Duration;
+    use std::{
+        sync::atomic::{AtomicU64, Ordering},
+        time::Duration,
+    };
 
+    /// A message of `sender`'s, a new one at each call.
     fn message(sender: u64) -> PeerMessage {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         PeerMessage {
-            e3: e3(1),
+            e3: e3(NEXT.fetch_add(1, Ordering::Relaxed)),
             sender: address(sender),
             body: Body::Dkg(DkgMessage::Ready(Vec::new())),
         }
@@ -197,6 +212,25 @@ mod tests {
         assert!(!writer.push(message(3), MAX_SENDER_BYTES + 1));
         drained(&inbox, 1).await;
         assert!(writer.push(message(1), 1), "room came back");
+    }
+
+    /// A sender's re-sends of a message that waits take no room, so they cannot use up its share
+    /// while the node does not read; once read, the message can wait again.
+    #[tokio::test]
+    async fn a_copy_of_a_waiting_message_takes_no_room() {
+        let (writer, inbox) = inbox();
+        let resent = message(1);
+        for _ in 0..2 * MAX_SENDER_MESSAGES {
+            assert!(writer.push(resent.clone(), 1));
+        }
+        let other = message(1);
+        assert!(writer.push(other.clone(), 1));
+        assert_eq!(inbox.next().await, Some(resent.clone()));
+        // The sender still has a message waiting, and the one read can wait again behind it.
+        assert!(writer.push(resent.clone(), 1));
+        assert_eq!(inbox.next().await, Some(other));
+        let read = tokio::time::timeout(Duration::from_secs(1), inbox.next()).await;
+        assert_eq!(read.unwrap(), Some(resent));
     }
 
     #[tokio::test]
