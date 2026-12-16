@@ -292,11 +292,16 @@ await sdk.onInterfoldEvent(
   used E3 first. `clear(e3Id)` removes the state for one E3 and makes the assembler ignore its later
   chunks, so other publishers' chunks of the same key are not buffered again.
 - It holds at most 64 MiB of chunks from incomplete keys
-  (`DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES`). When the buffer is full, it evicts older E3s first.
-  Then it evicts candidates of the same E3 that hold fewer bytes. The candidate that holds the most
-  bytes is never evicted by another candidate, so at least one candidate can finish when several
-  publishers stream the same key. If no room is possible, it drops the incoming chunk without
-  marking its candidate invalid. `bufferedByteLength` reports the bytes it holds.
+  (`DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES`). Publishers of one E3 that send the same bytes for a
+  chunk share one stored copy, and the limit counts that copy once. Honest publishers stream the
+  same key, so they cost one copy. A publisher that claims a candidate hash but sends other bytes
+  gets its own copy and fails its own hash check. When the buffer is full, the assembler evicts
+  older E3s first. Then it evicts assemblies of the same E3 that rank lower than the assembly that
+  needs room. An assembly with less support (publishers that chose the same candidate hash) ranks
+  lower. With equal support, an assembly with fewer bytes ranks lower, then one that started later.
+  An assembly never evicts one that ranks higher. If no room is possible, the assembler drops the
+  incoming chunk without marking its candidate invalid. `bufferedByteLength` reports the bytes it
+  holds.
 - It accepts at most as many candidates for one E3 as the E3 has committee members (the length of
   `nodes` in each chunk event), one per publisher. This fits a 19-member l-BFV committee and a
   45-member trBFV committee. You cannot configure this limit.
@@ -305,7 +310,8 @@ await sdk.onInterfoldEvent(
   `add` returns the first candidate that completes. The chunks match the candidate hash, but one
   committee member can publish a key of its own. The assembler does not check the key against
   `pkCommitment`. You must call `sdk.validatePublicKeyCommitment(publicKey, pkCommitment)` and must
-  not encrypt to a key that fails it.
+  not encrypt to a key that fails it. When a key fails the check, keep passing events to `add`:
+  another publisher can still complete the correct key.
 </Callout>
 
 `sdk.getE3PublicKey(e3Id)` returns the 32-byte public key commitment from the registry. It is not
