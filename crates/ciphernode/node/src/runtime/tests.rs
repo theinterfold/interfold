@@ -1693,7 +1693,7 @@ impl Account for Recording {
 #[tokio::test]
 async fn dispatch_starts_only_owed_work_and_records_every_note() {
     use e3_protocol::{
-        node::{Submission, Transaction},
+        node::{DutyCall, Stage, Submission, Transaction},
         testing::e3,
     };
     let dir = tempfile::tempdir().unwrap();
@@ -1701,7 +1701,10 @@ async fn dispatch_starts_only_owed_work_and_records_every_note() {
     let (mut effects, _done) = effects(settings, parts, Arc::new(Counting::default()), NoAccount);
     let call = Effect::Submit(Submission {
         e3: e3(1),
-        transaction: Transaction::MarkFailed,
+        transaction: Transaction::MarkFailed(DutyCall {
+            stage: Stage::Requested,
+            deadline: 0,
+        }),
     });
     let note = Effect::Note(Note {
         e3: e3(1),

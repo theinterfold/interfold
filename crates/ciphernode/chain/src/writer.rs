@@ -406,7 +406,7 @@ fn calls(
             ticket.call.headroom = TICKET_HEADROOM;
             vec![ticket]
         }
-        Transaction::FinalizeCommittee => {
+        Transaction::FinalizeCommittee(_) => {
             let data = Registry::finalizeCommitteeCall { e3Id: e3 };
             vec![registry(
                 "finalizeCommittee",
@@ -497,7 +497,7 @@ fn calls(
             )]
         }
         // Before its grace period ends, the contract takes the call only from committee members.
-        Transaction::MarkFailed => {
+        Transaction::MarkFailed(_) => {
             let data = IInterfold::markE3FailedCall { e3Id: e3 };
             vec![interfold(
                 "markE3Failed",
@@ -507,7 +507,7 @@ fn calls(
         }
         // With a committee, settlement opens a day after the E3's lifecycle deadline, once no
         // accusation is open.
-        Transaction::SettleFailure => {
+        Transaction::SettleFailure(_) => {
             let data = IInterfold::processE3FailureCall { e3Id: e3 };
             vec![interfold(
                 "processE3Failure",

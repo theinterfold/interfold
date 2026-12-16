@@ -16,7 +16,7 @@ use e3_committee::CiphernodesCommitteeSize;
 use e3_protocol::{
     decryption::{DecryptionMessage, DecryptionWork, Plan},
     dkg::{Authorization, DkgMessage, KeyAnchors, SynchronizedAuthority},
-    node::{Body, ChainFact, CryptoParams, Job, Transaction, Work, WorkResult},
+    node::{Body, ChainFact, CryptoParams, Duty, Job, Transaction, Work, WorkResult},
     testing::{e3, DECRYPTION_DEADLINE, TIMING},
     BlobRef, E3Id,
 };
@@ -258,13 +258,16 @@ fn a_designated_owner_whose_share_fails_leaves_the_decryption_to_fail_without_ac
         let case = format!("seed {seed}");
         assert!(plaintexts(&sim).is_empty(), "{case}: no plaintext");
         assert!(!accused(&sim), "{case}");
-        let submitted = |wanted: Transaction| {
-            sim.submissions()
-                .iter()
-                .any(|submission| submission.transaction == wanted)
+        let submitted = |wanted: Duty| {
+            sim.submissions().iter().any(|submission| {
+                submission
+                    .transaction
+                    .duty()
+                    .is_some_and(|(duty, _)| duty == wanted)
+            })
         };
-        assert!(submitted(Transaction::MarkFailed), "{case}: marked failed");
-        assert!(submitted(Transaction::SettleFailure), "{case}: settled");
+        assert!(submitted(Duty::MarkFailed), "{case}: marked failed");
+        assert!(submitted(Duty::Settle), "{case}: settled");
         for (index, node) in sim.nodes().iter().enumerate() {
             assert_eq!(node.node(), node.shadow(), "{case} node {index}");
         }

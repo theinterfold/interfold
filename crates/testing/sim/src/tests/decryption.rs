@@ -8,7 +8,7 @@ use super::{committee, committee_with};
 use crate::RealJobs;
 use e3_committee::CiphernodesCommitteeSize;
 use e3_protocol::{
-    node::Transaction,
+    node::{Duty, Transaction},
     testing::{e3, COMPUTE_DEADLINE, DECRYPTION_DEADLINE, SLASH_DEADLINE},
 };
 use std::collections::BTreeSet;
@@ -22,20 +22,19 @@ fn a_stalled_e3_is_failed_and_settled_and_every_node_lets_it_go() {
         let mut sim = committee(CiphernodesCommitteeSize::Minimum, seed);
         sim.set_ciphertext_at(COMPUTE_DEADLINE * 10);
         sim.run_until(SLASH_DEADLINE + 1);
-        let submitted = |wanted: Transaction| {
+        let submitted = |wanted: Duty| {
             let calls = sim.submissions().iter();
             calls
-                .filter(|submission| submission.transaction == wanted)
+                .filter(|submission| {
+                    submission
+                        .transaction
+                        .duty()
+                        .is_some_and(|(duty, _)| duty == wanted)
+                })
                 .count()
         };
-        assert!(
-            submitted(Transaction::MarkFailed) > 0,
-            "seed {seed}: marked"
-        );
-        assert!(
-            submitted(Transaction::SettleFailure) > 0,
-            "seed {seed}: settled"
-        );
+        assert!(submitted(Duty::MarkFailed) > 0, "seed {seed}: marked");
+        assert!(submitted(Duty::Settle) > 0, "seed {seed}: settled");
         for (index, node) in sim.nodes().iter().enumerate() {
             assert_eq!(node.node(), node.shadow(), "seed {seed} node {index}");
             let ended = node.node().e3(&e3(1)).is_none();

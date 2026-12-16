@@ -658,11 +658,11 @@ pub enum Transaction {
     /// This node's ticket for the committee.
     SubmitTicket { ticket: u64 },
     /// `finalizeCommittee`, after the committee deadline.
-    FinalizeCommittee,
+    FinalizeCommittee(DutyCall),
     /// `markE3Failed`, once the E3's stage stalled past its deadline.
-    MarkFailed,
+    MarkFailed(DutyCall),
     /// `processE3Failure`: refunds a failed E3's requester and pays its honest members.
-    SettleFailure,
+    SettleFailure(DutyCall),
     /// `proposeSlash` at `manager`, with the votes of H members that `proof`, which `accused`
     /// signed, fails. Another voter's proposal completes it.
     ProposeSlash {
@@ -682,22 +682,35 @@ pub enum Duty {
     Settle,
 }
 
+/// The stage and deadline a duty call is for. The chain call is the same for each, but a node
+/// makes it again for a later one, and the earlier call ends once the chain no longer waits for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DutyCall {
+    pub stage: Stage,
+    pub deadline: UnixSecs,
+}
+
 impl Duty {
     pub(crate) const ALL: [Duty; 3] = [Duty::Finalize, Duty::MarkFailed, Duty::Settle];
 
-    pub(crate) fn transaction(self) -> Transaction {
+    pub(crate) fn transaction(self, call: DutyCall) -> Transaction {
         match self {
-            Duty::Finalize => Transaction::FinalizeCommittee,
-            Duty::MarkFailed => Transaction::MarkFailed,
-            Duty::Settle => Transaction::SettleFailure,
+            Duty::Finalize => Transaction::FinalizeCommittee(call),
+            Duty::MarkFailed => Transaction::MarkFailed(call),
+            Duty::Settle => Transaction::SettleFailure(call),
         }
     }
+}
 
-    /// The duty `transaction` makes the call for, if any.
-    fn of(transaction: &Transaction) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|duty| duty.transaction() == *transaction)
+impl Transaction {
+    /// The duty this transaction makes the call at, and what the call is for.
+    pub fn duty(&self) -> Option<(Duty, DutyCall)> {
+        match self {
+            Transaction::FinalizeCommittee(call) => Some((Duty::Finalize, *call)),
+            Transaction::MarkFailed(call) => Some((Duty::MarkFailed, *call)),
+            Transaction::SettleFailure(call) => Some((Duty::Settle, *call)),
+            _ => None,
+        }
     }
 }
 
@@ -846,7 +859,10 @@ impl Effect {
             }) => Some(Serves::Slash {
                 voters: votes.iter().map(|vote| vote.vote.voter).collect(),
             }),
-            Effect::Submit(submission) => Duty::of(&submission.transaction).map(Serves::Duty),
+            Effect::Submit(submission) => submission
+                .transaction
+                .duty()
+                .map(|(duty, call)| Serves::Duty(duty, call)),
             // This node signs and sends only its own votes.
             Effect::Sign(Signing {
                 purpose: Purpose::Accusation(ballot),
@@ -895,7 +911,7 @@ impl Effect {
             // A key's publication stays live after the chain logs it: the commitment lands first,
             // and the key's chunks follow it.
             Effect::Submit(submission) => match &submission.transaction {
-                Transaction::MarkFailed | Transaction::SettleFailure => Scope::Held,
+                Transaction::MarkFailed(_) | Transaction::SettleFailure(_) => Scope::Held,
                 // A slash's votes all sign one window.
                 Transaction::ProposeSlash { votes, .. } => votes
                     .first()
@@ -947,9 +963,9 @@ pub enum Serves {
     Slash { voters: Vec<Address> },
     /// This node's vote in a window, while it can still count there.
     Vote(Ballot),
-    /// A call at a duty, while the chain still waits for it: once another node's call did what it
-    /// asks, it reverts or does nothing.
-    Duty(Duty),
+    /// A call at a duty, while the chain still waits for it at the stage and deadline it was made
+    /// for: once another node's call did what it asks, it reverts or does nothing.
+    Duty(Duty, DutyCall),
 }
 
 /// How long an effect is owed.
@@ -2078,7 +2094,10 @@ mod tests {
         assert_eq!(node.next_deadline(), Some(due));
         assert!(submissions(&node.step(due - 1, Input::Tick)).is_empty());
         let effects = node.step(due, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::FinalizeCommittee]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::FinalizeCommittee(_)]
+        ));
         assert!(submissions(&node.step(due + 600, Input::Tick)).is_empty());
     }
 
@@ -2091,14 +2110,16 @@ mod tests {
         let (rank, _) = rank(&[1, 2, ME], 42, false).unwrap();
         let due = 100 + 1 + 30 * rank as u64;
         let effects = node.step(due, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::FinalizeCommittee]);
-        let finalize = Effect::Submit(Submission {
-            e3: e3(1),
-            transaction: Transaction::FinalizeCommittee,
-        });
-        assert!(owes(&node, &finalize));
+        let [finalize] = &effects[..] else {
+            panic!("one finalize call: {effects:?}");
+        };
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::FinalizeCommittee(_)]
+        ));
+        assert!(owes(&node, finalize));
         node.step(due, finalized(6, e3(1), members([1, 2])));
-        assert!(!owes(&node, &finalize), "another node's call finalized it");
+        assert!(!owes(&node, finalize), "another node's call finalized it");
         assert!(submissions(&node.step(10_000, Input::Tick)).is_empty());
     }
 
@@ -2451,7 +2472,10 @@ mod tests {
         let last_turn = 100 + 1 + 30 * 19;
         assert!(submissions(&node.step(last_turn - 1, Input::Tick)).is_empty());
         let effects = node.step(last_turn, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::FinalizeCommittee]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::FinalizeCommittee(_)]
+        ));
     }
 
     /// Nodes that restart together, long after a deadline, keep their spacing from when each
@@ -2468,7 +2492,10 @@ mod tests {
         assert_eq!(node.next_deadline(), Some(due));
         assert!(submissions(&node.step(due - 1, Input::Tick)).is_empty());
         let effects = node.step(due, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::MarkFailed(_)]
+        ));
         assert!(submissions(&node.step(due + 3_600, Input::Tick)).is_empty());
     }
 
@@ -2494,7 +2521,10 @@ mod tests {
         node.step(restarted, chain(6, finalized));
         let due = restarted + 1 + 30 * place(&[1, 2, ME]);
         let effects = node.step(due, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::MarkFailed(_)]
+        ));
     }
 
     /// A late turn's count belongs to its deadline. Calls made at other deadlines in between keep
@@ -2536,7 +2566,10 @@ mod tests {
         let now = compute_deadline + 1 + 30 * place;
         node.step(now, Input::Tick);
         let effects = node.step(now, chain(13, ciphertext));
-        assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::MarkFailed(_)]
+        ));
     }
 
     /// A second late restart, before the turn counted from the first came, spaces the turns again.
@@ -2561,7 +2594,10 @@ mod tests {
         node.step(0, finalized(11, e3(1), members([1, 2])));
         let due = TIMING.deadline + 1 + 30 * place(&[1, 2, ME]);
         let effects = node.step(due + 10, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::MarkFailed(_)]
+        ));
     }
 
     #[test]
@@ -2946,7 +2982,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "9686570a7cf15dc4a2da30b19acf9cea1e4cf80f17148b05d6d2155171052a93"
+                    "ea7f3fdda5efaa9d0e43b2079b3b585a26cee48e838c492fe8daf062c6670b03"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \
@@ -2983,7 +3019,10 @@ mod tests {
         let due = 20 + 1 + 30 * place(&[1, ME]);
         assert!(submissions(&node.step(due - 1, Input::Tick)).is_empty());
         let effects = node.step(due, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::SettleFailure]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::SettleFailure(_)]
+        ));
         assert!(submissions(&node.step(due + 3_600, Input::Tick)).is_empty());
         assert!(node.e3(&e3(1)).is_some());
         node.step(
@@ -3007,7 +3046,10 @@ mod tests {
         let due = TIMING.deadline + 1 + 30 * place(&[1, 2, ME]);
         assert!(submissions(&node.step(due - 1, Input::Tick)).is_empty());
         let effects = node.step(due, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::MarkFailed(_)]
+        ));
         assert!(submissions(&node.step(due + 3_600, Input::Tick)).is_empty());
     }
 
@@ -3021,11 +3063,15 @@ mod tests {
         assert!(submissions(&node.step(after_every_turn, Input::Tick)).is_empty());
         let due = COMPUTE_DEADLINE + 1 + 30 * place(&[1, ME]);
         let effects = node.step(due, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::MarkFailed(_)]
+        ));
     }
 
     /// The chain can move a stage on after this node marked it failed; the next stage is watched
-    /// at its own deadline.
+    /// at its own deadline, with a call of its own. The call made for the earlier stage stays
+    /// ended, so it does not run beside the new one.
     #[test]
     fn a_stage_that_moves_on_after_its_mark_is_watched_at_the_next_deadline() {
         let mut node = node();
@@ -3034,7 +3080,10 @@ mod tests {
         let place = place(&[1, ME]);
         let first = TIMING.deadline + 1 + 30 * place;
         let effects = node.step(first, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::MarkFailed(_)]
+        ));
         let mark_failed = effects
             .iter()
             .find(|effect| matches!(effect, Effect::Submit(_)))
@@ -3049,8 +3098,17 @@ mod tests {
         let second = COMPUTE_DEADLINE + 1 + 30 * place;
         assert!(submissions(&node.step(second - 1, Input::Tick)).is_empty());
         let effects = node.step(second, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
-        assert!(node.owes(&mark_failed), "the next stage's call");
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::MarkFailed(_)]
+        ));
+        let next = effects
+            .iter()
+            .find(|effect| matches!(effect, Effect::Submit(_)))
+            .expect("the next stage's call")
+            .owing();
+        assert!(node.owes(&next));
+        assert!(!node.owes(&mark_failed), "the earlier call stays ended");
     }
 
     #[test]
@@ -3061,7 +3119,10 @@ mod tests {
         let due = COMMITTEE_DEADLINE + 1 + 30 * place(&[1, 2, ME]);
         assert!(submissions(&node.step(due - 1, Input::Tick)).is_empty());
         let effects = node.step(due, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::MarkFailed(_)]
+        ));
     }
 
     /// The seed came after the ticket deadline, as it does for a node that replays history, so
@@ -3075,7 +3136,10 @@ mod tests {
         let due = 100 + TIMING.window + 1 + 30 * place(&[1, 2, ME]);
         assert!(submissions(&node.step(due - 1, Input::Tick)).is_empty());
         let effects = node.step(due, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
+        assert!(matches!(
+            submissions(&effects)[..],
+            [Transaction::MarkFailed(_)]
+        ));
     }
 
     /// Settlement can stay closed for months after a failure, and accusations that expel no
@@ -3311,23 +3375,33 @@ mod tests {
                 transaction,
             })
         };
-        let (make_key, settle) = (Effect::Run(make_key), submit(Transaction::SettleFailure));
-        let mark_failed = submit(Transaction::MarkFailed);
+        let failed = DutyCall {
+            stage: Stage::Failed,
+            deadline: 20,
+        };
+        let make_key = Effect::Run(make_key);
+        let settle = submit(Transaction::SettleFailure(failed));
+        let mark_failed = submit(Transaction::MarkFailed(DutyCall {
+            stage: Stage::KeyPublished,
+            deadline: TIMING.deadline,
+        }));
         assert!(owes(&node, &make_key));
         assert!(!owes(&node, &settle), "nothing to settle yet");
 
         node.step(100, failure(20, e3(1), FailureReason::DkgInvalidShares));
         assert!(!owes(&node, &make_key));
-        assert!(!owes(&node, &submit(Transaction::FinalizeCommittee)));
         assert!(!owes(&node, &mark_failed), "the chain failed it");
         assert!(owes(&node, &check));
         let settles = node.next_deadline().expect("its settlement turn");
         let effects = node.step(settles, Input::Tick);
-        assert_eq!(submissions(&effects), vec![Transaction::SettleFailure]);
+        assert_eq!(
+            submissions(&effects),
+            vec![Transaction::SettleFailure(failed)]
+        );
         assert!(owes(&node, &settle));
         let elsewhere = Effect::Submit(Submission {
             e3: e3(2),
-            transaction: Transaction::SettleFailure,
+            transaction: Transaction::SettleFailure(failed),
         });
         assert!(!owes(&node, &elsewhere));
 

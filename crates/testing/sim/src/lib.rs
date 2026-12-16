@@ -395,17 +395,19 @@ impl<J: Jobs> Sim<J> {
                 }
                 None
             }
-            Transaction::FinalizeCommittee => request.finalize(now).map(|members| match members {
-                Some(members) => ChainFact::CommitteeFinalized {
-                    e3,
-                    members,
-                    dkg: TIMING,
-                },
-                None => ChainFact::Failed {
-                    e3,
-                    reason: FailureReason::InsufficientCommitteeMembers,
-                },
-            }),
+            Transaction::FinalizeCommittee(_) => {
+                request.finalize(now).map(|members| match members {
+                    Some(members) => ChainFact::CommitteeFinalized {
+                        e3,
+                        members,
+                        dkg: TIMING,
+                    },
+                    None => ChainFact::Failed {
+                        e3,
+                        reason: FailureReason::InsufficientCommitteeMembers,
+                    },
+                })
+            }
             Transaction::PublishCommittee(publication) => {
                 let mut published = (!request.key_published)
                     .then(|| request.publication(e3, publication))
@@ -421,13 +423,13 @@ impl<J: Jobs> Sim<J> {
                     e3,
                     stage: Stage::Complete,
                 }),
-            Transaction::MarkFailed => {
+            Transaction::MarkFailed(_) => {
                 let (deadline, reason) = request.timeout;
                 let fails = !request.completed && !request.failed && now > deadline;
                 request.failed |= fails;
                 fails.then_some(ChainFact::Failed { e3, reason })
             }
-            Transaction::SettleFailure => (request.failed
+            Transaction::SettleFailure(_) => (request.failed
                 && !std::mem::replace(&mut request.settled, true))
             .then_some(ChainFact::FailureSettled { e3 }),
             // This policy expels the member.

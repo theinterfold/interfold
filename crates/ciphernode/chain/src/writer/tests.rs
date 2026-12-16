@@ -14,6 +14,7 @@ use e3_protocol::{
     accusation::{SignedVote, Vote},
     decryption::PlaintextPublication,
     dkg::{Authorization, KeyPublication},
+    node::{DutyCall, Stage},
     proof::ProofType,
     E3Id,
 };
@@ -120,6 +121,12 @@ const E3: E3Id = E3Id {
     number: U256::from_limbs([7, 0, 0, 0]),
 };
 
+/// What a duty call in these tests is for; the writer sends the same call whatever it is.
+const CALL: DutyCall = DutyCall {
+    stage: Stage::Requested,
+    deadline: 0,
+};
+
 fn submission(transaction: Transaction) -> Submission {
     Submission {
         e3: E3,
@@ -157,7 +164,7 @@ async fn a_call_waiting_to_try_again_stays_driven() {
     let delivering = tokio::spawn({
         let writer = writer.clone();
         async move {
-            let finalize = submission(Transaction::FinalizeCommittee);
+            let finalize = submission(Transaction::FinalizeCommittee(CALL));
             writer.submit(&finalize, None).await
         }
     });
@@ -171,7 +178,7 @@ async fn a_call_waiting_to_try_again_stays_driven() {
 #[tokio::test]
 async fn a_call_the_chain_takes_is_sent_once() {
     let (account, blobs) = (FakeAccount::default(), MemoryBlobs::default());
-    let finalize = submission(Transaction::FinalizeCommittee);
+    let finalize = submission(Transaction::FinalizeCommittee(CALL));
     writer(&account, &blobs)
         .submit(&finalize, None)
         .await
@@ -245,7 +252,7 @@ async fn a_call_that_reverts_for_good_sends_nothing() {
             .estimates
             .push_back(reverts(Registry::CommitteeAlreadyFinalized {}));
     });
-    let finalize = submission(Transaction::FinalizeCommittee);
+    let finalize = submission(Transaction::FinalizeCommittee(CALL));
     writer(&account, &blobs)
         .submit(&finalize, None)
         .await
@@ -263,7 +270,7 @@ async fn a_call_waits_out_the_errors_of_a_chain_node_that_is_behind() {
             reverts(Registry::SubmissionWindowNotClosed {}),
         ]);
     });
-    let finalize = submission(Transaction::FinalizeCommittee);
+    let finalize = submission(Transaction::FinalizeCommittee(CALL));
     writer(&account, &blobs)
         .submit(&finalize, None)
         .await
@@ -324,7 +331,7 @@ async fn a_call_goes_on_through_a_revert_it_cannot_place() {
         script.estimates.push_back(Ok(Estimate::Reverts(paused)));
     });
     writer(&account, &blobs)
-        .submit(&submission(Transaction::FinalizeCommittee), None)
+        .submit(&submission(Transaction::FinalizeCommittee(CALL)), None)
         .await
         .unwrap();
     assert_eq!(account.labels(), ["finalizeCommittee"]);
@@ -417,7 +424,7 @@ async fn a_call_the_newest_blocks_refuse_waits_for_them_to_be_confirmed() {
         script.estimates.push_back(reverts(finalized));
     });
     writer(&account, &blobs)
-        .submit(&submission(Transaction::FinalizeCommittee), None)
+        .submit(&submission(Transaction::FinalizeCommittee(CALL)), None)
         .await
         .unwrap();
     assert!(account.sent().is_empty());
@@ -577,7 +584,7 @@ async fn a_call_lands_after_a_long_outage_with_growing_waits() {
             .extend((0..12).map(|_| Err("connection refused")));
     });
     let started = tokio::time::Instant::now();
-    let finalize = submission(Transaction::FinalizeCommittee);
+    let finalize = submission(Transaction::FinalizeCommittee(CALL));
     writer(&account, &blobs)
         .submit(&finalize, None)
         .await
@@ -608,11 +615,11 @@ async fn failure_calls_wait_out_the_grace_period_and_closed_settlement() {
     });
     let writer = writer(&account, &blobs);
     writer
-        .submit(&submission(Transaction::MarkFailed), None)
+        .submit(&submission(Transaction::MarkFailed(CALL)), None)
         .await
         .unwrap();
     writer
-        .submit(&submission(Transaction::SettleFailure), None)
+        .submit(&submission(Transaction::SettleFailure(CALL)), None)
         .await
         .unwrap();
     assert_eq!(account.labels(), ["markE3Failed", "processE3Failure"]);

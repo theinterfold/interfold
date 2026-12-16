@@ -15,8 +15,8 @@ use crate::{
     dkg::{AttestationContext, Dkg, DkgTiming, DkgWorkResult, KeyAnchors},
     node::{
         BlobFetch, Body, Check, Classified, CommitteeRequest, CommitteeSeed, CryptoParams, DataRef,
-        Duty, Effect, FetchFailed, Kind, Note, Noted, Owing, PeerMessage, Protocol, Purpose, Scope,
-        Serves, Stage, Submission, Transaction, WorkResult,
+        Duty, DutyCall, Effect, FetchFailed, Kind, Note, Noted, Owing, PeerMessage, Protocol,
+        Purpose, Scope, Serves, Stage, Submission, Transaction, WorkResult,
     },
     resend::Resend,
     BlobRef, E3Id, UnixSecs,
@@ -650,7 +650,7 @@ impl E3 {
                     .accusations
                     .as_ref()
                     .is_some_and(|cases| cases.own_vote_counts(ballot)),
-                Some(Serves::Duty(duty)) => self.made_call_open(*duty),
+                Some(Serves::Duty(duty, call)) => self.calls_for(*duty, *call),
             }
     }
 
@@ -659,7 +659,7 @@ impl E3 {
         let check = match &owing.serves {
             Some(Serves::Check(check)) => self.check_until(check),
             Some(
-                Serves::Fetch { .. } | Serves::Slash { .. } | Serves::Vote(_) | Serves::Duty(_),
+                Serves::Fetch { .. } | Serves::Slash { .. } | Serves::Vote(_) | Serves::Duty(..),
             )
             | None => None,
         };
@@ -955,7 +955,8 @@ impl E3 {
             };
             if self.due(duty).is_some_and(|due| now >= due) {
                 self.calls.entry(duty).or_default().made = Some((stage, deadline));
-                effects.push(self.submit(duty.transaction()));
+                let call = DutyCall { stage, deadline };
+                effects.push(self.submit(duty.transaction(call)));
             }
         }
         if let Some(dkg) = self.dkg_mut() {
@@ -1059,13 +1060,12 @@ impl E3 {
         })
     }
 
-    /// Whether the call this node made at `duty` is one the chain still waits for: the open call
-    /// for the stage and deadline it was made for. A call made for a stage the E3 has since left
-    /// is not, though the next stage opens the same call again at its own deadline.
-    fn made_call_open(&self, duty: Duty) -> bool {
-        let made = self.calls.get(&duty).and_then(|call| call.made);
+    /// Whether the chain still waits for `call` at `duty`: the open call is for its stage and
+    /// deadline. A call made for a stage the E3 has since left is not, though the next stage opens
+    /// the same call again at its own deadline, and the node makes that one anew.
+    fn calls_for(&self, duty: Duty, call: DutyCall) -> bool {
         self.open(duty)
-            .is_some_and(|(stage, deadline, _)| made == Some((stage, deadline)))
+            .is_some_and(|(stage, deadline, _)| DutyCall { stage, deadline } == call)
     }
 
     /// The call this node owes at `duty`: an open one it has not made yet for its stage and
