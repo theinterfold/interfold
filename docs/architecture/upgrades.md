@@ -73,11 +73,30 @@ protocol 7 does not satisfy this cutover; the source's compiled values are expli
 from SemVer.
 
 Sampler/smudging/BFV validation and non-centered C3/user-encryption/CRISP k1 scale change witnesses
-and bounds. That cutover used fhe.rs v0.4.2; the workspace now pins fhe.rs v0.6.0, with both native
+and bounds. That cutover used fhe.rs v0.4.2; the workspace now pins v0.8.0 with both native
 decryption features compiled. Production 10/2 deployments shipped with synchronized admission
 disabled. Node, client configuration IDs, circuit archives, and OpenVM guest/receipt identity must
 match; v1–v4 requests cannot be treated as v5. Runtime/SDK tooling reject old configuration IDs for
 new requests.
+
+The workspace, template and guest lock the published
+[fhe.rs v0.8.0](https://github.com/gnosisguild/fhe.rs/releases/tag/v0.8.0) at `e454a38f`. It
+includes the
+[reviewed x3 transcript and Barrett carry fix](https://github.com/gnosisguild/fhe.rs/pull/298); the
+Barrett reduction is also used by SS. Interfold explicitly selects `CommitmentX3` for synchronized
+decryption. SS clients and the guest do not enable synchronized decryption. Historical request IDs
+and verifier keys remain valid for replay. Source-bound release pairs must be rebuilt against the
+final workspace lockfile. A guest rebuilt from the new lockfile needs its own executable/receipt
+identity check before rollout.
+
+The SS wire layout and honest ciphertext/share encodings are unchanged. **Decoder acceptance
+differs**, including between peers reporting `protocol_version = 10`: since
+[fhe.rs v0.7.0](https://github.com/gnosisguild/fhe.rs/compare/v0.6.0...v0.7.0), a serialized
+polynomial must have the request context's degree. v0.6.0 could expand a shorter coefficient vector;
+v0.8.0 rejects it, including on replay. The SS share worker, threshold decryptor and plaintext
+collector use this decoder. `protocol_version` and `node_generation` remain 10/2; mixed-version
+processing of noncanonical inputs is not equivalent. A rollback to v0.6.0 also restores its more
+permissive decoder. Do not rely on a rolling upgrade to enforce rejection across the committee.
 
 **Mainnet parameter-set index 1 remains the previous secure tuple.** v0.19 registered its secure
 tuple at index **2** in the paused/drained governance batch; never overwrite/reinterpret old E3
@@ -306,21 +325,21 @@ Mainnet hold only threshold-only history, and replay between intermediate builds
 so that history is not preserved; a deployment that ran it must reset and resync.
 `crates/bfv/params/tests/fixtures/bfv_protocol.json` freezes these vectors.
 
-The Large committee slice routes `insecure-64/large` and `secure-8192/large` on Sepolia and local
+The Medium committee slice routes `insecure-64/medium` and `secure-8192/medium` on Sepolia and local
 chains only; Mainnet routes and configuration are unchanged. A secure-8192 public-key aggregation
-(C5) at Large peaks above one 13 GiB prover slot: 14.3 GiB at 16 threads on Linux (16 threads, 32
+(C5) at Medium peaks above one 13 GiB prover slot: 14.3 GiB at 16 threads on Linux (16 threads, 32
 GiB host, bb 6.0.0), and 15.3 GiB under the `--slow_low_memory` retry. The scheduler gives that job
 two slots, or the whole pool on a host with fewer, and the retry keeps them. A node whose detected
 memory limit is below 28 GiB (the 4 GiB reserve, 8 GiB for a full router buffer, 16 GiB) refuses the
 job instead of risking an OOM kill. bb 6.0.0 aborts on an allocator assertion with four threads or
 fewer on that circuit, so the job always sets at least eight bb threads, overriding an inherited
-`HARDWARE_CONCURRENCY`, and is time-sliced on a smaller host. Four concurrent secure-Large rounds
+`HARDWARE_CONCURRENCY`, and is time-sliced on a smaller host. Four concurrent secure-Medium rounds
 hold about 299 MiB of publications, so the publication outbox and its recovery limit are 512 MiB. On
 Sepolia, `upgrade:v19` deploys both routes and adds `setCommitteeThresholds(3, [34, 45])` from the
 configuration. The call follows the upgrade in the batch, because the earlier implementation reverts
-on size 3; `prepare` reads that revert as an unset threshold only for Large, the size this release
+on size 3; `prepare` reads that revert as an unset threshold only for Medium, the size this release
 adds. `upgrade:v19` does not change timeout windows. Live Sepolia holds `dkgWindow` 1800 s, and one
-Large node measured 1,213 s of DKG on 16 cores / 32 threads, so a Sepolia batch must add
+Medium node measured 1,213 s of DKG on 16 cores / 32 threads, so a Sepolia batch must add
 `setTimeoutConfig` with the configured windows, which raise `dkgWindow` to 7200 s for every Sepolia
 committee size; node checkpoints scale with it. A fresh deployment sets them from the configuration.
 `upgrade:v19:validate`, which `upgrade:v19:resume` runs first, compares `getTimeoutConfig()` with
@@ -328,17 +347,17 @@ the configured windows and refuses while they differ. An owner that unpauses dir
 check.
 
 Sepolia is normally redeployed for a release rather than upgraded in place; the in-place steps above
-apply only if it is upgraded instead. Either way, Large needs a CRISP program built against this
+apply only if it is upgraded instead. Either way, Medium needs a CRISP program built against this
 release. Review of the recorded dev.3 CRISP deployment found that its `validate()` decodes the full
-`E3`, whose committee enum then ends at 2 (not checked from this repository), so a Large request
-would revert during creation even with 45 operators. Before Large is enabled on Sepolia, deploy
-CRISP (separate repository) against this release and complete a Large request through it; the
+`E3`, whose committee enum then ends at 2 (not checked from this repository), so a Medium request
+would revert during creation even with 45 operators. Before Medium is enabled on Sepolia, deploy
+CRISP (separate repository) against this release and complete a Medium request through it; the
 registry tests use a mock program and do not cover this.
 
 The v19 batch upgrades two proxies: Interfold first, then `CiphernodeRegistryOwnable` through its
-own `ProxyAdmin`, before it sets the Large threshold. The registry's linked `DkgPublicationLib`
-decodes the full `E3` struct from `controller.getE3`, and an implementation compiled before Large
-rejects `committeeSize == 3` in that decode, so `publishCommittee` would revert for every Large E3.
+own `ProxyAdmin`, before it sets the Medium threshold. The registry's linked `DkgPublicationLib`
+decodes the full `E3` struct from `controller.getE3`, and an implementation compiled before slot 3
+rejects `committeeSize == 3` in that decode, so `publishCommittee` would revert for every Medium E3.
 `prepare` deploys the registry implementation with `RegistrySortitionLib` and `DkgPublicationLib`
 linked, records it and the previous one in the plan, and checks that the protocol owner owns the
 registry `ProxyAdmin`. `validate` and `resume` refuse until the registry proxy runs the planned
@@ -350,20 +369,31 @@ cutover although it cannot read parameter sets 3 and 4 or the new encodings. Thi
 declares protocol 10: the Sepolia and Mainnet batches raise the required release, readiness counts
 only nodes that acknowledge it, and protocol 10 nodes form a libp2p network separate from protocol 9
 nodes. `--ciphernodes-restarted` still attests that operators run the new build. Live Sepolia also
-has fewer than 45 active operators, so Large requests revert with `InsufficientCiphernodes` until
+has fewer than 45 active operators, so Medium requests revert with `InsufficientCiphernodes` until
 enough operators join. There, `upgrade:v19:resume`, `upgrade:node-release` resume and
 `upgrade:vrf-sortition:resume` take `--sepolia-committee-size` for a smaller gate.
 
-The 7200 s window rests on one node's DKG measurement; it does not qualify Large end to end. The
+The 7200 s window rests on one node's DKG measurement; it does not qualify Medium end to end. The
 nodes-fold step and the 23-leaf C6 Chonk stack are not measured at N = 45. The count budgets in
 `crates/net/src/ingress_limits.rs` and `crates/state/request/src/routing/event_buffer.rs` are now
 sized for four concurrent N = 45 E3s, but no capacity test exercises that load, and their byte
-ceilings are unchanged. Treat Large on Sepolia as a trial until those are measured.
+ceilings are unchanged. Treat Medium on Sepolia as a trial until those are measured.
 
-`CiphernodesCommitteeSize::Large` is an appended variant in the event log, keyshare pending payloads
-and threshold-keyshare recovery, so an older binary cannot read a journal that holds it. It shares
-the unreleased schema-9/protocol-10/generation-2 cutover: rollback uses the prior backup or a
-controlled reset/resync, and a set size-3 threshold cannot be cleared.
+Slot 3 is an appended variant in the event log, keyshare pending payloads and threshold-keyshare
+recovery. A binary predating slot 3 cannot read a journal that holds it. Its introduction shares the
+unreleased schema-9/protocol-10/generation-2 cutover: rollback uses the prior backup or a controlled
+reset/resync, and a set size-3 threshold cannot be cleared.
+
+Renaming the 45-party committee from `Large` to `Medium` changes its source/API name, JSON spelling
+and artifact directories. Its Solidity/SDK ordinal is still 3 and bincode still writes
+`[3, 0, 0, 0]`; request IDs, verifier pins, event identities and positional recovery layouts are
+unchanged. This rename alone requires no protocol, generation or schema bump, governance transaction
+or node-state reset. Switch explicit configuration and artifact paths to `medium` with the new
+tooling; a bare `large` is not an alias. Historical deployment records carry the ordinal, and
+benchmark summaries can identify the old label by their full `(N,H,T)`. Use the original binary and
+matching archive for rollback; the
+[development archive import](circuit-artifacts.md#archive-bytes-are-not-source-or-application-identity)
+does not replace a release.
 
 The DKG runtime slice changes local C1/C2/C4 and native-generation request/response encodings,
 `ThresholdSharePending` (optional SS lane plus encrypted own rows), and keyshare recovery (optional
@@ -532,15 +562,18 @@ activation, mixed-version policy and rollback.
 
 ### Synchronized Minimum rollout proposal (v1, pending review)
 
-1. **Candidate scope.** The local candidate admits `sync-secure-8192/minimum` for one ciphertext. SS
-   retains its scheme route; secure Minimum requires a pair under its full configuration ID. Both
-   addresses are frozen per request. Insecure synchronized Minimum and larger synchronized
-   committees are not admission options. [Late outside-H setup](dkg.md) changes when a node can
-   finish its existing records. The candidate adds no encoded field, peer message or contract
-   storage slot. It retains schema 9, gossip/sync 7/6 and 10/2 for local staging. An older binary
-   can discard an unfinished join at `KeyPublished`; keep each qualification store with its matching
-   binary. No admitted synchronized requests need migration. Do not relabel an older allocation or
-   resume it with a fresh draw
+1. **Candidate scope.** SS remains the sole admitted protocol. Both synchronized selections resolve
+   new work to the matching x3 definition at Minimum, Micro, Small and Medium. Insecure x3 is
+   rehearsal-only and appends serialized index 5. Pre-x3 secure and secure x3 keep indices 3 and 4.
+   Old binaries cannot decode index 5; do not share an insecure x3 rehearsal store or send its
+   profile to an older peer. There is no conversion of saved state: finished contexts validate their
+   original ID; active or retained-failure legacy contexts block startup. One ciphertext and one
+   designated set per DKG key, including after takeover, is a review assumption.
+   [Late outside-H setup](dkg.md) changes when a node can finish its existing records. The candidate
+   adds no encoded field, peer message or contract storage slot. It retains schema 9, gossip/sync
+   7/6 and 10/2 for local staging. An older binary can discard an unfinished join at `KeyPublished`;
+   keep each qualification store with its matching binary. No admitted synchronized requests need
+   migration. Do not relabel an older allocation or resume it with a fresh draw
    ([#2460 decision](https://github.com/theinterfold/interfold/issues/2460#issuecomment-7161813363)).
 2. **Qualify the release candidate.** The
    [Minimum coexistence rehearsal](../../circuits/qualification/minimum-coexistence.md) records the
@@ -548,13 +581,18 @@ activation, mixed-version policy and rollback.
    request's full configuration ID and committee to the signed DKG route, both child VKs and the
    generated outer verifier. The two profiles share an outer key for each graph. The unpublished
    wrappers select their DKG (setup-tree/C5) and decryption (C6/C7) pins by configuration ID. The
-   existing DKG constructor arguments must match those pins; the registry checks the frozen
-   wrapper's getters at request and publication. The decryption constructor takes
-   `(honk, registry, configId)`. Do not install it in the
-   [existing SS slot](../../packages/interfold-contracts/README.md#to-deploy). Repeat the SS and
-   synchronized paths on the release candidate, including the
+   DKG constructor arguments must match those pins; the registry checks the frozen wrapper's getters
+   at request and publication. The decryption constructor takes `(honk, registry, configId)`. Do not
+   install it in the [existing SS slot](../../packages/interfold-contracts/README.md#to-deploy).
+   Repeat the SS and synchronized paths on the release candidate, including the
    [secure signed registry route](https://github.com/theinterfold/interfold/issues/2549),
-   substitutions, fixed-set failover and reopen.
+   substitutions, fixed-set failover and reopen. The archived Minimum receipts predate x3. The
+   [x3 Minimum and Micro actor tests](https://github.com/theinterfold/interfold/pull/2608) checked
+   local plaintext `37` at degree 8192;
+   [#2597](https://github.com/theinterfold/interfold/issues/2597) still requires release-node
+   evidence. [#2588](https://github.com/theinterfold/interfold/issues/2588) depends on completing
+   [#2456](https://github.com/theinterfold/interfold/issues/2456), including release-node
+   qualification of both Medium profiles. Both have request pins; neither has a mined plaintext.
    [Independent crypto review](https://github.com/theinterfold/interfold/issues/2050#issuecomment-7015286864)
    of DKG provenance, PRF equivalence, noise bounds and retry policy, and protocol-owner review of
    [late setup](https://github.com/theinterfold/interfold/issues/2459#issuecomment-6982354376) are
@@ -612,9 +650,14 @@ referencing retired identities in step 1. `pnpm check:crypto-config` checks all 
 separately from exactly admitted request identities.
 
 If a node of that release still refuses to start, it still owes work under the profile, such as
-accusation or slashing work for a failed E3. Run the previous release until that work ends. Do not
-edit or delete saved state to pass the check. sync-insecure-64 is disabled from the start and no
-contract admits it, so this cutover needs no wait.
+accusation or slashing work for a failed E3. Keep the previous release running through its teardown
+grace **before stopping it**. The timer is in memory; restarting that release after the failure does
+not re-arm it. A retained context can therefore block the upgrade even after the chain ends. For a
+disposable staging store, first confirm that no key share or unsubmitted slashing report is still
+needed, stop the node, back up its store and logs, and use the guarded
+[`interfold node reset-data`](#identity-and-active-state-guards) before resyncing. A refusal
+requires inspecting the obligations it names. For an operator store with unresolved work, retain the
+backup and defer the upgrade; do not clear a checkpoint or assume the timer will fire.
 
 ## Dependency replacement
 

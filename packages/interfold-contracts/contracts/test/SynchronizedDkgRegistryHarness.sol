@@ -10,21 +10,32 @@ import { IPkVerifier } from "../interfaces/IPkVerifier.sol";
 import { BfvProtocol } from "../lib/BfvProtocol.sol";
 import { DkgPublicationLib } from "../lib/DkgPublicationLib.sol";
 import { ICiphernodeRegistry } from "../interfaces/ICiphernodeRegistry.sol";
+import {
+    ISynchronizedDkgRequestContext
+} from "../interfaces/ISynchronizedDkgPublication.sol";
 
 /// @dev Keep test-only checkpoint setup out of the inherited registry's EIP-170 budget.
 library SynchronizedDkgSeedLib {
     function seed(
         ICiphernodeRegistry.Committee storage c,
-        address[3] calldata nodes
+        CiphernodeRegistryOwnable.CommitteeDependencies storage dependencies,
+        address[] calldata nodes,
+        address controller,
+        uint256 e3Id
     ) external {
         require(c.stage == ICiphernodeRegistry.CommitteeStage.None);
         c.stage = ICiphernodeRegistry.CommitteeStage.Finalized;
-        c.threshold = [BfvProtocol.MINIMUM_H, BfvProtocol.MINIMUM_N];
+        (uint32 n, uint32 h, ) = BfvProtocol.synchronizedDimensions(
+            ISynchronizedDkgRequestContext(controller).e3CryptoConfigIds(e3Id)
+        );
+        c.threshold = [h, n];
         c.activeCount = nodes.length;
         for (uint256 i; i < nodes.length; ++i) {
             c.topNodes.push(nodes[i]);
             c.memberStatus[nodes[i]] = ICiphernodeRegistry.MemberStatus.Active;
         }
+        dependencies.interfoldContract = IInterfold(controller);
+        DkgPublicationLib.establishRequestContext(IInterfold(controller), e3Id);
     }
 }
 
@@ -33,11 +44,15 @@ contract SynchronizedDkgRegistryHarness is CiphernodeRegistryOwnable {
     function seed(
         uint256 e3Id,
         address controller,
-        address[3] calldata nodes
+        address[] calldata nodes
     ) external {
-        SynchronizedDkgSeedLib.seed(committees[e3Id], nodes);
-        _committeeDependencies[e3Id].interfoldContract = IInterfold(controller);
-        DkgPublicationLib.establishRequestContext(IInterfold(controller), e3Id);
+        SynchronizedDkgSeedLib.seed(
+            committees[e3Id],
+            _committeeDependencies[e3Id],
+            nodes,
+            controller,
+            e3Id
+        );
     }
 
     function exclude(uint256 e3Id, address node) external {

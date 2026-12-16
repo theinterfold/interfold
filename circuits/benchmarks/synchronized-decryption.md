@@ -30,8 +30,8 @@ altered native share in ACVM. This decryption-only run used native setup opening
 the insecure case had signed registry/authority wrapper integration. The two outer VKs coincide
 because the Minimum recursive verifier has the same shape; the C6 and C7 VKs differ and must be
 pinned independently. See the [versioned manifests](../qualification/README.md) and
-[reproduction commands](../../scripts/circuits/README.md#synchronized-decryption-candidates). Secure
-Micro/Small [PRF-only measurements](synchronized-prf.md) do not qualify decryption.
+[historical reproduction commands](https://github.com/theinterfold/interfold/blob/1d993ae187d4349fdf83a11f95205e0cc7257b17/scripts/circuits/README.md#synchronized-decryption-candidates).
+Secure Micro/Small [PRF-only measurements](synchronized-prf.md) do not qualify decryption.
 
 ## Secure Minimum rerun — 2026-11-25 (#2461)
 
@@ -49,7 +49,8 @@ field. Inputs were native synchronized setup openings.
 
 ## Signed DKG through mined plaintext — 2026-11-26 (#2549)
 
-The [signed Minimum runner](../../scripts/circuits/README.md#synchronized-decryption-candidates)
+The
+[historical signed Minimum runner](https://github.com/theinterfold/interfold/blob/1d993ae187d4349fdf83a11f95205e0cc7257b17/scripts/circuits/README.md#synchronized-decryption-candidates)
 measures both synchronized profiles. The [SS benchmark runner](../../crates/zk/benchmarks/README.md)
 selects the archived SS pairs with `--mode insecure` or `--mode secure`. For comparisons, keep the
 signed rehearsal's debug wall time and full transaction gas separate from the SS runner's release
@@ -207,3 +208,42 @@ alternatives against the same phase and request clocks, including DKG if the set
 The
 [rollout proposal](../../docs/architecture/upgrades.md#synchronized-minimum-rollout-proposal-v1-pending-review)
 tracks the separate review and activation decisions.
+
+## x3 actor requests from Minimum to Medium — 2026-12-14 to 2026-12-15 (#2620)
+
+Each `results_x3_*` directory keeps the `integration_summary.json` that the x3 actor test wrote
+through `BENCHMARK_SUMMARY_OUTPUT`, reformatted by Prettier only. In-process actors run signed DKG,
+roster consents, the ciphertext opening, the designated signed C6 contributions, and fixed-set
+aggregation to a local `PlaintextAggregated` of `37`. The fixture supplies the registry confirmation
+and clock; there is no Anvil, libp2p or node archive. Every run decrypted with the lowest `T+1`
+members of its confirmed roster.
+
+The runs used `cargo test --release` directly, not `pnpm bench:circuits protocol`, so the
+directories have no `benchmark_run_meta.json` or protocol results, and `report` treats them as
+incomplete. Apple M5 Ultra (30 cores, 256 GiB), Nargo `1.0.0-rc.3`, bb `6.0.0`, proof jobs serial.
+The host also ran unrelated low-priority fuzzing and, at times, another of these runs, so read
+timings as single observations, not latency bounds. "Max RSS" is the `/usr/bin/time -l` maximum
+resident set size: the largest single process in the test's tree, not their simultaneous sum, so a
+host needs more than this figure.
+
+| Run                                                                        | Source  | Compile + keys | C0–C4 leaves | Joins, C5 and publication | Ciphertext → plaintext | Actor run |  Max RSS |
+| -------------------------------------------------------------------------- | ------- | -------------: | -----------: | ------------------------: | ---------------------: | --------: | -------: |
+| [Minimum, degree 64](results_x3_insecure_minimum/integration_summary.json) | #2620   |           41 s |         13 s |                      88 s |                   10 s |     111 s | 10.8 GiB |
+| [Small, degree 64](results_x3_insecure_small/integration_summary.json)     | #2620   |          107 s |        563 s |                   5,588 s |                   96 s |   6,254 s | 23.5 GiB |
+| [Medium, degree 64](results_x3_insecure_medium/integration_summary.json)   | #2620   |          257 s |      5,675 s |                  12,320 s |                   67 s |  18,073 s | 44.1 GiB |
+| [Small, secure 8192](results_x3_secure_small/integration_summary.json)     | patch A |        4,124 s |     13,376 s |                   1,361 s |                  524 s |  15,414 s | 50.7 GiB |
+| [Medium, secure 8192](results_x3_secure_medium/integration_summary.json)   | patch B |        6,019 s |     57,755 s |                   6,372 s |                2,154 s |  67,131 s | 87.9 GiB |
+
+"Actor run" starts after compilation and includes checks and shutdown; the columns overlap it and
+must not be added. "#2620" ran that branch at `fed5e03da`. Both patches were local changes at
+`dd2f75745`, the #2617 head. Patch A allowed Small and Medium, compiled the C3 group and used the H
+roster from #2620, but kept the fixture's 2h DKG window; secure Small's joins finished within it.
+Patch B added diagnostic logging and a 48h window. Secure Small overlapped degree-64 runs on patch
+A. Degree-64 Small on #2620 overlapped degree-64 Medium on #2620 and secure Medium, and its joins
+took longer than secure Small's. These runs do not isolate the effect of contention.
+
+The joins, C5 and publication proofs run outside the actors after their DKG window opens. With the
+previous fixed 2h window, neither Medium profile emitted a C6: degree-64 Medium hit its plaintext
+timeout, and secure Medium was stopped after it went idle. Secure C6 contributions took about 89–92
+s per Medium owner. For each committee, the folded DKG and decryption outer VK digests in the
+degree-64 and secure exports are identical.

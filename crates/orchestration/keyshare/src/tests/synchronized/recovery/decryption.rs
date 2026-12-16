@@ -44,18 +44,6 @@ async fn received(rx: &mut UnboundedReceiver<InterfoldEvent>) -> Result<Interfol
         .context("observation channel closed")
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<()>")]
-struct DriveDefinition;
-impl Handler<DriveDefinition> for ThresholdKeyshare {
-    type Result = Result<()>;
-    fn handle(&mut self, _: DriveDefinition, ctx: &mut Self::Context) -> Self::Result {
-        // Only bypass request admission. The real opening and EffectsEnabled mailboxes
-        // must have established every other prerequisite.
-        self.drive_contribution_definition(ctx)
-    }
-}
-
 struct Contributor {
     actor: actix::Addr<ThresholdKeyshare>,
     output: UnboundedReceiver<InterfoldEvent>,
@@ -84,8 +72,8 @@ async fn contributor(
         id.clone(),
         owner as u64,
         KeyshareState::ReadyForDecryption(root.1.clone()),
-        1,
-        3,
+        selected.threshold_m as u64,
+        selected.threshold_n as u64,
         selected.params.clone(),
         signer.address().to_string(),
     );
@@ -153,16 +141,15 @@ pub(super) async fn qualify(
     history: Vec<InterfoldEvent<Unsequenced>>,
     pk: &PublicKey,
     dir: &Path,
-    key: super::cli::Publication<'_>,
 ) -> Result<()> {
     let selected = setups[0].selected();
     let id = &selected.e3_id;
     let profile = selected.params_profile;
+    let committee =
+        CiphernodesCommitteeSize::from_threshold(selected.threshold_m, selected.threshold_n)?;
     let numeric: U256 = id.clone().try_into()?;
     let controller = chain.controller;
-    let wrapper = if let Some(cli) = &chain.cli {
-        cli.decryption
-    } else {
+    let wrapper = {
         let honk: Value = serde_json::from_slice(&fs::read(dir.join("DecryptionHonk.json"))?)?;
         let mut libs = HashMap::new();
         for (name, compiled) in honk.as_object().unwrap() {
@@ -193,58 +180,15 @@ pub(super) async fn qualify(
     };
     let p = &pk.params;
     // Compute one level-zero output under the published key.
-    let encrypt = |value: u64| -> Result<Ciphertext> {
-        let bytes = e3_bfv_client::bfv_encrypt(
-            vec![value],
-            pk.to_bytes(),
-            p.degree(),
-            p.plaintext(),
-            p.moduli(),
-        )?;
-        Ok(Ciphertext::from_bytes(&bytes, p)?)
-    };
-    let ct = (&encrypt(19)? + &encrypt(18)?).to_bytes();
+    let ct = encrypted_sum(pk)?;
     let commitment = e3_bfv_client::compute_ct_commitment_with_params(&ct, p)?;
     let checkpoint = Checkpoint::new(controller, &chain.provider);
-    let receipt = if chain.cli.is_some() {
-        let lifecycle = IInterfold::new(controller, &chain.provider);
-        let current = lifecycle.getE3(numeric).call().await?;
-        ensure!(current.decryptionVerifier == wrapper);
-        let now = chain
-            .provider
-            .get_block_by_number(alloy::eips::BlockNumberOrTag::Latest)
-            .await?
-            .context("missing chain head")?
-            .header
-            .timestamp;
-        if current.inputWindow[1] > U256::from(now) {
-            chain
-                .provider
-                .anvil_set_next_block_timestamp(current.inputWindow[1].try_into()?)
-                .await?;
-            chain.provider.evm_mine(None).await?;
-        }
-        let reference = IInterfold::CiphertextOutputReference {
-            contentHash: keccak256(&ct),
-            ciphertextCommitment: commitment.into(),
-            computeProof: Bytes::from_static(&[1]),
-            availabilityProof: Bytes::copy_from_slice(&ct),
-        };
-        lifecycle
-            .publishCiphertextOutput(numeric, reference.abi_encode().into())
-            .send()
-            .await?
-            .get_receipt()
-            .await?
-    } else {
-        checkpoint
-            .seedCiphertext(numeric, keccak256(&ct), commitment.into(), wrapper)
-            .send()
-            .await?
-            .get_receipt()
-            .await?
-    };
-    let ciphertext_observed = e3_test_support::BenchmarkInstant::now();
+    let receipt = checkpoint
+        .seedCiphertext(numeric, keccak256(&ct), commitment.into(), wrapper)
+        .send()
+        .await?
+        .get_receipt()
+        .await?;
     ensure!(receipt.status());
     let node = DiskJournal::open(dir, "plaintext").await?;
     let bus = &node.bus;
@@ -278,9 +222,19 @@ pub(super) async fn qualify(
     let deadline = rt.open_deadline(id, None).await?;
     let owner =
         |i: usize, keys| contributor(i, keys, &rt, &recovered[i], &setups[i], &signers[i], dir);
-    let first_owner = owner(0, keys.clone()).await?;
-    let last_owner = owner(2, keys.clone()).await?;
-    for local in [&first_owner, &last_owner] {
+    // Subscribe before DA delivery. Only the mined DKG authority is available at this point.
+    let key = keys.get(id).context("missing confirmed DKG key")?;
+    let CanonicalDkgAnchors::Synchronized(authority) = &key.dkg_anchors else {
+        anyhow::bail!("missing synchronized authority");
+    };
+    let designated = &authority.party_ids[..=selected.threshold_m];
+    ensure!(designated
+        .iter()
+        .copied()
+        .eq((0..selected.threshold_n as u32).step_by(2)));
+    let mut contributors = Vec::new();
+    for &party in designated {
+        let local = owner(party as usize, keys.clone()).await?;
         bus.subscribe_all(
             &[
                 EventType::EffectsEnabled,
@@ -288,8 +242,14 @@ pub(super) async fn qualify(
             ],
             local.actor.clone().recipient(),
         );
+        contributors.push(local);
     }
+    let start = std::time::Instant::now();
     let opening = ciphertext_delivery::retrieve(chain, &receipt, &ct, &node, id, &keys).await?;
+    let plan = keys
+        .synchronized_decryption_definition(id, profile, &[ArcBytes::from_bytes(&ct)])?
+        .context("missing confirmed decryption plan")?;
+    ensure!(plan.committee() == committee && plan.designated() == designated);
     let restarted = CanonicalPublicKeys::default();
     CanonicalKeyProjection::new(restarted.clone(), HashMap::from([(31337, controller)]))
         .recover(&node.reader, &[AggregateId::new(31337)], HashSet::new())
@@ -318,7 +278,14 @@ pub(super) async fn qualify(
         EventType::DecryptionshareCreated,
         standby.clone().recipient(),
     );
-    let a = first_owner.signed().await?;
+    let last_owner = contributors.pop().context("missing last owner")?;
+    let last = last_owner.owner;
+    let mut contributors = contributors.into_iter();
+    let a = contributors
+        .next()
+        .context("missing first owner")?
+        .signed()
+        .await?;
     let replacement = owner(0, restarted.clone()).await?;
     replacement.actor.send(opening).await?;
     replacement
@@ -341,8 +308,18 @@ pub(super) async fn qualify(
     let first = received(&mut candidates).await?;
     let duplicate = received(&mut candidates).await?;
     ensure!(first.get_data() == duplicate.get_data() && first.seq() < duplicate.seq());
-    // Same frozen request and one honest share: even a new coordinator cannot start.
-    if chain.cli.is_none() {
+    let mut expected = vec![first.seq()];
+    for local in contributors {
+        let party = local.owner;
+        send(local.signed().await?, 103 + u128::from(party))?;
+        let row = received(&mut candidates).await?;
+        ensure!(
+            matches!(row.get_data(), InterfoldEventData::DecryptionshareCreated(b) if b.party_id == party)
+        );
+        expected.push(row.seq());
+    }
+    // One designated share short: even a new coordinator cannot start.
+    {
         let snapshot = chain.provider.anvil_snapshot().await?;
         for (at, expired) in [(deadline, false), (deadline + 1, true)] {
             chain.provider.anvil_set_next_block_timestamp(at).await?;
@@ -364,34 +341,39 @@ pub(super) async fn qualify(
         ensure!(chain.provider.anvil_revert(snapshot).await?);
     }
     let b = last_owner.signed().await?;
-    let plan = keys
-        .synchronized_decryption_definition(id, profile, &[ArcBytes::from_bytes(&ct)])?
-        .unwrap();
-    ensure!(!keys.take_first_reservation(&plan, 0) && !keys.take_first_reservation(&plan, 2));
+    ensure!(designated
+        .iter()
+        .all(|&party| !keys.take_first_reservation(&plan, party)));
     ensure!(!restarted.take_first_reservation(&plan, 0));
     let mut mixed = b.clone();
     let mut payload = mixed.signed_decryption_proofs[0].payload.clone();
     let mut row = payload.proof.public_signals.to_vec();
     row[31] ^= 1;
     payload.proof.public_signals = ArcBytes::from_bytes(&row);
-    mixed.signed_decryption_proofs[0] = SignedProofPayload::sign(payload, &signers[2])?;
-    send(mixed, 103)?;
+    mixed.signed_decryption_proofs[0] = SignedProofPayload::sign(payload, &signers[last as usize])?;
+    send(mixed, 120)?;
     let mut bad = b.clone();
     let mut payload = bad.signed_decryption_proofs[0].payload.clone();
     let mut wrong = payload.proof.data.to_vec();
     wrong[31] ^= 1;
     payload.proof.data = ArcBytes::from_bytes(&wrong);
-    bad.signed_decryption_proofs[0] = SignedProofPayload::sign(payload, &signers[2])?;
-    send(bad, 104)?;
-    send(b, 105)?;
+    bad.signed_decryption_proofs[0] = SignedProofPayload::sign(payload, &signers[last as usize])?;
+    send(bad, 121)?;
+    send(b, 122)?;
     let _mixed = received(&mut candidates).await?;
     let _bad = received(&mut candidates).await?;
-    let second = received(&mut candidates).await?;
+    let final_row = received(&mut candidates).await?;
+    expected.push(final_row.seq());
     ensure!(
-        received(&mut ready).await?.seq() > second.seq(),
-        "readiness preceded the second designated row"
+        received(&mut ready).await?.seq() > final_row.seq(),
+        "readiness preceded the final designated row"
     );
     let saved = node.db.scope("review-standby");
+    eprintln!(
+        "DA opening through standby readiness: {:.2?}",
+        start.elapsed()
+    );
+    let takeover = std::time::Instant::now();
     ensure!(
         saved
             .scope("started")
@@ -406,7 +388,7 @@ pub(super) async fn qualify(
     let circuit = prover
         .circuits_dir(
             e3_zk_config::CircuitVariant::Recursive,
-            &profile.artifacts_dir_for_committee(COMMITTEE)?,
+            &profile.artifacts_dir_for_committee(committee)?,
         )
         .join(c7.dir_path())
         .join(format!("{}.json", c7.as_str()));
@@ -414,7 +396,7 @@ pub(super) async fn qualify(
     fs::rename(&circuit, &offline)?;
     let role = |active| AggregatorChanged {
         e3_id: id.clone(),
-        active_party_id: Some(if active { 2 } else { 0 }),
+        active_party_id: Some(if active { last } else { 0 }),
         is_aggregator: active,
     };
     standby
@@ -429,7 +411,7 @@ pub(super) async fn qualify(
         }
     })
     .await??;
-    ensure!(started == [first.seq(), second.seq()]);
+    ensure!(started == expected);
     standby
         .send(keyshare_event(role(false), 200, EventSource::Local))
         .await?;
@@ -440,7 +422,7 @@ pub(super) async fn qualify(
     let node = DiskJournal::open(dir, "plaintext").await?;
     let saved = node.db.scope("review-standby");
     ensure!(saved.scope("started").read_checked::<Vec<u64>>().await? == Some(started));
-    for (owner, seq) in [(0, first.seq()), (2, second.seq())] {
+    for (owner, seq) in designated.iter().zip(expected) {
         ensure!(
             saved
                 .scope(format!("verified-{owner}"))
@@ -464,7 +446,7 @@ pub(super) async fn qualify(
             HashSet::from([id.clone()]),
         )
         .await?;
-    ensure!(recovered_keys.synchronized_candidates(id) == Some((outsider.seq(), second.seq())));
+    ensure!(recovered_keys.synchronized_candidates(id) == Some((outsider.seq(), final_row.seq())));
     ensure!(recovered_keys.first_live_opening(id).is_none());
     let mut results = listen(&node.bus, EventType::PlaintextAggregated);
     let resumed = collector(&node, &recovered_keys, false);
@@ -508,6 +490,10 @@ pub(super) async fn qualify(
         "demoted restart must release the verified checkpoint without reproving C7"
     );
     fs::rename(&offline, &circuit)?;
+    eprintln!(
+        "Takeover, disk recovery and result replay: {:.2?}",
+        takeover.elapsed()
+    );
     let writer = e3_evm::EthProvider::new(
         ProviderBuilder::new()
             .wallet(signers[0].clone())
@@ -515,71 +501,57 @@ pub(super) async fn qualify(
     )
     .await?;
     let final_proof = &intent.decryption_aggregator_proofs[0];
-    let pins = e3_request::canonical_key::SynchronizedChildPins::for_profile(profile, COMMITTEE)?;
-    let other_profile = if profile == PROFILE {
-        BfvProfile::SyncDecSecure8192
-    } else {
-        PROFILE
+    let pins = e3_request::canonical_key::SynchronizedChildPins::for_profile(profile, committee)?;
+    let legacy = match profile {
+        BfvProfile::SyncDecX3Insecure64 => BfvProfile::SyncDecInsecure64,
+        BfvProfile::SyncDecX3Secure8192 => BfvProfile::SyncDecSecure8192,
+        _ => anyhow::bail!("expected an x3 request, got {profile}"),
     };
-    let other =
-        e3_request::canonical_key::SynchronizedChildPins::for_profile(other_profile, COMMITTEE)?;
+    // The pre-x3 Micro record is an offline comparison, not a runtime verifier route.
+    let other_c6 = if committee == COMMITTEE {
+        e3_request::canonical_key::SynchronizedChildPins::for_profile(legacy, committee)?.c6
+    } else {
+        let file = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../circuits/qualification")
+            .join(legacy.name())
+            .join(committee.as_str())
+            .join("manifest.json");
+        let manifest: Value = serde_json::from_slice(&fs::read(file)?)?;
+        ensure!(
+            manifest["cryptoConfigId"]
+                == legacy.definition_crypto_config_id(committee)?.to_string()
+        );
+        let c6 = manifest["circuits"]
+            .as_array()
+            .context("missing legacy circuits")?
+            .iter()
+            .find(|c| c["role"] == CircuitName::ThresholdShareDecryption.as_str())
+            .context("missing pre-x3 C6")?;
+        c6["vkHash"]
+            .as_str()
+            .context("missing C6 key hash")?
+            .parse::<B256>()?
+    };
+    // C7 can survive a PRF change, so substitute a different committee's key.
+    let other_c7 = e3_request::canonical_key::SynchronizedChildPins::for_profile(
+        profile,
+        if committee == COMMITTEE {
+            CiphernodesCommitteeSize::Micro
+        } else {
+            COMMITTEE
+        },
+    )?
+    .c7;
+    ensure!(pins.c6 != other_c6 && pins.c7 != other_c7);
     let lifecycle = IInterfold::new(controller, &chain.provider);
     let output = Bytes::copy_from_slice(&intent.decrypted_output[0]);
-    if let Some(cli) = &chain.cli {
-        plan.check_current(&keys, &ArcBytes::from_bytes(&ct))?;
-        let mined =
-            e3_evm::publish_synchronized_plaintext_definition(writer, &keys, controller, &intent)
-                .await?
-                .context("missing mined plaintext")?;
-        let plaintext_observed = e3_test_support::BenchmarkInstant::now();
-        ensure!(mined.status(), "plaintext publication reverted");
-        ensure!(
-            mined
-                .logs()
-                .iter()
-                .filter(|log| log.address() == controller)
-                .filter_map(|log| log
-                    .log_decode::<IInterfold::PlaintextOutputPublished>()
-                    .ok())
-                .any(|log| log.inner.data.e3Id == numeric
-                    && log.inner.data.plaintextOutput == output),
-            "no mined plaintext for the CLI E3"
-        );
-        cli.record(
-            controller,
-            &plan,
-            u64::from_le_bytes(output[..8].try_into()?),
-            [
-                key,
-                super::cli::Publication {
-                    receipt: &receipt,
-                    observed: ciphertext_observed,
-                },
-                super::cli::Publication {
-                    receipt: &mined,
-                    observed: plaintext_observed,
-                },
-            ],
-        )?;
-        let state = lifecycle.getE3(numeric).call().await?;
-        ensure!(
-            state.plaintextOutput == output
-                && state.decryptionVerifier == cli.decryption
-                && state.pkVerifier == cli.dkg
-                && lifecycle.getE3Stage(numeric).call().await?
-                    == u8::from(e3_evm_contracts::E3Stage::Complete),
-            "final SyncDec state differs from the mined request or plaintext"
-        );
-        node.close().await?;
-        return Ok(());
-    }
     use e3_evm_contracts::decryption_errors::SynchronizedDecryptionVerifier::{
         DomainBindingMismatch, VkHashMismatch,
     };
     for (c6, c7) in [
-        (other.c6, pins.c7),
-        (pins.c6, other.c7),
-        (other.c6, other.c7),
+        (other_c6, pins.c7),
+        (pins.c6, other_c7),
+        (other_c6, other_c7),
     ] {
         let mut swapped = final_proof.clone();
         let mut fields = swapped.public_signals.to_vec();
@@ -598,10 +570,13 @@ pub(super) async fn qualify(
     }
     if let Some(export) = std::env::var_os("E3_SYNC_OTHER_PROFILE_EXPORT") {
         let export = Path::new(&export);
+        let (_, archived) = archived_publication(export)?;
+        let archived_pins =
+            e3_request::canonical_key::SynchronizedChildPins::for_profile(archived, COMMITTEE)?;
         let fields = fs::read(export.join("public_inputs"))?;
         ensure!(
-            fields.get(..32) == Some(other.c6.as_slice())
-                && fields.get(32..64) == Some(other.c7.as_slice())
+            fields.get(..32) == Some(archived_pins.c6.as_slice())
+                && fields.get(32..64) == Some(archived_pins.c7.as_slice())
         );
         let foreign = Proof::new(
             final_proof.circuit,
@@ -740,8 +715,13 @@ pub(super) async fn qualify(
                 .await?
                 == 5
     );
+    let owners = designated
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
     eprintln!(
-        "{profile} plaintext 37, designated [0,2]: {} gas",
+        "{profile} plaintext 37, designated [{owners}]: {} gas",
         mined.gas_used
     );
     ensure!(
@@ -752,7 +732,7 @@ pub(super) async fn qualify(
     let db = &node.db;
     let scope = db.scope("review-standby");
     let prefix = scope.scope("").scope_bytes().to_vec();
-    ensure!(db.keys_with_prefix(prefix.clone()).await?.len() == 4);
+    ensure!(db.keys_with_prefix(prefix.clone()).await?.len() == designated.len() + 2);
     let sibling = db.scope("review-standby-other").scope("result");
     sibling.write_sync(37u64).await?;
     node.bus
@@ -785,8 +765,16 @@ pub(super) async fn qualify(
         let mut publication: Value =
             serde_json::from_slice(&fs::read(dir.join("publication.json"))?)?;
         let object = publication.as_object_mut().context("missing publication")?;
-        object.remove("vk");
-        object.remove("decryption_vk");
+        for (field, filename) in [
+            ("vk", "dkg_aggregator.vk"),
+            ("decryption_vk", "decryption_aggregator.vk"),
+        ] {
+            let key = object.remove(field).context("missing outer VK path")?;
+            fs::copy(
+                key.as_str().context("invalid outer VK path")?,
+                export.join(filename),
+            )?;
+        }
         fs::write(
             export.join("publication.json"),
             serde_json::to_vec(&publication)?,

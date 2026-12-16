@@ -74,6 +74,7 @@ pub struct VerificationKeys<'a> {
     pub c1: VerificationKey<'a>,
     pub c2: VerificationKey<'a>,
     pub c3: VerificationKey<'a>,
+    pub c3_group: Option<VerificationKey<'a>>,
     pub c4: VerificationKey<'a>,
     pub node: VerificationKey<'a>,
 }
@@ -93,7 +94,10 @@ pub(crate) fn hash(fields: &[Field]) -> Result<Field, WitnessError> {
 
 impl VerificationKeys<'_> {
     pub fn dealer_tree(&self) -> Result<Field, WitnessError> {
-        hash(&[self.c1.hash, self.c2.hash, self.c3.hash])
+        match &self.c3_group {
+            Some(group) => hash(&[self.c1.hash, self.c2.hash, group.hash, self.c3.hash]),
+            None => hash(&[self.c1.hash, self.c2.hash, self.c3.hash]),
+        }
     }
 
     pub fn setup_tree(&self) -> Result<Field, WitnessError> {
@@ -196,9 +200,54 @@ pub fn dealer_batch(
     Ok(field)
 }
 
-/// Complete non-self C3 fan-out, recipient-major then threshold CRT-major. Explicit slot metadata
-/// cannot hide omissions or duplicates: its only supported order is derived from the owner/config.
-pub fn dealer(
+pub struct C3Group {
+    pub inputs: Value,
+    public_signals: Vec<u8>,
+}
+
+pub struct DealerInputs {
+    outer: Value,
+    groups: Vec<C3Group>,
+}
+
+impl DealerInputs {
+    pub fn groups(&self) -> &[C3Group] {
+        &self.groups
+    }
+
+    /// The consumer reconstructs each group's statement from the same C3 rows it joins to C2.
+    pub fn finish(mut self, groups: &[Child<'_>]) -> Result<Value, WitnessError> {
+        if groups.len() != self.groups.len() {
+            return Err(invalid("wrong number of C3 group proofs"));
+        }
+        if !groups.is_empty() {
+            let mut proofs = Vec::with_capacity(groups.len());
+            for (group, expected) in groups.iter().zip(self.groups) {
+                if group.circuit != CircuitName::SynchronizedC3Group
+                    || group.public_signals != expected.public_signals
+                {
+                    return Err(invalid("C3 group does not open its expected ordered rows"));
+                }
+                proofs.push(fields(group.proof)?);
+            }
+            self.outer["group_proofs"] = Value::Array(proofs);
+        }
+        Ok(self.outer)
+    }
+}
+
+fn c3_inputs(rows: &[Child<'_>], key: &VerificationKey<'_>) -> Result<Value, WitnessError> {
+    let mut input = json!({
+        "c3_proofs": rows.iter().map(|row| fields(row.proof)).collect::<Result<Vec<_>, _>>()?,
+        "c3_public": rows.iter().map(|row| fields(row.public_signals)).collect::<Result<Vec<_>, _>>()?,
+    });
+    key.insert(&mut input, "c3")?;
+    Ok(input)
+}
+
+/// Complete non-self C3 fan-out, recipient-major then threshold CRT-major. Validate the entire
+/// dealer before scheduling any group proof, including joins across group boundaries.
+pub fn dealer_inputs(
     config: &Configs,
     binding: SetupBinding,
     id: u32,
@@ -206,7 +255,7 @@ pub fn dealer(
     c2: Child<'_>,
     c3: &[Child<'_>],
     keys: &VerificationKeys<'_>,
-) -> Result<Value, WitnessError> {
+) -> Result<DealerInputs, WitnessError> {
     owner(config, id)?;
     let generation = statement(config, &c1, CircuitName::PkGeneration)?;
     let sharing = statement(config, &c2, CircuitName::SkShareComputation)?;
@@ -237,23 +286,57 @@ pub fn dealer(
             slot += 1;
         }
     }
-    let mut input = json!({"setup_binding": binding_json(binding), "dealer_id": id});
+    let mut groups = Vec::new();
+    let mut input = match (config.c3_group_rows(), &keys.c3_group) {
+        (None, None) => c3_inputs(c3, &keys.c3)?,
+        (Some(width), Some(group_key)) => {
+            if !c3.len().is_multiple_of(width) {
+                return Err(invalid("incomplete final C3 group"));
+            }
+            for rows in c3.chunks_exact(width) {
+                let mut public_signals = keys.c3.hash.to_vec();
+                for row in rows {
+                    public_signals.extend_from_slice(row.public_signals);
+                }
+                groups.push(C3Group {
+                    inputs: c3_inputs(rows, &keys.c3)?,
+                    public_signals,
+                });
+            }
+            let mut outer = json!({
+                "c3_key_hash": format!("0x{}", hex::encode(keys.c3.hash)),
+                "c3_public": c3.iter().map(|row| fields(row.public_signals)).collect::<Result<Vec<_>, _>>()?,
+            });
+            group_key.insert(&mut outer, "group")?;
+            outer
+        }
+        _ => {
+            return Err(WitnessError::VerificationKey(
+                "wrong C3 group key selection".into(),
+            ))
+        }
+    };
+    input["setup_binding"] = binding_json(binding);
+    input["dealer_id"] = json!(id);
     insert_child(&mut input, "c1", &c1, &keys.c1)?;
     insert_child(&mut input, "c2", &c2, &keys.c2)?;
-    // A single VK verifies every C3 row.
-    insert_child(&mut input, "c3", &c3[0], &keys.c3)?;
-    input.as_object_mut().unwrap().remove("c3_proof");
-    input["c3_proofs"] = Value::Array(
-        c3.iter()
-            .map(|child| fields(child.proof))
-            .collect::<Result<_, _>>()?,
-    );
-    input["c3_public"] = Value::Array(
-        c3.iter()
-            .map(|child| fields(child.public_signals))
-            .collect::<Result<_, _>>()?,
-    );
-    Ok(input)
+    Ok(DealerInputs {
+        outer: input,
+        groups,
+    })
+}
+
+/// Direct dealer circuit inputs (Minimum and Micro).
+pub fn dealer(
+    config: &Configs,
+    binding: SetupBinding,
+    id: u32,
+    c1: Child<'_>,
+    c2: Child<'_>,
+    c3: &[Child<'_>],
+    keys: &VerificationKeys<'_>,
+) -> Result<Value, WitnessError> {
+    dealer_inputs(config, binding, id, c1, c2, c3, keys)?.finish(&[])
 }
 
 /// Join the selected dealers to one recipient, including recipients outside H. Its own C2 is
@@ -359,6 +442,7 @@ mod tests {
             c1: key(fields, 2),
             c2: key(fields, 3),
             c3: key(fields, 4),
+            c3_group: None,
             c4: key(fields, 5),
             node: key(fields, 6),
         }
@@ -381,6 +465,15 @@ mod tests {
             hash[31] += 10;
             assert_ne!(changed.setup_tree().unwrap(), original);
         }
+        let mut grouped = keys(&bytes);
+        grouped.c3_group = Some(key(&bytes, 7));
+        let grouped_tree = grouped.setup_tree().unwrap();
+        assert_ne!(original, grouped_tree);
+        grouped.c3.hash[31] ^= 1;
+        assert_ne!(grouped_tree, grouped.setup_tree().unwrap());
+        grouped.c3.hash[31] ^= 1;
+        grouped.c3_group = Some(key(&bytes, 8));
+        assert_ne!(grouped_tree, grouped.setup_tree().unwrap());
         let mut changed = keys(&bytes);
         std::mem::swap(&mut changed.c1, &mut changed.c3);
         assert_ne!(changed.setup_tree().unwrap(), original);
@@ -388,6 +481,101 @@ mod tests {
         assert!(changed.setup_tree().is_err());
         assert!(fields(&[0; 31]).is_err());
         assert!(fields(&[255; 32]).is_err());
+    }
+
+    #[test]
+    fn small_dealer_groups_bind_the_c3_key_and_every_ordered_non_self_row() {
+        use CircuitName::{PkGeneration, ShareEncryption, SkShareComputation, SynchronizedC3Group};
+        let config = Configs::for_profile(
+            BfvProfile::SyncDecX3Secure8192,
+            CiphernodesCommitteeSize::Small,
+        )
+        .unwrap();
+        let proof = [0; 32];
+        let mut keys = keys(&proof);
+        keys.c3_group = Some(key(&proof, 7));
+        // A self slot in the middle makes a full-committee position differ from a non-self row.
+        let dealer = 5u32;
+        let mut c1 = [0; 5 * 32];
+        let mut c2 = vec![0; (5 + 19 * 3) * 32];
+        c1[95] = dealer as u8;
+        c2[95] = dealer as u8;
+        let mut c3 = Vec::new();
+        for recipient in 0..19 {
+            for limb in 0..3 {
+                let slot = 3 * recipient + limb;
+                let tag = (slot + 1) as u8;
+                c2[(4 + slot) * 32 + 31] = tag;
+                if recipient != dealer as usize {
+                    let mut row = [0; 96];
+                    row[31] = recipient as u8;
+                    row[63] = tag;
+                    row[95] = tag + 60;
+                    c3.push(row);
+                }
+            }
+        }
+        let prepare = || {
+            dealer_inputs(
+                &config,
+                [0, 0],
+                dealer,
+                Child {
+                    circuit: PkGeneration,
+                    proof: &proof,
+                    public_signals: &c1,
+                },
+                Child {
+                    circuit: SkShareComputation,
+                    proof: &proof,
+                    public_signals: &c2,
+                },
+                &c3.iter()
+                    .map(|row| Child {
+                        circuit: ShareEncryption,
+                        proof: &proof,
+                        public_signals: row,
+                    })
+                    .collect::<Vec<_>>(),
+                &keys,
+            )
+            .unwrap()
+        };
+        let statements: Vec<Vec<u8>> = c3
+            .chunks_exact(18)
+            .map(|rows| {
+                let mut statement = keys.c3.hash.to_vec();
+                for row in rows {
+                    statement.extend(row);
+                }
+                statement
+            })
+            .collect();
+        let finish = |rows: &[Vec<u8>]| {
+            prepare().finish(
+                &rows
+                    .iter()
+                    .map(|row| Child {
+                        circuit: SynchronizedC3Group,
+                        proof: &proof,
+                        public_signals: row,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(prepare().groups().len(), 3);
+        let outer = finish(&statements).unwrap();
+        assert_eq!(outer["group_proofs"].as_array().unwrap().len(), 3);
+        assert_eq!(outer["c3_public"].as_array().unwrap().len(), 54);
+        assert!(finish(&statements[..2]).is_err());
+        let mut wrong = statements.clone();
+        wrong.swap(1, 2);
+        assert!(finish(&wrong).is_err());
+        for field in [0, 1, 54] {
+            let mut wrong = statements.clone();
+            wrong[2][32 * field + 31] ^= 1;
+            assert!(finish(&wrong).is_err());
+        }
     }
 
     #[test]

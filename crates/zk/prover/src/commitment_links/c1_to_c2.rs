@@ -125,7 +125,7 @@ mod tests {
                 CiphernodesCommitteeSize::Minimum,
                 CiphernodesCommitteeSize::Micro,
                 CiphernodesCommitteeSize::Small,
-                CiphernodesCommitteeSize::Large,
+                CiphernodesCommitteeSize::Medium,
             ] {
                 let c1 =
                     threshold::pk_generation::Configs::new(preset, &params, committee).unwrap();

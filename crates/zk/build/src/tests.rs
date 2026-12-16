@@ -52,13 +52,7 @@ fn source_refresh_normalizes_matrix_selections_without_touching_artifacts() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    seed_sync_entrypoints(&repo, root);
-    artifacts::copy_tree(
-        &repo.join("circuits/lib"),
-        &root.join("circuits/lib"),
-        &["target", "Prover.toml", "Witness.toml"],
-    )
-    .unwrap();
+    seed_sync_sources(&repo, root);
     for file in [
         "scripts/circuits/build-pairs.json",
         "packages/interfold-contracts/scripts/utils.ts",
@@ -66,7 +60,6 @@ fn source_refresh_normalizes_matrix_selections_without_touching_artifacts() {
     ] {
         write(root, file, fs::read(repo.join(file)).unwrap());
     }
-    write_pins(root);
     write(
         root,
         "dist/circuits/saved/.build-stamp.json",
@@ -79,9 +72,9 @@ fn source_refresh_normalizes_matrix_selections_without_touching_artifacts() {
     );
     let archived = snapshot(&root.join("dist"));
     for [preset, committee] in build_pairs(root).unwrap() {
-        let mut selection = configuration::prepare_profile(
+        let mut selection = configuration::prepare_selection(
             root,
-            super::profile(&preset).unwrap(),
+            super::preset(&preset).unwrap(),
             committee.parse().unwrap(),
             false,
         )
@@ -282,15 +275,8 @@ fn build_policy_rejects_disabled_pairs_before_tools_and_filters_all_selectors() 
     }
 }
 
-fn sync_request() -> Request {
-    let mut request = request();
-    request.preset = PresetSelection::Single(BfvProfile::SyncDecInsecure64);
-    request.circuits = vec!["pk".into()];
-    request
-}
-
 #[test]
-fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
+fn release_pairs_exclude_retired_and_unqualified_synchronized_artifacts() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     write(
@@ -299,19 +285,27 @@ fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
         fs::read(repo.join("scripts/circuits/build-pairs.json")).unwrap(),
     );
     let before = snapshot(temp.path());
-    for operation in [
-        Operation::Build,
-        Operation::Hash,
-        Operation::SyncPreset,
-        Operation::SyncConfig,
+    for profile in [
+        BfvProfile::SyncDecInsecure64,
+        BfvProfile::SyncDecSecure8192,
+        BfvProfile::SyncDecX3Insecure64,
+        BfvProfile::SyncDecX3Secure8192,
     ] {
-        let mut selected = sync_request();
-        selected.operation = operation;
-        assert!(execute(temp.path(), &selected)
-            .unwrap_err()
-            .to_string()
-            .contains("Unsupported preset/committee pair"));
-        assert_eq!(snapshot(temp.path()), before);
+        for operation in [
+            Operation::Build,
+            Operation::Hash,
+            Operation::SyncPreset,
+            Operation::SyncConfig,
+        ] {
+            let mut selected = request();
+            selected.preset = PresetSelection::Single(profile);
+            selected.operation = operation;
+            assert!(execute(temp.path(), &selected)
+                .unwrap_err()
+                .to_string()
+                .contains("Unsupported preset/committee pair"));
+            assert_eq!(snapshot(temp.path()), before);
+        }
     }
     let pairs = build_pairs(&repo).unwrap();
     assert_eq!(
@@ -327,54 +321,41 @@ fn only_secure_minimum_joins_the_eight_ss_build_pairs() {
         .iter()
         .filter(|pair| profile(&pair[0]).unwrap().protocol() == BfvDecryptionProtocol::Synchronized)
         .collect();
-    assert_eq!(
-        sync,
-        [&["sync-secure-8192".to_owned(), "minimum".to_owned()]]
-    );
+    assert!(sync.is_empty());
     let mut secure = request();
     secure.preset = PresetSelection::Single(BfvProfile::SyncDecSecure8192);
-    secure.validate(&repo).unwrap();
-    assert!(BfvProfile::SyncDecSecure8192.admission_enabled());
+    assert!(secure.validate(&repo).is_err());
+    assert!(!BfvProfile::SyncDecSecure8192.admission_enabled());
     assert!(!BfvProfile::SyncDecInsecure64.admission_enabled());
+    for profile in [
+        BfvProfile::SyncDecX3Insecure64,
+        BfvProfile::SyncDecX3Secure8192,
+    ] {
+        secure.preset = PresetSelection::Single(profile);
+        for size in CiphernodesCommitteeSize::ALL {
+            secure.committee = CommitteeSelection::Single(size);
+            assert!(
+                secure.validate(&repo).is_err(),
+                "no x3 release pair for {profile}/{size}"
+            );
+        }
+    }
 }
 
 #[test]
-fn synchronized_policy_is_explicit_partial_and_minimum_only() {
+fn release_policy_rejects_synchronized_namespaces_and_aliases() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    write(
-        root,
-        "scripts/circuits/build-pairs.json",
-        r#"[["secure-8192","small"],["sync-insecure-64","minimum"],["insecure-64","micro"]]"#,
-    );
-    let selected = sync_request();
-    selected.validate(root).unwrap();
-    let mut all = request();
-    all.preset = PresetSelection::All;
-    all.committee = CommitteeSelection::All;
-    assert_eq!(
-        all.selected_pairs(root).unwrap(),
-        build_pairs(root).unwrap()
-    );
-    // Neither an incomplete tree nor a current-looking stamp authorizes complete/hydrated sync.
-    assert!(all.validate(root).is_err());
-    for operation in [
-        Operation::SyncConfig,
-        Operation::CheckLayouts,
-        Operation::QualifyVkCommitments,
-    ] {
-        let mut unsupported = selected.clone();
-        unsupported.operation = operation;
-        assert!(execute(root, &unsupported).is_err());
-    }
-    for committee in [
-        CiphernodesCommitteeSize::Micro,
-        CiphernodesCommitteeSize::Small,
+    for preset in [
+        "sync-insecure-64",
+        "sync-secure-8192",
+        "sync-x3-secure-8192",
+        "sync-x3-insecure-64",
     ] {
         write(
             root,
             "scripts/circuits/build-pairs.json",
-            format!(r#"[["sync-insecure-64","{committee}"]]"#),
+            format!(r#"[["{preset}","minimum"]]"#),
         );
         assert!(build_pairs(root).is_err());
     }
@@ -392,164 +373,63 @@ fn synchronized_policy_is_explicit_partial_and_minimum_only() {
 }
 
 #[test]
-fn synchronized_sources_and_targets_are_isolated_and_missing_descendants_never_fall_back() {
+#[ignore = "requires pinned nargo; checks the grouped packages at their request dimensions"]
+fn grouped_x3_workspaces_typecheck_with_their_own_committee() -> Result<()> {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let selected = sync_request();
-    let mut full = selected.clone();
-    full.circuits.clear();
-    let leaves = artifacts::discover(&repo, &full).unwrap();
-    assert_eq!(
-        leaves.len(),
-        e3_zk_config::CircuitName::synchronized_definitions().count()
-    );
-    let threshold = repo.join("circuits/bin/synchronized/threshold");
-    let c6 = leaves
-        .iter()
-        .find(|leaf| leaf.path == threshold.join("share_decryption"))
-        .expect("missing synchronized C6");
-    assert_eq!(
-        artifacts::target_dir(&repo, c6).unwrap(),
-        threshold.join("target")
-    );
-    for leaf in &leaves {
-        assert!(leaf
-            .path
-            .starts_with(repo.join("circuits/bin/synchronized")));
-        assert_eq!(
-            artifacts::target_dir(&repo, leaf).unwrap(),
-            repo.join("circuits/bin/synchronized")
-                .join(&leaf.group)
-                .join("target")
-        );
-    }
-    full.circuits = vec!["e_sm_share_computation".into()];
-    assert!(artifacts::discover(&repo, &full).is_err());
-    // Hash and build the exact statement graph even though both C4 and C6 are named
-    // share_decryption. Selecting by basename alone would include the wrong package.
-    let mut candidate = selected.clone();
-    candidate.circuits.clear();
-    candidate.preset = PresetSelection::Single(BfvProfile::SyncDecSecure8192);
-    for (op, group, count) in [
-        (Operation::DkgCandidate, "dkg", 9),
-        (Operation::QualifyDkgCandidate, "dkg", 9),
-        (Operation::DecryptionCandidate, "threshold", 3),
+    identity::check_tools(&repo, true, false)?;
+    for size in [
+        CiphernodesCommitteeSize::Small,
+        CiphernodesCommitteeSize::Medium,
     ] {
-        candidate.operation = op;
-        let definitions = artifacts::discover(&repo, &candidate).unwrap();
-        assert_eq!(definitions.len(), count);
-        assert_eq!(
-            definitions
-                .iter()
-                .filter(|c| c.name == "share_decryption")
-                .map(|c| c.group.as_str())
-                .collect::<Vec<_>>(),
-            [group]
-        );
+        let sources =
+            synchronized_x3::StagedSources::new(&repo, size, BfvProfile::SyncDecX3Insecure64)?;
+        let workspace = format!("bin/synchronized/{size}/recursive_aggregation");
+        let staged = sources.library().parent().unwrap().join(&workspace);
+        artifacts::copy_tree(
+            &repo.join("circuits").join(workspace),
+            &staged,
+            &["target", "Prover.toml", "Witness.toml"],
+        )?;
+        run(Command::new("nargo")
+            .arg("check")
+            .arg("--workspace")
+            .current_dir(staged))?;
     }
-    // `c6_chonk_root` is SS-only; a sync selection must not fall back to its SS definition.
-    full.circuits = vec!["c6_chonk_root".into()];
-    assert!(artifacts::discover(&repo, &full).is_err());
-    let mut ss = request();
-    ss.circuits = vec!["pk".into()];
-    let leaves = artifacts::discover(&repo, &ss).unwrap();
-    assert_eq!(leaves.len(), 1);
-    assert!(leaves[0].path.starts_with(repo.join("circuits/bin/dkg")));
-
-    let temp = circuit_root_without_tools();
-    let root = temp.path();
-    artifacts::copy_tree(
-        &repo.join("circuits/bin/synchronized"),
-        &root.join("circuits/bin/synchronized"),
-        &["target", "Prover.toml", "Witness.toml"],
-    )
-    .unwrap();
-    assert_eq!(artifacts::discover(root, &selected).unwrap().len(), 1);
-    fs::remove_dir_all(root.join("circuits/bin/synchronized/dkg/pk")).unwrap();
-    assert!(artifacts::discover(root, &selected).is_err());
-    let ordinary = artifacts::discover(root, &ss).unwrap();
-    assert_eq!(ordinary.len(), 1);
-    assert_eq!(ordinary[0].path, root.join("circuits/bin/dkg/pk"));
-    let before = snapshot(root);
-    let selection = configuration::prepare_profile(
-        root,
-        BfvProfile::SyncDecInsecure64,
-        CiphernodesCommitteeSize::Minimum,
-        false,
-    )
-    .unwrap();
-    assert_eq!(selection.noir.len(), 1);
-    assert!(selection.noir[0]
-        .0
-        .ends_with("configs/synchronized/sync_insecure_64.nr"));
-    assert_eq!(
-        snapshot(root),
-        before,
-        "definition preparation wrote live sources"
-    );
+    Ok(())
 }
 
 #[test]
-fn synchronized_source_identity_binds_selected_packages_workspaces_and_projected_config() {
+fn x3_group_and_dealer_sources_are_bound_to_their_own_committee() {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    identity::tests::seed_sources(root);
-    artifacts::copy_tree(
-        &repo.join("circuits/bin/synchronized"),
-        &root.join("circuits/bin/synchronized"),
-        &["target", "Prover.toml", "Witness.toml"],
-    )
-    .unwrap();
-    let config_path = "circuits/lib/src/configs/synchronized/sync_insecure_64.nr";
-    write(root, config_path, fs::read(repo.join(config_path)).unwrap());
-    let selected = sync_request();
-    let hash = || {
-        identity::source_hash(root, &selected, Some("sync-insecure-64"), Some("minimum")).unwrap()
+    seed_sync_sources(&repo, root);
+    let provenance = || {
+        CiphernodesCommitteeSize::ALL
+            .map(|size| x3_request_provenance(root, BfvProfile::SyncDecX3Secure8192, size).unwrap())
     };
-    let original = hash();
-    write(
-        root,
-        "circuits/bin/dkg/pk/Nargo.toml",
-        "[package]\nname = 'pk'\n",
-    );
-    write(
-        root,
-        "circuits/bin/dkg/pk/src/main.nr",
-        "fn main() -> pub Field { 1 }",
-    );
-    assert_eq!(hash(), original, "sync identity discovered SS packages");
-    for path in [
-        "circuits/bin/synchronized/dkg/pk/src/main.nr",
-        "circuits/bin/synchronized/dkg/Nargo.toml",
-        config_path,
+    let original = provenance();
+    for committee in [
+        CiphernodesCommitteeSize::Small,
+        CiphernodesCommitteeSize::Medium,
     ] {
-        let bytes = fs::read(root.join(path)).unwrap();
-        write(
-            root,
-            path,
-            [bytes.as_slice(), b"\n// identity change\n"].concat(),
-        );
-        assert_ne!(hash(), original, "unhashed sync owner {path}");
-        write(root, path, bytes);
+        for role in ["c3_group", "node_fold"] {
+            let path = root.join(format!(
+                "circuits/bin/synchronized/{committee}/recursive_aggregation/{role}/src/main.nr"
+            ));
+            let bytes = fs::read(&path).unwrap();
+            fs::write(&path, "fn main() {}").unwrap();
+            let changed = provenance();
+            for (index, size) in CiphernodesCommitteeSize::ALL.into_iter().enumerate() {
+                assert_eq!(
+                    changed[index] != original[index],
+                    size == committee,
+                    "{role} for {size}"
+                );
+            }
+            fs::write(path, bytes).unwrap();
+        }
     }
-    let config = fs::read_to_string(root.join(config_path)).unwrap();
-    fs::remove_file(root.join(config_path)).unwrap();
-    assert_eq!(
-        identity::source_hash_with_updates(
-            root,
-            &selected,
-            Some("sync-insecure-64"),
-            Some("minimum"),
-            &[(root.join(config_path), config)]
-        )
-        .unwrap(),
-        original
-    );
-    // A selected workspace is required even when all its packages still exist.
-    fs::remove_file(root.join("circuits/bin/synchronized/dkg/Nargo.toml")).unwrap();
-    assert!(
-        identity::source_hash(root, &selected, Some("sync-insecure-64"), Some("minimum")).is_err()
-    );
 }
 
 #[test]
@@ -1143,20 +1023,13 @@ fn full_source_checks_detect_stale_missing_and_wrong_alias_declarations_without_
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    seed_sync_entrypoints(&repo, root);
-    artifacts::copy_tree(
-        &repo.join("circuits/lib"),
-        &root.join("circuits/lib"),
-        &["target", "Prover.toml", "Witness.toml"],
-    )
-    .unwrap();
+    seed_sync_sources(&repo, root);
     for path in [
         "packages/interfold-contracts/scripts/utils.ts",
         "packages/interfold-contracts/contracts/lib/BfvProtocol.sol",
     ] {
         write(root, path, fs::read(repo.join(path)).unwrap());
     }
-    write_pins(root);
     configuration::check(root, &request()).expect("unmodified sources must pass");
     let threshold = root.join("circuits/lib/src/configs/insecure/threshold.nr");
     let original = fs::read_to_string(&threshold).unwrap();
@@ -1199,20 +1072,23 @@ fn full_source_checks_detect_stale_missing_and_wrong_alias_declarations_without_
     assert_eq!(snapshot(root), before);
 }
 
-fn seed_sync_entrypoints(repo: &Path, root: &Path) {
-    for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
-        for role in e3_zk_config::CircuitName::SYNCHRONIZED_DKG {
-            let path = Path::new("circuits/bin").join(role.source_path(profile).unwrap());
-            for name in ["Nargo.toml", "src/main.nr"] {
-                let file = path.join(name);
-                write(
-                    root,
-                    file.to_str().unwrap(),
-                    fs::read(repo.join(&file)).unwrap(),
-                );
-            }
-        }
+pub(crate) fn seed_sync_sources(repo: &Path, root: &Path) {
+    let staging = "crates/zk/build/src/synchronized_x3.rs";
+    write(root, staging, fs::read(repo.join(staging)).unwrap());
+    for path in [
+        "circuits/lib",
+        "circuits/bin/synchronized",
+        "circuits/bin/synchronized_secure",
+        "circuits/experiments/sync-prf-x3",
+    ] {
+        artifacts::copy_tree(
+            &repo.join(path),
+            &root.join(path),
+            &["target", "Prover.toml", "Witness.toml"],
+        )
+        .unwrap();
     }
+    write_pins(root);
 }
 
 #[cfg(unix)]
@@ -1665,7 +1541,7 @@ fn partial_build_removes_anchors_and_manifests_cover_complete_anchors() {
     let root = temp.path();
     let pair = root.join("dist/circuits/insecure-64/minimum");
     seed_anchor_keys(&pair);
-    artifacts::refresh_anchors(root, &pair, true, BfvProfile::SsInsecure64).unwrap();
+    artifacts::refresh_anchors(root, &pair, true).unwrap();
     artifacts::checksums(&root.join("dist/circuits")).unwrap();
     let manifest: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join("dist/circuits/checksums.json")).unwrap())
@@ -1676,7 +1552,7 @@ fn partial_build_removes_anchors_and_manifests_cover_complete_anchors() {
         let digest = checksum(&root.join("dist/circuits").join(&relative)).unwrap();
         assert_eq!(manifest["files"][&relative], digest);
     }
-    artifacts::refresh_anchors(root, &pair, false, BfvProfile::SsInsecure64).unwrap();
+    artifacts::refresh_anchors(root, &pair, false).unwrap();
     for name in ["nodes_fold", "c6_fold"] {
         assert!(!pair
             .join(format!(

@@ -16,7 +16,7 @@ contract BfvProtocolHarness {
             uint8(IInterfold.CommitteeSize.Minimum),
             uint8(IInterfold.CommitteeSize.Micro),
             uint8(IInterfold.CommitteeSize.Small),
-            uint8(IInterfold.CommitteeSize.Large)
+            uint8(IInterfold.CommitteeSize.Medium)
         ];
     }
 
@@ -35,8 +35,7 @@ contract BfvProtocolHarness {
     {
         configId = ActiveCryptoConfig.configIdForRequest(
             paramSet,
-            committeeSize,
-            bytes32(0)
+            committeeSize
         );
         params = paramSet == BfvProtocol.INSECURE_PARAM_SET
             ? BfvProtocol.INSECURE_PARAM_SET_HASH

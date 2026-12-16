@@ -39,7 +39,7 @@ sol! {
     }
     #[sol(rpc)]
     interface FixtureRegistry {
-        function seed(uint256 e3Id, address controller, address[3] nodes) external;
+        function seed(uint256 e3Id, address controller, address[] nodes) external;
     }
 }
 
@@ -47,11 +47,62 @@ pub(super) struct Chain {
     anvil: AnvilInstance,
     provider: DynProvider,
     pub controller: Address,
-    pub cli: Option<cli::CliRequest>,
 }
 
 fn package() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/interfold-contracts")
+}
+
+#[derive(serde::Deserialize)]
+struct ArchivedPublication {
+    crypto_config_id: B256,
+    proof: Bytes,
+    public_inputs: Vec<B256>,
+}
+
+fn archived_publication(export: &Path) -> Result<(ArchivedPublication, BfvProfile)> {
+    let dkg: ArchivedPublication =
+        serde_json::from_slice(&fs::read(export.join("publication.json"))?)?;
+    let profile = BfvProfile::for_committee_config_id(COMMITTEE, dkg.crypto_config_id)
+        .context("unknown archived Minimum configuration")?;
+    let (tree, c5) =
+        e3_zk_build::recorded_dkg_pins(profile).context("expected a pre-x3 Minimum publication")?;
+    ensure!(
+        dkg.public_inputs.starts_with(&[tree, c5]),
+        "archived DKG keys do not match {profile}/{COMMITTEE}"
+    );
+    Ok((dkg, profile))
+}
+
+#[test]
+fn archived_controls_require_the_original_minimum_id_and_dkg_keys() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("publication.json");
+    let x3 = BfvProfile::SyncDecX3Secure8192.crypto_config_id(COMMITTEE)?;
+    for (profile, other) in [
+        (BfvProfile::SyncDecSecure8192, BfvProfile::SyncDecInsecure64),
+        (BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192),
+    ] {
+        let id = profile.crypto_config_id(COMMITTEE)?;
+        let (tree, c5) = e3_zk_build::recorded_dkg_pins(profile)?;
+        let (other_tree, other_c5) = e3_zk_build::recorded_dkg_pins(other)?;
+        for (saved, keys, valid) in [
+            (id, [tree, c5], true),
+            (x3, [tree, c5], false),
+            (id, [other_tree, c5], false),
+            (id, [tree, other_c5], false),
+        ] {
+            let record = serde_json::json!({"crypto_config_id": saved, "public_inputs": keys, "proof": "0x"});
+            fs::write(&file, serde_json::to_vec(&record)?)?;
+            let result = archived_publication(dir.path());
+            if valid {
+                assert_eq!(result?.1, profile);
+            } else {
+                assert!(result.is_err());
+            }
+        }
+    }
+    Ok(())
 }
 
 fn artifact(relative: &str) -> Result<Value> {
@@ -161,7 +212,6 @@ impl Chain {
             anvil,
             provider,
             controller,
-            cli: None,
         })
     }
 
@@ -293,9 +343,12 @@ impl Chain {
             .as_str()
             .context("missing C5 VK pin")?
             .parse()?;
+        let shape =
+            CiphernodesCommitteeSize::from_threshold(selected.threshold_m, selected.threshold_n)?
+                .values();
         let wrapper = deploy(&self.provider,
             &artifact("contracts/verifiers/bfv/SynchronizedDkgPublicationVerifier.sol/SynchronizedDkgPublicationVerifier.json")?,
-            (verifier, self.controller, B256::from(selected.crypto_config_id), tree, c5, U256::from(3), U256::from(2)).abi_encode_params(),
+            (verifier, self.controller, B256::from(selected.crypto_config_id), tree, c5, U256::from(shape.n), U256::from(shape.h)).abi_encode_params(),
             &HashMap::new()).await?;
         let configured = FixtureController::new(self.controller, &self.provider)
             .configure(
@@ -311,13 +364,7 @@ impl Chain {
             .await?;
         ensure!(configured.status());
         let receipt = FixtureRegistry::new(registry, &self.provider)
-            .seed(
-                numeric_id,
-                self.controller,
-                committee
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("N differs"))?,
-            )
+            .seed(numeric_id, self.controller, committee.to_vec())
             .send()
             .await
             .context("seed finalized qualification committee")?
@@ -364,7 +411,7 @@ impl Chain {
         &self,
         recovered: &[Recovered],
         recipients: &BTreeMap<u32, SynchronizedRecipientProofReady>,
-        late: &RecipientJoinWork,
+        late: &[RecipientJoinWork],
         planned: &super::publication::PlannedPublication,
         public_key: &PublicKey,
         proof: &Proof,
@@ -384,10 +431,9 @@ impl Chain {
             .iter()
             .map(|member| member.parse::<Address>())
             .collect::<Result<Vec<_>, _>>()?;
-        let (registry, wrapper, mut history) = match &self.cli {
-            Some(cli) => (cli.registry, cli.dkg, cli.history.clone()),
-            None => self.seeded_history(selected, &committee, directory).await?,
-        };
+        let start = std::time::Instant::now();
+        let (registry, wrapper, mut history) =
+            self.seeded_history(selected, &committee, directory).await?;
         let prefix =
             EventSystem::new()
                 .with_fresh_bus()
@@ -508,7 +554,7 @@ impl Chain {
         let contract = ISynchronizedDkgPublication::new(registry, &self.provider);
         // A second finalized E3 with the same committee, profile and verifier cannot reuse
         // this publication. No missing verifier, different roster or absent request explains it.
-        if self.cli.is_none() {
+        {
             let other = numeric_id + U256::from(1);
             let configured = FixtureController::new(self.controller, &self.provider)
                 .configure(other, registry, wrapper, selected.crypto_config_id.into())
@@ -517,11 +563,7 @@ impl Chain {
                 .get_receipt()
                 .await?;
             let finalized = FixtureRegistry::new(registry, &self.provider)
-                .seed(
-                    other,
-                    self.controller,
-                    committee.clone().try_into().unwrap(),
-                )
+                .seed(other, self.controller, committee.clone())
                 .send()
                 .await?
                 .get_receipt()
@@ -540,19 +582,9 @@ impl Chain {
             );
         }
         if let Some(export) = std::env::var_os("E3_SYNC_OTHER_PROFILE_EXPORT") {
-            let dkg: Value =
-                serde_json::from_slice(&fs::read(Path::new(&export).join("publication.json"))?)?;
-            let foreign_id: B256 = serde_json::from_value(dkg["crypto_config_id"].clone())?;
-            let other_profile = if selected.params_profile == PROFILE {
-                BfvProfile::SyncDecSecure8192
-            } else {
-                PROFILE
-            };
-            ensure!(foreign_id == other_profile.crypto_config_id(COMMITTEE)?);
-            let raw: Bytes = serde_json::from_value(dkg["proof"].clone())?;
-            let fields: Vec<B256> = serde_json::from_value(dkg["public_inputs"].clone())?;
+            let (dkg, _) = archived_publication(Path::new(&export))?;
             let mut foreign = publication.clone();
-            foreign.proof = (raw, fields).abi_encode_params().into();
+            foreign.proof = (dkg.proof, dkg.public_inputs).abi_encode_params().into();
             let error = contract
                 .publishSynchronizedCommittee(numeric_id, foreign)
                 .call()
@@ -608,14 +640,18 @@ impl Chain {
             .wallet(signers[0].clone())
             .connect_http(self.anvil.endpoint_url());
         let publisher = e3_evm::EthProvider::new(publisher).await?;
-        let in_flight = late_setup::dispatch(late.clone(), prover.clone(), id.clone());
+        let first = late.first().context("missing outside-H recipient")?;
+        let mut in_flight = Some(late_setup::dispatch(
+            first.clone(),
+            prover.clone(),
+            id.clone(),
+        ));
         let receipts = e3_evm::publish_synchronized_committee_definition(
             publisher.clone(),
             &writer_keys,
             &pending[0],
         )
         .await?;
-        let published_key = e3_test_support::BenchmarkInstant::now();
         ensure!(
             receipts.len() == 2,
             "expected the proof receipt and final key-chunk receipt"
@@ -683,23 +719,26 @@ impl Chain {
         let bytes = public_key.to_bytes();
         // Receipt success alone did not install authority in the shared projection.
         ensure!(writer_keys.get(id).is_none());
-        let outside = late.request.context.party_id as usize;
-        ensure!(outside == 1 && !local_setups.contains_key(&outside));
         let recovered_keys = CanonicalPublicKeys::default();
-        let saved = Box::pin(late_setup::qualify(
-            late,
-            in_flight,
-            prover,
-            &recovered[outside].0,
-            &signers[outside],
-            stage,
-            &history,
-            &recovered_keys,
-            directory,
-            &bus,
-        ))
-        .await?;
-        local_setups.insert(outside, saved);
+        for work in late {
+            let outside = work.request.context.party_id as usize;
+            ensure!(!local_setups.contains_key(&outside));
+            let saved = Box::pin(late_setup::qualify(
+                work,
+                in_flight.take(),
+                prover,
+                &recovered[outside].0,
+                &signers[outside],
+                stage.clone(),
+                &history,
+                &recovered_keys,
+                directory,
+                &bus,
+            ))
+            .await?;
+            local_setups.insert(outside, saved);
+        }
+        ensure!(local_setups.keys().copied().eq(0..recovered.len()));
         ensure!(recovered_keys.public_key(id).as_deref() == Some(bytes.as_slice()));
         let key = recovered_keys
             .get(id)
@@ -742,7 +781,7 @@ impl Chain {
                     self.controller,
                     &recovered_keys,
                     anchors,
-                    &*super::cipher((owner + 1) % 3).await?
+                    &*super::cipher((owner + 1) % recovered.len()).await?
                 )
                 .is_err());
             if !setup.dealers.contains(&(owner as u32)) {
@@ -760,6 +799,10 @@ impl Chain {
             }
         }
         ensure!(recovered_keys.decryption_domains(id).is_none());
+        eprintln!(
+            "Registry publication and late setup recovery: {:.2?}",
+            start.elapsed()
+        );
         Box::pin(decryption::qualify(
             self,
             registry,
@@ -770,18 +813,12 @@ impl Chain {
             history,
             public_key,
             directory,
-            cli::Publication {
-                receipt: &receipts[0],
-                observed: published_key,
-            },
         ))
         .await?;
         Ok(())
     }
 }
 
-#[path = "cli.rs"]
-mod cli;
 #[path = "decryption.rs"]
 mod decryption;
 #[path = "late_setup.rs"]

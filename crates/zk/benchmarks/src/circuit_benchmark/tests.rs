@@ -30,40 +30,63 @@ fn configured_leaf_selection_rejects_unknown_or_restricted_cases() {
 }
 
 #[test]
-fn synchronized_selection_requires_minimum_and_verified_children() {
-    for (operation, args, valid) in [
+fn x3_only_selects_complete_actor_protocols() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("not-created");
+    for (operation, committee, extra, valid) in [
+        ("protocol", "micro", vec![], true),
+        ("protocol", "minimum", vec![], true),
+        ("protocol", "small", vec![], true),
+        ("protocol", "medium", vec![], true),
+        ("protocol", "large", vec![], false),
+        ("request", "minimum", vec![], false),
+        ("request", "micro", vec![], false),
+        ("gas", "micro", vec![], false),
+        ("run", "micro", vec![], false),
+        ("protocol", "micro", vec!["--witness-only"], false),
         (
-            "list",
-            vec!["--circuit", "threshold/decrypted_shares_aggregation"],
-            true,
-        ),
-        (
-            "list",
-            vec![
-                "--circuit",
-                "threshold/decrypted_shares_aggregation",
-                "--witness-only",
-            ],
+            "protocol",
+            "micro",
+            vec!["--candidate", "legacy-export"],
             false,
         ),
-        ("list", vec!["--committee", "micro"], false),
-        ("run", vec!["--witness-only"], true),
-        ("run", vec!["--bench-vk"], true),
-        ("run", vec!["--witness-only", "--bench-vk"], false),
-        ("request", vec!["--witness-only"], false),
+        ("protocol", "micro", vec!["--multithread-jobs", "2"], false),
     ] {
         let options = Options::parse_from(
             [
                 "bench",
                 operation,
-                "--dry-run",
                 "--mode",
-                "sync-secure-8192",
+                "sync-x3-secure-8192",
+                "--committee",
+                committee,
+                "--dry-run",
+                "--bb",
+                "/absent-bb",
+                "--output",
+                output.to_str().unwrap(),
             ]
             .into_iter()
-            .chain(args),
+            .chain(extra),
         );
         assert_eq!(execute(&root(), &options).is_ok(), valid);
+        assert!(!output.exists());
+    }
+}
+
+#[test]
+fn ordinary_syncdec_selects_the_x3_actor_protocol_without_a_legacy_export() {
+    for mode in ["sync-secure-8192", "sync-insecure-64"] {
+        let options = Options::parse_from([
+            "bench",
+            "protocol",
+            "--mode",
+            mode,
+            "--committee",
+            "micro",
+            "--dry-run",
+        ]);
+        execute(&root(), &options).unwrap();
     }
 }
 
@@ -240,12 +263,9 @@ fn chunk_and_limb_cases_always_run_in_the_default_variant() {
 fn saved_graph_outcome_distinguishes_a_failed_join_from_a_successful_leaf_run() -> Result<()> {
     use e3_zk_config::{CircuitName, CircuitVariant};
     let [_, leaf, outer] = CircuitName::SYNCHRONIZED_DECRYPTION;
-    for (last, result) in [
-        (leaf, Ok(None)),
-        (
-            outer,
-            Err(anyhow::anyhow!("outer public signals differ from C7")),
-        ),
+    for (last, error) in [
+        (leaf, None),
+        (outer, Some("outer public signals differ from C7")),
     ] {
         let output = tempfile::tempdir()?;
         let raw = output.path().join("raw");
@@ -257,11 +277,13 @@ fn saved_graph_outcome_distinguishes_a_failed_join_from_a_successful_leaf_run() 
         );
         record.verification.success = Some(true);
         write_json(&raw.join("c7.json"), &record)?;
-        let complete = result.is_ok();
-        assert_eq!(
-            synchronized::record_graph(output.path(), last, result).is_ok(),
-            complete
-        );
+        let complete = error.is_none();
+        write_json(
+            &output.path().join("graph_outcome.json"),
+            &serde_json::json!({
+                "last_requested_circuit": last.dir_path(), "complete": complete, "error": error,
+            }),
+        )?;
         let data = report::load(output.path(), None, None)?;
         assert_eq!(data.leaves.len(), 1);
         let text = report::render(&data)?;
@@ -476,10 +498,70 @@ fn report_only_uses_saved_data_and_does_not_overwrite_its_input() {
 }
 
 #[test]
+fn actor_report_rejects_mixed_runs_before_writing() -> Result<()> {
+    use serde_json::json;
+    let temp = tempfile::tempdir()?;
+    let base = temp.path();
+    let saved = base.join("integration_summary.json");
+    let gas = base.join("crisp_verify_gas.json");
+    let other = base.join("override.json");
+    let output = base.join("report.md");
+    let mode = "sync-x3-secure-8192";
+    let summary = json!({"benchmark_config":{"mode":mode}, "actor_result":{"e3_id":"first"}});
+    write_json(
+        &base.join("benchmark_run_meta.json"),
+        &json!({"benchmark_mode":mode}),
+    )?;
+    write_json(&saved, &summary)?;
+    write_json(&gas, &json!({"complete":true}))?;
+
+    let mut second = summary.clone();
+    second["actor_result"]["e3_id"] = json!("second");
+    write_json(&other, &second)?;
+    assert!(report::command(base, Some(&output), Some(&other), None).is_err());
+    write_json(&other, &json!({"complete":false}))?;
+    assert!(report::command(base, Some(&output), None, Some(&other)).is_err());
+
+    second["benchmark_config"]["mode"] = json!("sync-x3-insecure-64");
+    write_json(&saved, &second)?;
+    let error = report::command(base, Some(&output), None, None).unwrap_err();
+    assert!(error.to_string().contains("sync-x3-insecure-64"));
+    assert!(!output.exists());
+
+    write_json(&saved, &summary)?;
+    report::command(base, Some(&output), Some(&saved), Some(&gas))?;
+    assert!(fs::read_to_string(output)?.contains("| e3_id | first |"));
+    Ok(())
+}
+
+#[test]
+fn replay_identifies_historical_medium_by_its_full_shape() {
+    let mut doc = serde_json::json!({"benchmark_config": {
+        "mode": "secure", "committee": "large", "committee_n": 45, "committee_h": 34, "committee_t": 22
+    }});
+    let select = |doc: &serde_json::Value, name| protocol::configuration(doc, None, name, 1);
+    assert_eq!(
+        select(&doc, Some("medium")).unwrap().committee,
+        CiphernodesCommitteeSize::Medium
+    );
+    assert!(select(&doc, Some("large")).is_err());
+    doc["benchmark_config"]["committee_h"] = serde_json::json!(33);
+    assert!(select(&doc, None).is_err());
+    assert!(select(
+        &serde_json::json!({"preset": "secure-8192", "committee": "large"}),
+        None
+    )
+    .is_err());
+}
+
+#[test]
 fn replay_rejects_bad_proofs_and_wrong_configuration_before_evm_execution() {
     let doc = serde_json::json!({"benchmark_config":{"mode":"insecure","bfv_preset_subdir":"insecure-64","committee_n":3,"committee_h":2,"committee_t":1},"folded_artifacts":{"dkg_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"},"decryption_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"}}});
     assert!(protocol::configuration(&doc, Some("secure"), None, 1).is_err());
     assert!(protocol::configuration(&doc, None, Some("micro"), 1).is_err());
+    // The standalone folded file carries its pair at the top level, outside the summary.
+    let x3 = serde_json::json!({"preset": "sync-x3-secure-8192", "committee": "micro"});
+    assert!(protocol::configuration(&x3, Some("secure"), Some("micro"), 1).is_err());
     assert!(protocol::folded(&doc).is_err());
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("summary.json");

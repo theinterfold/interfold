@@ -44,6 +44,7 @@ impl PreparedPartial {
         noise: &[BigInt],
         cipher: &Cipher,
     ) -> Result<Self> {
+        plan.check_ciphertext(bytes)?;
         let row = plan
             .designated()
             .binary_search(&owner)

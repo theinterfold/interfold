@@ -46,7 +46,6 @@ export const ALL_VARIANTS: CircuitVariant[] = [CIRCUIT_VARIANTS.DEFAULT, CIRCUIT
 export const CIRCUIT_PRESETS = {
   INSECURE_64: 'insecure-64',
   SECURE_8192: 'secure-8192',
-  SYNC_SECURE_8192: 'sync-secure-8192',
 } as const
 
 export type CircuitPreset = (typeof CIRCUIT_PRESETS)[keyof typeof CIRCUIT_PRESETS]
@@ -71,7 +70,7 @@ export const CIRCUIT_COMMITTEES = {
   MINIMUM: 'minimum',
   MICRO: 'micro',
   SMALL: 'small',
-  LARGE: 'large',
+  MEDIUM: 'medium',
 } as const
 
 export type CircuitCommittee = (typeof CIRCUIT_COMMITTEES)[keyof typeof CIRCUIT_COMMITTEES]
@@ -80,7 +79,7 @@ export const ALL_COMMITTEES: CircuitCommittee[] = [
   CIRCUIT_COMMITTEES.MINIMUM,
   CIRCUIT_COMMITTEES.MICRO,
   CIRCUIT_COMMITTEES.SMALL,
-  CIRCUIT_COMMITTEES.LARGE,
+  CIRCUIT_COMMITTEES.MEDIUM,
 ]
 
 /**
@@ -96,7 +95,7 @@ export const COMMITTEE_PARAMS: Record<CircuitCommittee, CommitteeParams> = {
   [CIRCUIT_COMMITTEES.MINIMUM]: { n: COMMITTEES.minimum.n, t: COMMITTEES.minimum.t, h: COMMITTEES.minimum.h },
   [CIRCUIT_COMMITTEES.MICRO]: { n: COMMITTEES.micro.n, t: COMMITTEES.micro.t, h: COMMITTEES.micro.h },
   [CIRCUIT_COMMITTEES.SMALL]: { n: COMMITTEES.small.n, t: COMMITTEES.small.t, h: COMMITTEES.small.h },
-  [CIRCUIT_COMMITTEES.LARGE]: { n: COMMITTEES.large.n, t: COMMITTEES.large.t, h: COMMITTEES.large.h },
+  [CIRCUIT_COMMITTEES.MEDIUM]: { n: COMMITTEES.medium.n, t: COMMITTEES.medium.t, h: COMMITTEES.medium.h },
 }
 
 /** Build policy shared with the Rust circuit builder. Manifest order defines build order. */
@@ -108,12 +107,7 @@ export const SUPPORTED_PRESET_COMMITTEE_PAIRS: ReadonlyArray<{
   const seen = new Set<string>()
   return buildPairs.map((pair) => {
     const [preset, committee] = pair as [CircuitPreset, CircuitCommittee]
-    if (
-      pair.length !== 2 ||
-      !ALL_PRESETS.includes(preset) ||
-      !ALL_COMMITTEES.includes(committee) ||
-      (preset === CIRCUIT_PRESETS.SYNC_SECURE_8192 && committee !== 'minimum')
-    ) {
+    if (pair.length !== 2 || !ALL_PRESETS.includes(preset) || !ALL_COMMITTEES.includes(committee)) {
       throw new Error(`Invalid circuit build pair: ${JSON.stringify(pair)}`)
     }
     const key = `${preset}/${committee}`

@@ -11,7 +11,7 @@ sol! {
         Minimum,
         Micro,
         Small,
-        Large,
+        Medium,
     }
 
     #[derive(Debug, PartialEq)]
@@ -48,16 +48,14 @@ sol! {
 mod tests {
     use super::*;
 
-    /// The real variants keep their indices; `Large` is appended after them. The hidden `__Invalid`
-    /// sentinel follows the last variant, so its encoding moves from 3 to 4. Contracts before
-    /// `Large` never return a size above 2, so no stored value changes meaning.
+    /// Medium is the existing 45-party value at index 3. The hidden `__Invalid` sentinel stays at 4.
     #[test]
     fn committee_view_preserves_existing_indexer_encoding() {
         for (index, value) in [
             CommitteeSize::Minimum,
             CommitteeSize::Micro,
             CommitteeSize::Small,
-            CommitteeSize::Large,
+            CommitteeSize::Medium,
             CommitteeSize::__Invalid,
         ]
         .into_iter()

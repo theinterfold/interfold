@@ -4,9 +4,7 @@ use super::{bindings, preset_name, run, tier, Request};
 use alloy_primitives::B256;
 use anyhow::{bail, Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
-use e3_fhe_params::{
-    bfv_parameter_hash, encode_bfv_params, BfvDecryptionProtocol, BfvPreset, BfvProfile,
-};
+use e3_fhe_params::{bfv_parameter_hash, encode_bfv_params, BfvPreset, BfvProfile};
 use e3_zk_config::{dkg, threshold};
 use fhe::bfv::BfvParameters;
 use regex::Regex;
@@ -247,19 +245,11 @@ pub fn bound_updates(
         .collect()
 }
 
-pub fn sync_profile(
+pub fn sync_preset(
     root: &Path,
-    profile: BfvProfile,
+    preset: BfvPreset,
     committee: CiphernodesCommitteeSize,
 ) -> Result<()> {
-    if profile.protocol() == BfvDecryptionProtocol::Synchronized {
-        return publish_changes(formatted_noir_changes(
-            root,
-            &root.join("circuits/lib"),
-            synchronized_sources(root, profile, committee)?,
-        )?);
-    }
-    let preset = profile.threshold_preset();
     let material = PresetMaterial::new(preset)?;
     publish_changes(formatted_noir_changes(
         root,
@@ -273,27 +263,15 @@ fn synchronized_sources(
     profile: BfvProfile,
     committee: CiphernodesCommitteeSize,
 ) -> Result<Vec<(PathBuf, String)>> {
+    anyhow::ensure!(
+        profile.is_sync_x3(),
+        "cannot select a retired synchronized profile for current sources"
+    );
     let config = e3_zk_config::synchronized::Configs::for_profile(profile, committee)?;
     Ok(vec![(
         root.join(config.source_path()),
         format!("{HEADER}\n{}", config.render()?),
     )])
-}
-
-pub fn prepare_profile(
-    root: &Path,
-    profile: BfvProfile,
-    committee: CiphernodesCommitteeSize,
-    skip_utils: bool,
-) -> Result<Selection> {
-    profile.validate_committee(committee)?;
-    if profile.protocol() == BfvDecryptionProtocol::Synchronized {
-        return Ok(Selection {
-            noir: synchronized_sources(root, profile, committee)?,
-            protocol: Vec::new(),
-        });
-    }
-    prepare_selection(root, profile.threshold_preset(), committee, skip_utils)
 }
 
 pub fn preset_updates(
@@ -606,20 +584,20 @@ fn all_sources(root: &Path) -> Result<Selection> {
     selection.noir = sources.into_iter().collect();
     selection.noir.extend(synchronized_sources(
         root,
-        BfvProfile::SyncDecInsecure64,
+        BfvProfile::SyncDecX3Insecure64,
         CiphernodesCommitteeSize::Minimum,
     )?);
     selection.noir.extend(synchronized_sources(
         root,
-        BfvProfile::SyncDecSecure8192,
+        BfvProfile::SyncDecX3Secure8192,
         CiphernodesCommitteeSize::Minimum,
     )?);
     // DKG uses the same statements with the secure parameter module. Generate the thin
     // packages so a change to a witness ABI or recursive join cannot drift between profiles.
     let bin = root.join("circuits/bin");
     for role in e3_zk_config::CircuitName::SYNCHRONIZED_DKG {
-        let from = bin.join(role.source_path(BfvProfile::SyncDecInsecure64).unwrap());
-        let to = bin.join(role.source_path(BfvProfile::SyncDecSecure8192).unwrap());
+        let from = bin.join(role.source_path(BfvProfile::SyncDecX3Insecure64).unwrap());
+        let to = bin.join(role.source_path(BfvProfile::SyncDecX3Secure8192).unwrap());
         if from == to {
             continue;
         }

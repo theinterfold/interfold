@@ -4,15 +4,18 @@ use e3_fhe_params::BfvProfile;
 use e3_zk_config::{CircuitName, CircuitVariant};
 
 #[test]
-fn admitted_secure_minimum_binds_its_setup_and_decryption_definitions() {
-    use e3_committee::CiphernodesCommitteeSize::{Micro, Minimum};
+fn secure_minimum_binds_its_x3_setup_and_decryption_definitions() {
+    use e3_committee::CiphernodesCommitteeSize::{Medium, Minimum};
     use e3_zk_config::synchronized::Configs;
-    let secure = BfvProfile::SyncDecSecure8192;
-    secure.ensure_admission_enabled().unwrap();
-    assert!(secure.artifacts_dir_for_committee(Micro).is_err());
+    let secure = BfvProfile::SyncDecSecure8192.for_new_request().unwrap();
+    assert!(secure.ensure_admission_enabled().is_err());
+    assert_eq!(
+        secure.artifacts_dir_for_committee(Medium).unwrap(),
+        "sync-x3-secure-8192/medium"
+    );
     assert_eq!(
         secure.artifacts_dir_for_committee(Minimum).unwrap(),
-        "sync-secure-8192/minimum"
+        "sync-x3-secure-8192/minimum"
     );
     let cfg = Configs::for_profile(secure, Minimum).unwrap();
     assert_eq!(cfg.key_bits, 256);
@@ -41,6 +44,52 @@ fn admitted_secure_minimum_binds_its_setup_and_decryption_definitions() {
     assert_ne!(
         CircuitName::ThresholdShareDecryption.source_path(secure),
         CircuitName::ThresholdShareDecryption.source_path(BfvProfile::SsSecure8192)
+    );
+}
+
+#[test]
+fn grouped_dealers_cover_their_committee_without_a_new_peer_role() {
+    use e3_committee::CiphernodesCommitteeSize::{Medium, Micro, Minimum, Small};
+    use e3_zk_config::synchronized::Configs;
+    let group = CircuitName::SynchronizedC3Group;
+    assert!(bincode::serialize(&group).is_err());
+    assert!(serde_json::to_value(group).is_err());
+    assert!(serde_json::from_str::<CircuitName>("\"SynchronizedC3Group\"").is_err());
+    let profile = BfvProfile::SyncDecX3Secure8192;
+    let config = Configs::for_profile(profile, Small).unwrap();
+    assert_eq!(config.public_inputs(group), Some(55));
+    assert_eq!(config.public_outputs(group), Some(0));
+    let medium = Configs::for_profile(profile, Medium).unwrap();
+    assert_eq!(medium.public_inputs(group), Some(37));
+    assert_eq!(
+        11 * medium.c3_group_rows().unwrap(),
+        (Medium.values().n - 1) * medium.threshold.moduli().len()
+    );
+    assert_eq!(medium.c6_public_fields(), 44);
+    assert_eq!(
+        medium.public_inputs(CircuitName::DecryptionAggregator),
+        Some(1064)
+    );
+    assert!(CircuitName::synchronized_dkg(Medium).contains(&group));
+    assert!(group.source_path_for_committee(profile, Minimum).is_none());
+    assert!(group.source_path_for_committee(profile, Micro).is_none());
+    assert!(group
+        .source_path_for_committee(BfvProfile::SsSecure8192, Small)
+        .is_none());
+}
+
+#[test]
+fn all_bincode_roles_round_trip_before_the_first_local_role() {
+    let first_local = CircuitName::SynchronizedC3Group as u32;
+    for index in 0..first_local {
+        let bytes = index.to_le_bytes();
+        let role: CircuitName = bincode::deserialize(&bytes).unwrap();
+        assert_eq!(bincode::serialize(&role).unwrap(), bytes, "{role}");
+    }
+    // A wire role appended after #[serde(skip)] would decode from this index but encode as the next.
+    assert!(
+        bincode::deserialize::<CircuitName>(&first_local.to_le_bytes()).is_err(),
+        "new wire roles must precede SynchronizedC3Group"
     );
 }
 

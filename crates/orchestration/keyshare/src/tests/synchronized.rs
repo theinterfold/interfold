@@ -43,26 +43,42 @@ mod contribution;
 mod publication;
 #[path = "synchronized/recovery.rs"]
 mod recovery;
+pub(super) use recovery::{real_recovery, x3_actor_request};
 
-const PROFILE: BfvProfile = BfvProfile::SyncDecInsecure64;
+const PROFILE: BfvProfile = BfvProfile::SyncDecX3Insecure64;
 const COMMITTEE: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Minimum;
 const DEALERS: [u64; 2] = [0, 2];
 
+fn x3_test_profile(default: BfvProfile) -> Result<BfvProfile> {
+    let profile = match std::env::var("BENCHMARK_MODE") {
+        Ok(name) => name.parse()?,
+        Err(std::env::VarError::NotPresent) => default,
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        profile.is_sync_x3() && !profile.admission_enabled(),
+        "expected a private x3 profile, got {profile}"
+    );
+    Ok(profile)
+}
+
 #[actix::test]
-async fn secure_minimum_key_collection_dispatches_native_c1_for_each_protocol() -> Result<()> {
+async fn secure_minimum_key_collection_dispatches_c1_and_only_ss_is_admitted() -> Result<()> {
     let e3_id = E3id::new("2587", 31337);
-    let preset = BfvPreset::SecureThreshold8192;
-    let params = ArcBytes::from_bytes(&encode_bfv_params(&BfvParamSet::from(preset).build_arc()));
     let rng = Arc::new(std::sync::Mutex::new(
         rand_chacha::ChaCha20Rng::seed_from_u64(2587),
     ));
     for (profile, expected_count) in [
         (
             BfvProfile::SsSecure8192,
-            preset.search_defaults().unwrap().z as usize,
+            BfvPreset::SecureThreshold8192.search_defaults().unwrap().z as usize,
         ),
-        (BfvProfile::SyncDecSecure8192, 1),
+        (BfvProfile::SyncDecX3Secure8192, 1),
+        (BfvProfile::SyncDecX3Insecure64, 1),
     ] {
+        let params = ArcBytes::from_bytes(&encode_bfv_params(
+            &BfvParamSet::from(profile.threshold_preset()).build_arc(),
+        ));
         let selected = CiphernodeSelected {
             params_profile: profile,
             crypto_config_id: profile.crypto_config_id(COMMITTEE)?.into(),
@@ -106,21 +122,25 @@ async fn secure_minimum_key_collection_dispatches_native_c1_for_each_protocol() 
         else {
             anyhow::bail!("key collection did not dispatch C1 for {profile}");
         };
-        let count = request.num_ciphertexts;
+        assert_eq!(request.num_ciphertexts, expected_count, "{profile}");
+        if profile.is_sync_x3() {
+            assert_eq!(
+                request.synchronized.as_ref().map(|sync| sync.profile),
+                Some(profile)
+            );
+            let error = TrBFVRequest::GenPkShareAndSkSss(request)
+                .execute(&rng, &cipher)
+                .expect_err("public worker admitted x3 generation");
+            assert!(error.to_string().contains("disabled"), "{error}");
+            continue;
+        }
         let TrBFVResponse::GenPkShareAndSkSss(output) =
             TrBFVRequest::GenPkShareAndSkSss(request).execute(&rng, &cipher)?
         else {
             anyhow::bail!("unexpected native C1 response for {profile}");
         };
-        assert_eq!(count, expected_count, "{profile}");
-        assert_eq!(
-            output.outgoing_keys.is_some(),
-            profile == BfvProfile::SyncDecSecure8192
-        );
-        assert_eq!(
-            output.e_sm_raw.is_some(),
-            profile == BfvProfile::SsSecure8192
-        );
+        assert!(output.outgoing_keys.is_none());
+        assert!(output.e_sm_raw.is_some());
     }
     Ok(())
 }
@@ -138,6 +158,8 @@ struct Setup {
     c2: BTreeMap<u64, SignedProofPayload>,
     responses: Vec<GenPkShareAndSkSssResponse>,
     encryption_keys: Vec<Arc<EncryptionKey>>,
+    /// Wall-clock DKG window that `Node::from_store` gives each actor.
+    dkg_window_secs: u64,
 }
 
 fn signed(
@@ -179,42 +201,64 @@ impl Setup {
         interfold: Address,
         profile: BfvProfile,
     ) -> Result<Self> {
+        Self::for_committee(ciphers, interfold, profile, COMMITTEE)
+    }
+
+    fn for_committee(
+        ciphers: Vec<Arc<Cipher>>,
+        interfold: Address,
+        profile: BfvProfile,
+        committee: CiphernodesCommitteeSize,
+    ) -> Result<Self> {
         let id = E3id::new(
             ((alloy::primitives::U256::from_be_slice(interfold.as_slice()) << 96usize)
                 | alloy::primitives::U256::from(245603))
             .to_string(),
             31337,
         );
-        let mut signers: Vec<_> = (0..3).map(|_| PrivateKeySigner::random()).collect();
+        let mut signers: Vec<_> = (0..committee.values().n)
+            .map(|_| PrivateKeySigner::random())
+            .collect();
         signers.sort_by_key(|signer| signer.address());
-        Self::for_request(ciphers, interfold, profile, id, signers).await
+        Self::for_request(
+            ciphers,
+            interfold,
+            Configs::for_profile(profile, committee)?,
+            id,
+            signers,
+        )?
+        .with_test_statements()
     }
 
-    async fn for_request(
+    fn for_request(
         ciphers: Vec<Arc<Cipher>>,
         interfold: Address,
-        profile: BfvProfile,
+        config: Configs,
         id: E3id,
         signers: Vec<PrivateKeySigner>,
     ) -> Result<Self> {
-        ensure!(ciphers.len() == 3);
+        let profile = config.profile;
+        let size = config.committee;
+        let shape = size.values();
+        ensure!(ciphers.len() == shape.n && signers.len() == shape.n);
         let cipher = ciphers[0].clone();
-        let config = Configs::for_profile(profile, COMMITTEE)?;
-        let mut rngs: Vec<_> = (0..3)
-            .map(|owner| rand_chacha::ChaCha20Rng::seed_from_u64(245603 + owner))
-            .collect();
+        // A new DKG must not reproduce an older run's key, even when its fixture E3 ID is reused.
+        let mut rngs: Vec<_> = (0..shape.n)
+            .map(|_| rand_chacha::ChaCha20Rng::try_from_os_rng())
+            .collect::<Result<_, _>>()?;
         let committee: Vec<_> = signers
             .iter()
             .map(|signer| signer.address().to_string())
             .collect();
-        let selected: Vec<_> = (0..3)
+        let config_id = profile.crypto_config_id(size)?.0;
+        let selected: Vec<_> = (0..shape.n as u64)
             .map(|owner| CiphernodeSelected {
                 e3_id: id.clone(),
                 party_id: owner,
-                threshold_m: 1,
-                threshold_n: 3,
+                threshold_m: shape.threshold,
+                threshold_n: shape.n,
                 params_profile: profile,
-                crypto_config_id: profile.crypto_config_id(COMMITTEE).unwrap().into(),
+                crypto_config_id: config_id,
                 params: ArcBytes::from_bytes(&encode_bfv_params(&config.threshold)),
                 committee: committee.clone(),
                 ..Default::default()
@@ -252,7 +296,11 @@ impl Setup {
                 &mut rngs[owner],
                 cipher,
                 GenPkShareAndSkSssRequest {
-                    trbfv_config: TrBFVConfig::new(selection.params.clone(), 3, 1),
+                    trbfv_config: TrBFVConfig::new(
+                        selection.params.clone(),
+                        shape.n as u64,
+                        shape.threshold as u64,
+                    ),
                     crp: ArcBytes::from_bytes(
                         &create_deterministic_crp_from_default_seed(&config.threshold).to_bytes(),
                     ),
@@ -260,7 +308,7 @@ impl Setup {
                     num_ciphertexts: 1,
                     synchronized: Some(SynchronizedDkgGeneration {
                         profile,
-                        committee: COMMITTEE,
+                        committee: size,
                         owner: context.party_id,
                         setup_binding: setup_binding(&context, &selection.e3_id)?,
                     }),
@@ -287,7 +335,7 @@ impl Setup {
                 cipher,
                 profile,
                 selection.party_id,
-                COMMITTEE,
+                size,
                 output.pk_share,
                 output.sk_sss.decrypt(cipher)?,
                 vec![],
@@ -317,7 +365,7 @@ impl Setup {
             material.push(saved);
             pending.push(event);
         }
-        let mut setup = Self {
+        Ok(Self {
             interfold,
             cipher,
             ciphers,
@@ -330,16 +378,21 @@ impl Setup {
             responses,
             encryption_keys: public,
             c2: BTreeMap::new(),
-        };
-        for owner in 0..3 {
+            dkg_window_secs: 7200,
+        })
+    }
+
+    fn with_test_statements(mut self) -> Result<Self> {
+        let profile = self.config.profile;
+        for owner in 0..self.selected.len() {
             let inputs = prepare_share_computation(
-                &setup.config,
-                &setup.pending[owner].sk_share_computation_request,
-                &setup.selected[owner].e3_id,
-                &setup.ciphers[owner],
+                &self.config,
+                &self.pending[owner].sk_share_computation_request,
+                &self.selected[owner].e3_id,
+                &self.ciphers[owner],
             )?;
             let binding =
-                setup_binding(&setup.material[owner].context, &setup.selected[owner].e3_id)?;
+                setup_binding(&self.material[owner].context, &self.selected[owner].e3_id)?;
             let mut fields = vec![
                 scalar(binding[0])?,
                 scalar(binding[1])?,
@@ -347,17 +400,17 @@ impl Setup {
                 commitment_field(inputs.expected_secret_commitment())?,
             ];
             let shares: SharedSecret = bincode::deserialize(
-                &setup.pending[owner]
+                &self.pending[owner]
                     .sk_share_computation_request
                     .secret_sss_raw
-                    .access(&setup.ciphers[owner])?,
+                    .access(&self.ciphers[owner])?,
             )?;
-            let keys = setup.material[owner].outgoing_keys.open(
+            let keys = self.material[owner].outgoing_keys.open(
                 profile,
                 binding,
                 owner as u32,
-                3,
-                &setup.ciphers[owner],
+                self.selected.len(),
+                &self.ciphers[owner],
             )?;
             for (recipient, key) in keys.iter().enumerate() {
                 let packed = pack_key(profile, &shares.extract_party_share(recipient)?, key)?;
@@ -365,29 +418,34 @@ impl Setup {
                     fields.push(commitment_field(
                         &e3_zk_witness::compute_share_encryption_commitment_from_message(
                             &Polynomial::new(row.iter().rev().copied().map(BigInt::from).collect()),
-                            setup.config.share_encryption.bits.msg_bit,
+                            self.config.share_encryption.bits.msg_bit,
                         ),
                     )?);
                 }
             }
             fields.push(commitment_field(
                 &e3_zk_witness::synchronized::commitments::outgoing_root(
-                    &setup.config,
+                    &self.config,
                     binding,
                     owner as u32,
                     &keys.iter().map(|key| *key.as_bytes()).collect::<Vec<_>>(),
                 )?,
             )?);
-            setup.c2.insert(
+            self.c2.insert(
                 owner as u64,
-                signed(&setup, owner, ProofType::C2aSkShareComputation, fields)?,
+                signed(&self, owner, ProofType::C2aSkShareComputation, fields)?,
             );
         }
-        Ok(setup)
+        Ok(self)
     }
 
     fn plan(&self, owner: usize) -> Result<DecryptionKeyPlan> {
+        self.plan_for(owner, &DEALERS.into())
+    }
+
+    fn plan_for(&self, owner: usize, dealers: &BTreeSet<u64>) -> Result<DecryptionKeyPlan> {
         let plan = &self.pending[owner];
+        let selected = &self.selected[owner];
         let current = AggregatingDecryptionKey {
             pk_share: plan.full_share.pk_share.clone(),
             sk_bfv: self.sk_bfv[owner].clone(),
@@ -403,17 +461,21 @@ impl Setup {
             &self.ciphers[owner],
             self.config.profile,
             owner as u64,
-            COMMITTEE,
-            TrBFVConfig::new(self.selected[owner].params.clone(), 3, 1),
+            self.config.committee,
+            TrBFVConfig::new(
+                selected.params.clone(),
+                selected.threshold_n as u64,
+                selected.threshold_m as u64,
+            ),
             &current,
-            DEALERS
+            dealers
                 .iter()
                 .filter(|&&dealer| dealer != owner as u64)
                 .map(|&dealer| self.pending[dealer as usize].full_share.clone())
                 .collect(),
             None,
-            &DEALERS.into(),
-            &self.selected[owner].e3_id,
+            dealers,
+            &selected.e3_id,
             Some(&self.material[owner]),
             &self.c2,
         )
@@ -466,6 +528,16 @@ impl Setup {
                 )
             })
             .collect::<Result<Vec<_>>>()?;
+        self.signed_share(dealer, recipient, proofs)
+    }
+
+    fn signed_share(
+        &self,
+        dealer: usize,
+        recipient: usize,
+        proofs: Vec<SignedProofPayload>,
+    ) -> Result<ThresholdShareCreated> {
+        let plan = &self.pending[dealer];
         ThresholdShareCreated {
             e3_id: plan.e3_id.clone(),
             target_party_id: recipient as u64,
@@ -1152,12 +1224,14 @@ fn run(command: &mut std::process::Command) -> Result<std::process::Output> {
 fn prove_prepared<C: e3_zk_prover::Provable>(
     circuit: &C,
     prover: &e3_zk_prover::ZkProver,
-    profile: BfvProfile,
+    request: &Configs,
     config: &C::Config,
     inputs: &C::Input,
     owner: u64,
 ) -> Result<Proof> {
-    let namespace = profile.artifacts_dir_for_committee(COMMITTEE)?;
+    let namespace = request
+        .profile
+        .artifacts_dir_for_committee(request.committee)?;
     let start = std::time::Instant::now();
     let proof = circuit.prove(
         prover,
@@ -1188,6 +1262,14 @@ fn prove_prepared<C: e3_zk_prover::Provable>(
 
 fn real_prover(
     profile: BfvProfile,
+    circuits: &[CircuitName],
+) -> Result<(tempfile::TempDir, e3_zk_prover::ZkProver)> {
+    request_prover(profile, COMMITTEE, circuits)
+}
+
+fn request_prover(
+    profile: BfvProfile,
+    committee: CiphernodesCommitteeSize,
     circuits: &[CircuitName],
 ) -> Result<(tempfile::TempDir, e3_zk_prover::ZkProver)> {
     use e3_zk_prover::{BBPath, ZkBackend, ZkProver};
@@ -1221,45 +1303,14 @@ fn real_prover(
     ));
     let directory = tempfile::tempdir()?;
     let artifact_root = directory.path().join("artifacts");
+    let namespace = artifact_root.join(profile.artifacts_dir_for_committee(committee)?);
+    let sources = e3_zk_build::synchronized_x3::StagedSources::new(&root, committee, profile)?;
     // Explicit proof variants in private temporary artifacts, not an installable archive.
     for circuit in circuits {
-        let package = directory.path().join(circuit.dir_path());
-        eprintln!("Preparing {profile} {circuit}");
-        fs::create_dir_all(package.join("src"))?;
-        let source = root.join("circuits/bin").join(
-            circuit
-                .source_path(profile)
-                .context("missing sync source")?,
-        );
-        let mut manifest: toml::Value =
-            toml::from_str(&fs::read_to_string(source.join("Nargo.toml"))?)?;
-        manifest["package"]["name"] = toml::Value::String("sync_runtime_leaf".into());
-        manifest["dependencies"]["lib"]["path"] =
-            toml::Value::String(root.join("circuits/lib").to_string_lossy().into());
-        fs::write(package.join("Nargo.toml"), toml::to_string(&manifest)?)?;
-        fs::copy(source.join("src/main.nr"), package.join("src/main.nr"))?;
-        run(Command::new("nargo").arg("compile").current_dir(&package))?;
         let variant = circuit
             .synchronized_variant()
             .context("not a synchronized proof role")?;
-        let target = artifact_root
-            .join(profile.artifacts_dir_for_committee(COMMITTEE)?)
-            .join(variant.as_str())
-            .join(circuit.dir_path());
-        fs::create_dir_all(&target)?;
-        let json = target.join(format!("{}.json", circuit.as_str()));
-        fs::copy(package.join("target/sync_runtime_leaf.json"), &json)?;
-        run(Command::new(&bb)
-            .args(["write_vk", "-t", variant.verifier_target(), "-b"])
-            .arg(&json)
-            .arg("-o")
-            .arg(package.join("keys")))?;
-        for suffix in ["vk", "vk_hash"] {
-            fs::copy(
-                package.join("keys").join(suffix),
-                target.join(format!("{}.{suffix}", circuit.as_str())),
-            )?;
-        }
+        sources.compile(&bb, &namespace.join(variant.as_str()), *circuit)?;
     }
     let prover = ZkProver::new(&ZkBackend::new(
         BBPath::Custom(bb),
@@ -1294,7 +1345,7 @@ async fn synchronized_prepared_runtime_requests_prove_with_real_crypto() -> Resu
         let c1 = prove_prepared(
             &adapters::PkGenerationCircuit,
             &prover,
-            setup.config.profile,
+            &setup.config,
             &setup.config,
             &generation,
             owner as u64,
@@ -1308,7 +1359,7 @@ async fn synchronized_prepared_runtime_requests_prove_with_real_crypto() -> Resu
         let c2 = prove_prepared(
             &adapters::ShareComputationCircuit,
             &prover,
-            setup.config.profile,
+            &setup.config,
             &setup.config,
             &computation,
             owner as u64,
@@ -1342,7 +1393,7 @@ async fn synchronized_prepared_runtime_requests_prove_with_real_crypto() -> Resu
     prove_prepared(
         &e3_zk_prover::ShareEncryptionCircuit,
         &prover,
-        setup.config.profile,
+        &setup.config,
         &setup.config.share_encryption,
         &setup.c3_data(0, encryption)?,
         0,
@@ -1361,7 +1412,7 @@ async fn synchronized_prepared_runtime_requests_prove_with_real_crypto() -> Resu
         let c4 = prove_prepared(
             &adapters::ShareDecryptionCircuit,
             &prover,
-            setup.config.profile,
+            &setup.config,
             &setup.config,
             &input,
             owner as u64,

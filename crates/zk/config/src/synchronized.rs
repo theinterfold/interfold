@@ -6,7 +6,7 @@ use crate::{dkg, field::join_display, threshold, CircuitName, ConfigError};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::{
     utils::{compute_modulus_bit, compute_native_crt_coeff_bit},
-    BfvDecryptionProtocol, BfvProfile, ParameterType,
+    BfvDecryptionProtocol, BfvPreset, BfvProfile, ParameterType,
 };
 use fhe::bfv::BfvParameters;
 use std::sync::Arc;
@@ -40,13 +40,48 @@ impl Configs {
         threshold: &Arc<BfvParameters>,
         transport: &Arc<BfvParameters>,
     ) -> Result<Self, ConfigError> {
+        profile
+            .validate_committee(committee)
+            .map_err(|error| ConfigError::Other(error.to_string()))?;
+        Self::from_definition(profile, committee, threshold, transport)
+    }
+
+    /// For privately staged proof experiments. It never selects an installed pair.
+    pub fn for_micro_candidate(profile: BfvProfile) -> Result<Self, ConfigError> {
+        Self::for_offline_candidate(profile, CiphernodesCommitteeSize::Micro)
+    }
+
+    pub fn for_offline_candidate(
+        profile: BfvProfile,
+        committee: CiphernodesCommitteeSize,
+    ) -> Result<Self, ConfigError> {
+        if !matches!(
+            profile,
+            BfvProfile::SyncDecInsecure64 | BfvProfile::SyncDecSecure8192
+        ) || !matches!(
+            committee,
+            CiphernodesCommitteeSize::Micro | CiphernodesCommitteeSize::Small
+        ) {
+            return Err(ConfigError::Other(
+                "expected a historical Micro or Small synchronized candidate".into(),
+            ));
+        }
+        let (threshold, transport) = profile
+            .build_pair()
+            .map_err(|error| ConfigError::Other(error.to_string()))?;
+        Self::from_definition(profile, committee, &threshold, &transport)
+    }
+
+    fn from_definition(
+        profile: BfvProfile,
+        committee: CiphernodesCommitteeSize,
+        threshold: &Arc<BfvParameters>,
+        transport: &Arc<BfvParameters>,
+    ) -> Result<Self, ConfigError> {
         let invalid = |message: &str| ConfigError::Other(message.into());
         if profile.protocol() != BfvDecryptionProtocol::Synchronized {
             return Err(invalid("synchronized DKG requires a synchronized profile"));
         }
-        profile
-            .validate_committee(committee)
-            .map_err(|error| invalid(&error.to_string()))?;
         crate::parameters::require_threshold_preset(profile.threshold_preset(), threshold)?;
         let transport_preset = crate::parameters::matching_preset(transport, ParameterType::DKG)?;
         if Some(transport_preset) != profile.dkg_preset().ok() {
@@ -68,7 +103,7 @@ impl Configs {
             ));
         }
         let id = profile
-            .crypto_config_id(committee)
+            .definition_crypto_config_id(committee)
             .map_err(|error| invalid(&error.to_string()))?;
         let profile_id = [
             u128::from_be_bytes(id.as_slice()[..16].try_into().unwrap()),
@@ -109,10 +144,16 @@ impl Configs {
         Self::new(profile, committee, &threshold, &transport)
     }
 
+    /// Path imported by the circuit entry points for this degree.
     pub fn source_path(&self) -> String {
+        let module = match self.profile {
+            BfvProfile::SyncDecX3Insecure64 => BfvProfile::SyncDecInsecure64,
+            BfvProfile::SyncDecX3Secure8192 => BfvProfile::SyncDecSecure8192,
+            profile => profile,
+        };
         format!(
             "circuits/lib/src/configs/synchronized/{}.nr",
-            self.profile.artifacts_namespace().replace('-', "_")
+            module.artifacts_namespace().replace('-', "_")
         )
     }
 
@@ -121,14 +162,20 @@ impl Configs {
         10 + self.committee.values().h
     }
 
+    /// Dealer-local groups contain complete recipients, never a partial set of CRT limbs.
+    pub fn c3_group_rows(&self) -> Option<usize> {
+        c3_group_recipients(self.committee).map(|width| width * self.threshold.moduli().len())
+    }
+
     pub fn public_inputs(&self, circuit: CircuitName) -> Option<usize> {
-        circuit.source_path(self.profile)?;
+        circuit.source_path_for_committee(self.profile, self.committee)?;
         let values = self.committee.values();
         match circuit {
             CircuitName::PkBfv => Some(0),
             CircuitName::PkGeneration => Some(3),
             CircuitName::SkShareComputation => Some(4),
             CircuitName::ShareEncryption => Some(2),
+            CircuitName::SynchronizedC3Group => self.c3_group_rows().map(|rows| 1 + 3 * rows),
             CircuitName::DkgShareDecryption => {
                 Some(4 + values.h * (1 + self.threshold.moduli().len()))
             }
@@ -148,9 +195,10 @@ impl Configs {
     }
 
     pub fn public_outputs(&self, circuit: CircuitName) -> Option<usize> {
-        circuit.source_path(self.profile)?;
+        circuit.source_path_for_committee(self.profile, self.committee)?;
         match circuit {
             CircuitName::PkBfv | CircuitName::ShareEncryption => Some(1),
+            CircuitName::SynchronizedC3Group => Some(0),
             CircuitName::PkGeneration | CircuitName::DkgShareDecryption => Some(2),
             CircuitName::ThresholdShareDecryption => Some(2),
             CircuitName::DecryptedSharesAggregation | CircuitName::DecryptionAggregator => Some(0),
@@ -174,14 +222,14 @@ impl Configs {
         let decode =
             threshold::decrypted_shares_aggregation::Configs::new(&self.threshold, self.committee)?;
         let bound = &generation.bounds.e_sm_bound;
-        let noise = if self.profile == BfvProfile::SyncDecSecure8192 {
+        let noise = if self.profile.threshold_preset() == BfvPreset::SecureThreshold8192 {
             format!(
                 "pub global C6_NOISE_BOUND: Field = {bound};\npub global C6_NOISE_BIT: u32 = {};\npub global C6_SHIFTED_NOISE_BIT: u32 = {};",
                 bound.bits(), (bound << 1u32).bits()
             )
         } else {
             let bound = u64::try_from(bound).map_err(|_| {
-                ConfigError::Other("local noise exceeds Minimum C6 integer width".into())
+                ConfigError::Other("local noise exceeds degree-64 C6 integer width".into())
             })?;
             format!("pub global C6_NOISE_BOUND: u64 = {bound};")
         };
@@ -239,9 +287,42 @@ impl Configs {
     }
 }
 
+pub(crate) fn c3_group_recipients(committee: CiphernodesCommitteeSize) -> Option<usize> {
+    match committee {
+        CiphernodesCommitteeSize::Small => Some(6),
+        CiphernodesCommitteeSize::Medium => Some(4),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_definitions_do_not_create_request_or_archive_routes() {
+        use CiphernodesCommitteeSize::{Medium, Micro, Small};
+        for profile in [BfvProfile::SyncDecInsecure64, BfvProfile::SyncDecSecure8192] {
+            for (size, width, outer) in [(Micro, 15, 127), (Small, 24, 292)] {
+                let cfg = Configs::for_offline_candidate(profile, size).unwrap();
+                assert_eq!(cfg.c6_public_fields(), width);
+                assert_eq!(
+                    cfg.public_inputs(CircuitName::DecryptionAggregator),
+                    Some(outer)
+                );
+                let id = profile.definition_crypto_config_id(size).unwrap();
+                assert!(profile.crypto_config_id(size).is_err());
+                assert!(BfvProfile::from_crypto_config_id(profile.param_set(), size, id).is_err());
+                assert!(profile.artifacts_dir_for_committee(size).is_err());
+                #[cfg(feature = "verifier-manifests")]
+                assert!(verifier::SynchronizedChildPins::for_profile(profile, size).is_err());
+                assert!(Configs::for_profile(profile, size).is_err());
+                assert!(Configs::for_offline_candidate(BfvProfile::SsSecure8192, size).is_err());
+            }
+            assert!(profile.definition_crypto_config_id(Medium).is_err());
+            assert!(Configs::for_offline_candidate(profile, Medium).is_err());
+        }
+    }
 
     #[test]
     fn profile_owns_the_exact_transport_and_disabled_leaf_definition() {

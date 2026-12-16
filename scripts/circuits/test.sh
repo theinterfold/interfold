@@ -17,6 +17,7 @@ cp "$ACTIVE_PRESET" "$BACKUP_DIR/default.nr"
 trap restore_active_config EXIT
 
 (cd "$REPO_ROOT/circuits/lib" && nargo test)
+(cd "$REPO_ROOT/circuits/tests/synchronized_c6" && nargo test)
 (cd "$REPO_ROOT/circuits/bin/recursive_aggregation/decryption_aggregator" && nargo test)
 
 # The config circuit re-derives the committed secure parameters and bounds for the committed
@@ -25,12 +26,12 @@ trap restore_active_config EXIT
 
 # The dkg_aggregator and node_fold tests read only H, N_PARTIES, and L_THRESHOLD. Both presets have
 # L_THRESHOLD = 3. These pairs run each committee once and each preset at least once.
-for pair in minimum:insecure micro:secure small:secure large:insecure; do
+for pair in minimum:insecure micro:secure small:secure medium:insecure; do
   committee="${pair%%:*}"
   preset="${pair##*:}"
   sed -E \
-    -e "s/committee: (minimum|micro|small|large)/committee: $committee/g" \
-    -e "s/committee::(minimum|micro|small|large)/committee::$committee/g" \
+    -e "s/committee: (minimum|micro|small|medium)/committee: $committee/g" \
+    -e "s/committee::(minimum|micro|small|medium)/committee::$committee/g" \
     "$BACKUP_DIR/active.nr" > "$ACTIVE_COMMITTEE"
 
   preset_name="${preset}-64"

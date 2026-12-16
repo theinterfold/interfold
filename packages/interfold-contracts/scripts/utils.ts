@@ -160,9 +160,9 @@ export const INSECURE_SMALL_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
   "small",
 );
 
-export const INSECURE_LARGE_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
+export const INSECURE_MEDIUM_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
   "insecure-64",
-  "large",
+  "medium",
 );
 
 export const SECURE_MINIMUM_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
@@ -180,9 +180,9 @@ export const SECURE_SMALL_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
   "small",
 );
 
-export const SECURE_LARGE_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
+export const SECURE_MEDIUM_BFV_CONFIG: ActiveBfvConfig = bfvConfig(
   "secure-8192",
-  "large",
+  "medium",
 );
 
 export const PRODUCTION_BFV_CONFIG: ActiveBfvConfig = SECURE_SMALL_BFV_CONFIG;
@@ -199,11 +199,11 @@ export const TESTNET_BFV_CONFIGS: readonly ActiveBfvConfig[] = [
   INSECURE_MINIMUM_BFV_CONFIG,
   INSECURE_MICRO_BFV_CONFIG,
   INSECURE_SMALL_BFV_CONFIG,
-  INSECURE_LARGE_BFV_CONFIG,
+  INSECURE_MEDIUM_BFV_CONFIG,
   SECURE_MINIMUM_BFV_CONFIG,
   SECURE_MICRO_BFV_CONFIG,
   SECURE_SMALL_BFV_CONFIG,
-  SECURE_LARGE_BFV_CONFIG,
+  SECURE_MEDIUM_BFV_CONFIG,
 ] as const;
 
 /** Local artifact selection, independent of the production/testnet admission defaults. */

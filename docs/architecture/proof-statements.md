@@ -62,12 +62,12 @@ DKG `error1_variance <= 16` keeps `e0_bound = 2 * variance` (20 for both presets
 `q_i/2`; witness generation asserts this. Raising it enters a different uniform-sampler bound and
 requires reconsidering the assumption. C3 and user-data-encryption `k1` are non-centered `[0,t-1]`
 residues; Rust witnesses, Noir equations, and asymmetric quotient bounds must agree. The workspace
-pins fhe.rs **v0.6.0**, with separate native decryption paths for SS and synchronized requests. Do
-not substitute synchronized partials or local noise for the SS statement. The additive smudging
-contract is `2^(lambda+1) * degree * B_C`, with preset/committee-specific bounds generated from the
-matching Rust sampler. The preset search (`crates/bfv/params/src/search`) sizes `q` with the same
-smudging bound and, for `b == 20`, `b_chi == 1`, and tabulated `d`, a lattice-estimator 128-bit
-ceiling (`search::security`). Other inputs use the formula fallback and print a warning; see
+pins fhe.rs v0.8.0, with separate native decryption paths for SS and synchronized requests. Do not
+substitute synchronized partials or local noise for the SS statement. The additive smudging contract
+is `2^(lambda+1) * degree * B_C`, with preset/committee-specific bounds generated from the matching
+Rust sampler. The preset search (`crates/bfv/params/src/search`) sizes `q` with the same smudging
+bound and, for `b == 20`, `b_chi == 1`, and tabulated `d`, a lattice-estimator 128-bit ceiling
+(`search::security`). Other inputs use the formula fallback and print a warning; see
 [`crates/bfv/params/README.md`](../../crates/bfv/params/README.md) for the limitation;
 `search_reproduces_secure_presets` and `search_reproduces_insecure_presets` keep its moduli,
 plaintext moduli, and `ERROR1_VARIANCE` equal to the preset constants.
@@ -105,19 +105,39 @@ coefficient. Their generated bound arrays then only document the honest range, a
 checks that each `BIT` covers its array. Bound-1 witnesses (C1 `sk`, C3 and user-encryption `u`) use
 `c^3 = c`.
 
-## Synchronized PRF and draft Minimum C6
+## Synchronized PRF and experimental C6
 
-The [isolated Noir gadget](../../circuits/lib/src/core/synchronized/prf.nr) consumes native
-power-basis rows. `pnpm test:sync-prf` checks individual owners' masks against the locked `fhe.rs`
-implementation with deterministic ciphertexts, keys and sets. The caller must select the correct
-incoming/outgoing keys from the authenticated bundle. SAFE uses zero-padded
-`fhe.rs/trbfv/prf/poseidon2/ctx` and `fhe.rs/trbfv/prf/poseidon2/eval` labels. The context absorbs
-the designated count, sorted one-based IDs, level and component count, then each component's
-CRT/ring dimensions and every native power-basis coefficient in ascending order, CRT-major.
-Synchronized ciphertexts have two components at level zero. Keys map from all 32 little-endian bytes
-modulo the BN254 scalar field. Evaluation squeezes one full field element per output coefficient,
-reduced as a canonical integer under that CRT modulus; it does not extract three residues from each
-field.
+Both secure and rehearsal C6 use the
+[x3 gadget](../../circuits/lib/src/core/synchronized/prf/x3.nr). `pnpm test:sync-prf` compares
+individual owners' masks to `CommitmentX3` in the locked fhe.rs. Directed keys come from the
+authenticated bundle and map from 32 little-endian bytes to the BN254 scalar field. In the
+[x3 transcript](../../circuits/experiments/sync-prf-x3/README.md), `ctx-cmt` absorbs
+`[|S|, S..., 0, 2, L, N, ciphertext_commitment]` with sorted one-based owners after C6 opens the
+commitment to both components. `eval-x3` squeezes `ceil(N/3)` fields per CRT limb and writes their
+low base-q digits in ascending coefficient order. A group never crosses a limb boundary. For a full
+group, the circuit bounds the three digits and the high quotient and enforces
+`high*q³ + r2*q² + r1*q + r0 <= p-1` before accepting the field equality. Each tail digit uses
+canonical division. Directed outputs accumulate before one bounded reduction per coefficient.
+
+The [archived pre-x3 proofs](../../circuits/qualification/README.md) instead used `ctx`/`eval` with
+native coefficient rows and one squeezed field per coefficient. This changes each owner's mask and
+the C6 VK, while preserving the public ABI. The disabled `sync-x3-secure-8192` and
+`sync-x3-insecure-64` definitions select x3 by the request's full configuration ID. The decryption
+wrapper selects both the C6 and C7 pins by that ID. C6 binds the ID in its compiled statement; C7
+does not use it and can share a VK across configuration IDs. Archived proofs keep their original
+suite and pins; retired profiles cannot generate new shares. Activation requires review of the
+mapping bias across all outputs and queries: for a full group, `m = q³`, `r = p mod m`, and the
+distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed field. For the three secure threshold
+moduli in order, this is about 2^-79.20, 2^-79.63 and 2^-79.45. At degree 8192 each limb uses 2730
+full groups and a two-digit tail (`m = q²`). Summing the distances over all three limbs gives a
+mapping-bias bound of about 2^-66.42 per directed key evaluation. The `S = T+1` designated owners
+use `S(S-1)` distinct directed keys: 2, 20, 90 and 506 for Minimum through Medium. The corresponding
+per-request bounds are about 2^-65.4, 2^-62.1, 2^-59.9 and 2^-57.4. These are bounds on the digit
+mapping under uniform squeezes, not security estimates for the entire PRF. They assume **one
+ciphertext and one designated set per DKG key**, including across restart or takeover. Replaying a
+saved contribution for the same ciphertext and designated owners is not a new query. Changing the
+decryptor set is a new query, as is changing the ciphertext; either requires a separate bound.
+Cancellation of final shares cannot establish individual-mask parity.
 
 Full-field quotient hints must reconstruct an integer in `[0, p-1]`, not just the same scalar-field
 value. At the maximal quotient, the remainder must also be at most `(p-1) % q`; ordinary quotient
@@ -126,11 +146,13 @@ retain accumulator and final-quotient bounds. Neither optimization changes the P
 
 This PRF context does not authenticate the Interfold E3 or DKG key provenance. For secure Minimum
 the request and signed registry authority bind the configuration, committee and both proof graphs.
-Native transport tests and isolated leaves cannot establish that binding or qualify repeated
-decryption.
+The Micro and Small experiments check five and ten C6 proofs respectively, their C7 rows and the
+EVM-target outer against a locally generated key. Each Small row still opens all 14 dealer IDs; only
+the first ten decrypt. Both child pins are checked against separately built keys. This does not bind
+the graph to a signed key publication or a mined request, or qualify repeated decryption.
 
 The disabled
-[`sync-insecure-64/minimum` C6](../../circuits/bin/synchronized/threshold/share_decryption/src/main.nr)
+[`sync-x3-insecure-64/minimum` C6](../../circuits/bin/synchronized/threshold/share_decryption/src/main.nr)
 opens the full C4 SK and bidirectional H-wide bundle. It derives the one-based PRF/Shamir set from
 the first T+1 rows of the public, strictly ordered zero-based H roster. Only a designated owner may
 contribute. C6 opens both components of the level-zero ciphertext and directly checks every native
@@ -171,18 +193,17 @@ local synchronized artifacts; it checks the roster, setup, domain, ciphertext, d
 anchors and plaintext against independent expectations before verifying the outer proof. A generated
 Honk verifier alone authenticates no chain state. The isolated
 [synchronized Solidity wrapper](../../packages/interfold-contracts/contracts/verifiers/bfv/SynchronizedDecryptionVerifier.sol)
-selects both child VK hashes by its immutable Minimum configuration ID. It requires that ID on the
-v1 authority and resolves the published committee hash from its fixed registry by E3 ID. It checks
-every designated row against the published setup, roster and SK/bundle columns, and checks the
-lifecycle-supplied domain, SAFE ciphertext commitment and hash of the 400-byte little-endian
-plaintext. The recursive proof authenticates the share and `c0` openings. Secure Minimum freezes
-this wrapper at request creation on a deployment with its configuration-specific routes installed.
+selects both child VK hashes and the row dimensions by its immutable configuration ID. It requires
+that ID on the v1 authority and resolves the published committee hash from its fixed registry by E3
+ID. It checks every designated row against the published setup, roster and SK/bundle columns, and
+checks the lifecycle-supplied domain, SAFE ciphertext commitment and hash of the 400-byte
+little-endian plaintext. The recursive proof authenticates the share and `c0` openings. The
+historical Minimum rehearsal froze its wrapper at request creation on a private deployment.
 
 At `sync-insecure-64/minimum`, bb 6.0.0 measured 2,242,265 gates for the outer circuit. Its
 generated Solidity verifier (solc 0.8.28) accepted the real 76-field statement and rejected a
-changed plaintext coefficient. To export the public inputs, proof and VK for verifier testing, run
-the ignored `threshold_decryption::` test in `synchronized_dkg` with `E3_SYNC_DECRYPTION_EXPORT` set
-to a new directory path. This evidence covers the disabled Minimum definition only.
+changed plaintext coefficient. This measurement covers the archived degree-64 definition only. The
+current ignored `threshold_decryption::` test uses secure x3 Minimum.
 
 The
 [secure Minimum C6](../../circuits/bin/synchronized_secure/threshold/share_decryption/src/main.nr)
@@ -273,6 +294,15 @@ same recipient key. It exports context/dealer, descendant VK hash, threshold PK,
 N-wide messages, recipient keys and ciphertexts. Self C3 slots are zero; self C2 messages remain
 present.
 
+For Small, a direct dealer circuit with 54 C3 proofs exceeds bb 6's recursive round limit. Three
+dealer-local group proofs each verify six non-self recipients' complete CRT rows. Each group exposes
+the C3 VK hash and the ordered triples of recipient-key, message and ciphertext commitments. The
+dealer verifies those exact triples and supplies them to the same C1/C2/C3 join. The grouped dealer
+tree is `VK_HASH(C1,C2,C3Group,C3)`; both intermediate and leaf keys are anchored. The group has no
+serialized role. Medium uses eleven groups of four non-self recipients: `11 × 4 × 3` verifies all
+132 C3 rows per dealer without padding. A group or dealer VK from Small cannot replace the Medium
+entry in the tree. `NodeFold` remains the signed dealer join.
+
 The synchronized `NodesFold` is a **per-recipient setup join**, not an SS sequential accumulator or
 the C5/publication wrapper. It verifies H dealer joins plus that recipient's C0, C2 and C4. Its
 public inputs are the expected descendant-tree hash, setup binding, recipient and exact sorted
@@ -289,9 +319,9 @@ SAFE payload is
 in the existing DKG domain. Proof bytes are not hashed: reproving the same public contribution does
 not replace the batch. Those commitments are a draft handoff, not a C6 witness.
 
-For the current definition, dealer IO is **3 inputs/24 outputs**; recipient IO is **6/5**. These
-layouts are profile-specific; no identity enum discriminant or SS layout changes. The complete
-genealogy is `dealer = VK_HASH(C1,C2,C3)` and `setup = VK_HASH(NodeFold,dealer,C0,C2,C4)`. All H
+For Minimum, dealer IO is **3 inputs/24 outputs**; recipient IO is **6/5**. These layouts are
+profile-specific; no serialized identity or SS layout changes. Minimum and Micro use the direct
+dealer tree `VK_HASH(C1,C2,C3)`. At every size, `setup = VK_HASH(NodeFold,dealer,C0,C2,C4)`. All H
 dealer hashes must agree, and the recipient circuit compares the complete setup hash with input
 zero. The verifier derives that expected hash from its local artifact keys, never from the received
 proof. Pinning only NodeFold's VK would leave its private leaf VKs unanchored. The C0 commitment

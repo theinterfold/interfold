@@ -44,6 +44,7 @@ impl Opening<'_> {
         // Metadata from upstream DecryptionShare::into_parts, in one-based coordinates.
         (d, native_owner, coordinates): (&Poly<PowerBasis>, usize, &[usize]),
     ) -> Result<Value, WitnessError> {
+        super::require_x3(config)?;
         dealers(config, self.roster)?;
         let values = config.committee.values();
         let designated = &self.roster[..=values.threshold];
@@ -104,7 +105,7 @@ impl Opening<'_> {
             "expected_ct": self.expected_ct.to_string(), "outgoing": self.outgoing, "incoming": self.incoming,
             "sk": sk.as_slice(), "ct": [native_rows(config,&ct0)?, native_rows(config,&ct1)?], "d": share.as_slice(),
         });
-        if config.profile == e3_fhe_params::BfvProfile::SyncDecSecure8192 {
+        if config.profile.threshold_preset() == e3_fhe_params::BfvPreset::SecureThreshold8192 {
             let c1 = fhe_poly_to_crt_centered(&ct1, moduli)?;
             let secret = fhe_poly_to_crt_centered(self.sk, moduli)?;
             let prime = e3_zk_config::field::get_zkp_modulus();

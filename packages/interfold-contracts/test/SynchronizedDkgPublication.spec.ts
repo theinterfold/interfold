@@ -186,15 +186,21 @@ prepared("SynchronizedDkgPublication real proof", function () {
     await expect(call(undefined, undefined, otherCommittee)).to.be.revert(
       ethers,
     );
-    await expect(call(undefined, undefined, undefined, [0, 1])).to.be.revert(
-      ethers,
+    // Preserve H so a length mismatch cannot explain rejection on larger committees.
+    const h = fixture.dealers.length;
+    const prefix = fixture.dealers.slice(0, -1);
+    const alternate = Array.from({ length: h }, (_, i) =>
+      fixture.dealers[h - 1] === h - 1 ? i + 1 : i,
     );
-    await expect(call(undefined, undefined, undefined, [0, 0])).to.be.revert(
-      ethers,
-    );
-    await expect(call(undefined, undefined, undefined, [0, 3])).to.be.revert(
-      ethers,
-    );
+    for (const dealers of [
+      alternate,
+      [...prefix, prefix[h - 2]],
+      [...prefix, fixture.committee.length],
+    ]) {
+      await expect(call(undefined, undefined, undefined, dealers)).to.be.revert(
+        ethers,
+      );
+    }
     await expect(
       call(undefined, undefined, undefined, undefined, ethers.ZeroHash),
     ).to.be.revert(ethers);
@@ -215,7 +221,7 @@ prepared("SynchronizedDkgPublication real proof", function () {
       32,
     );
     await expect(call(encode(alias))).to.be.revert(ethers);
-    for (const slot of [0, 1, 6, 9, 11, 13]) {
+    for (const slot of [0, 1, 4 + h, 5 + 2 * h, 5 + 3 * h, 5 + 4 * h]) {
       const altered = [...fixture.public_inputs];
       altered[slot] = ethers.toBeHex(BigInt(altered[slot]) ^ 1n, 32);
       await expect(call(encode(altered))).to.be.revert(ethers);

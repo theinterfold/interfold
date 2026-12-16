@@ -7,6 +7,7 @@ mod identity;
 mod layouts;
 pub mod metadata;
 mod synchronized_candidate;
+pub mod synchronized_x3;
 mod toolchain;
 mod vk_commitments;
 mod vk_tree;
@@ -14,7 +15,10 @@ mod vk_tree;
 pub use artifacts::{
     bin_current, checksums as write_checksums, dist_current, read_active_stamp, stage_bin, Stamp,
 };
-pub use identity::checksum;
+pub use identity::{checksum, toolchain as pinned_toolchain, x3_request_provenance};
+pub use synchronized_candidate::{
+    publication_keys, publication_pins, recorded_dkg_pins, stage_archived_c6_vk,
+};
 pub use toolchain::{pinned_noir_version, reports_version};
 
 use anyhow::{bail, Context, Result};
@@ -28,7 +32,7 @@ use std::{
     str::FromStr,
 };
 
-const COMMITTEES: &[&str] = &["minimum", "micro", "small", "large"];
+const COMMITTEES: &[&str] = &["minimum", "micro", "small", "medium"];
 
 pub fn build_pairs(root: &Path) -> Result<Vec<[String; 2]>> {
     let path = root.join("scripts/circuits/build-pairs.json");
@@ -52,6 +56,9 @@ pub fn build_pairs(root: &Path) -> Result<Vec<[String; 2]>> {
         let selected = profile(&pair[0])?;
         if selected.artifacts_namespace() != pair[0] {
             bail!("Build policy requires the canonical artifact namespace: {pair:?}");
+        }
+        if selected.protocol() != BfvDecryptionProtocol::SecretShared {
+            bail!("Synchronized artifacts are not installable: {pair:?}");
         }
         selected.validate_committee(pair[1].parse()?)?;
         if !seen.insert(pair) {
@@ -78,9 +85,6 @@ pub enum Operation {
     CheckVkCommitments,
     QualifyVkCommitments,
     SyncSources,
-    DecryptionCandidate,
-    DkgCandidate,
-    QualifyDkgCandidate,
 }
 
 impl FromStr for Operation {
@@ -101,11 +105,8 @@ impl FromStr for Operation {
             "check-vk-commitments" => Ok(Self::CheckVkCommitments),
             "qualify-vk-commitments" => Ok(Self::QualifyVkCommitments),
             "sync-sources" => Ok(Self::SyncSources),
-            "decryption-candidate" => Ok(Self::DecryptionCandidate),
-            "dkg-candidate" => Ok(Self::DkgCandidate),
-            "qualify-dkg-candidate" => Ok(Self::QualifyDkgCandidate),
             other => Err(format!(
-                "unknown build operation {other}; expected build, hash, sync-config, sync-preset, check, export-config, sync-bindings, check-bindings, check-layouts, sync-vk-commitments, prepare-vk-commitments, check-vk-commitments, qualify-vk-commitments, sync-sources, dkg-candidate, qualify-dkg-candidate, or decryption-candidate"
+                "unknown build operation {other}; expected build, hash, sync-config, sync-preset, check, export-config, sync-bindings, check-bindings, check-layouts, sync-vk-commitments, prepare-vk-commitments, check-vk-commitments, qualify-vk-commitments, or sync-sources"
             )),
         }
     }
@@ -128,9 +129,6 @@ impl fmt::Display for Operation {
             Self::CheckVkCommitments => "check-vk-commitments",
             Self::QualifyVkCommitments => "qualify-vk-commitments",
             Self::SyncSources => "sync-sources",
-            Self::DecryptionCandidate => "decryption-candidate",
-            Self::DkgCandidate => "dkg-candidate",
-            Self::QualifyDkgCandidate => "qualify-dkg-candidate",
         })
     }
 }
@@ -279,25 +277,6 @@ pub struct Request {
 impl Request {
     /// Reject requests that name no buildable pair before any tool run or write.
     pub fn validate(&self, root: &Path) -> Result<()> {
-        // This operation qualifies one definition from explicit proof evidence. It
-        // never selects a release pair or hydrates/installs artifacts.
-        if self.operation.candidate_roles().is_some() {
-            anyhow::ensure!(
-                matches!(self.preset, PresetSelection::Single(p) if p.protocol() == BfvDecryptionProtocol::Synchronized)
-                    && self.committee
-                        == CommitteeSelection::Single(CiphernodesCommitteeSize::Minimum)
-                    && self.groups.is_complete()
-                    && self.circuits.is_empty()
-                    && self.output.is_some()
-                    && !self.skip_vk
-                    && !self.hydrate_bin_only
-                    && !self.dry_run
-                    && !self.skip_if_built,
-                "{} requires a synchronized Minimum profile and a proof export directory",
-                self.operation
-            );
-            return Ok(());
-        }
         if matches!(&self.groups, GroupSelection::Selected(groups) if groups.is_empty()) {
             bail!("Select at least one circuit group, or use all");
         }
@@ -306,24 +285,7 @@ impl Request {
         {
             bail!("Hydration requires a complete artifact pair");
         }
-        let pairs = self.selected_pairs(root)?;
-        let rehearsal = pairs
-            .iter()
-            .any(|pair| pair[0] == BfvProfile::SyncDecInsecure64.artifacts_namespace());
-        if rehearsal
-            && !matches!(
-                self.operation,
-                Operation::Build | Operation::Hash | Operation::SyncPreset
-            )
-        {
-            bail!("Synchronized deployment bindings and complete artifact qualification are not implemented");
-        }
-        if self.operation == Operation::Build
-            && rehearsal
-            && (self.hydrate_bin_only || self.circuits.is_empty())
-        {
-            bail!("Synchronized artifacts are incomplete; select explicit circuit names with --circuit, without hydration");
-        }
+        self.selected_pairs(root)?;
         Ok(())
     }
     pub fn selected_pairs(&self, root: &Path) -> Result<Vec<[String; 2]>> {
@@ -525,22 +487,19 @@ pub fn execute(root: &Path, request: &Request) -> Result<()> {
             github_output(&format!("source_hash={hash}\n"))?;
         }
         Operation::SyncConfig => {
-            let profile = request.single_profile()?;
-            if profile.protocol() != BfvDecryptionProtocol::SecretShared {
-                bail!("Synchronized deployment bindings are not implemented");
-            }
+            let preset = request.single_profile()?.threshold_preset();
             let params = configuration::OperationParams::both()?;
             configuration::sync_protocol(
                 root,
-                profile.threshold_preset(),
+                preset,
                 request.single_committee()?,
                 request.skip_utils_patch,
                 &params,
             )?
         }
-        Operation::SyncPreset => configuration::sync_profile(
+        Operation::SyncPreset => configuration::sync_preset(
             root,
-            request.single_profile()?,
+            request.single_profile()?.threshold_preset(),
             request.single_committee()?,
         )?,
         Operation::Check => configuration::check(root, request)?,
@@ -554,9 +513,6 @@ pub fn execute(root: &Path, request: &Request) -> Result<()> {
         Operation::CheckVkCommitments => vk_commitments::check(root, request)?,
         Operation::QualifyVkCommitments => vk_commitments::qualify(root, request)?,
         Operation::SyncSources => configuration::sync_sources(root)?,
-        Operation::DecryptionCandidate
-        | Operation::DkgCandidate
-        | Operation::QualifyDkgCandidate => synchronized_candidate::build(root, request)?,
         Operation::ExportConfig => {
             let metadata = metadata::collect(root)?;
             let mut stdout = std::io::stdout().lock();

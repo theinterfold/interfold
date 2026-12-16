@@ -1,0 +1,99 @@
+{
+  "scope": "request-keys-only",
+  "profile": "sync-x3-secure-8192",
+  "committee": "medium",
+  "cryptoConfigId": "0x0cc4c2a54f461f5aeebdbef45541c3bcd2d4b7c18a7551a72f19e8a36b38fe57",
+  "provenance": {
+    "bb": "6.0.0",
+    "nargo": "1.0.0-rc.3",
+    "sourceSha256": "b25846ce7a627a32f033c07b22577c34d08973bd974466dd604dbe42ce49f6e7"
+  },
+  "pins": {
+    "c6": "0x05fe73e6b0d3e5d3e768b3cdeb8f6330ac3860bf5a318aedf0cb9a88c2478e28",
+    "c7": "0x0034ab0e266bb74a73bf3a8bba1e4e6459bd373e21212496fd7a215e90aae165",
+    "dkg": {
+      "c5": "0x281f20f0755a50bb38c0c8ccbb48ea5760d0cc806594c5a5a59a453af147a115",
+      "tree": "0x0fdbf914d6b1d04ef236bb1910c8c5dbbd29a998ac7f15a205465dfbeff4aeac"
+    }
+  },
+  "build": {
+    "requestPinRevision": "8c80a76566bbcebf1029d9e11edcf4836aed1fc2",
+    "command": "sync_x3 --committee medium request-pins sync-x3-secure-8192 medium.json",
+    "environment": {
+      "HARDWARE_CONCURRENCY": "4",
+      "RAYON_NUM_THREADS": "4",
+      "BB_MSM_LEGACY": "1"
+    },
+    "rssGuardGiB": 42,
+    "peakSampledRssGiB": 32.78,
+    "elapsedSeconds": 3372.2
+  },
+  "circuits": [
+    {
+      "role": "threshold/share_decryption",
+      "target": "noir-recursive",
+      "vkHash": "0x05fe73e6b0d3e5d3e768b3cdeb8f6330ac3860bf5a318aedf0cb9a88c2478e28",
+      "vkSha256": "4ffe68a18cdd4e77c6ac81c67a640550c846695db18eafaf7951f078b0e6f041"
+    },
+    {
+      "role": "threshold/decrypted_shares_aggregation",
+      "target": "noir-recursive",
+      "vkHash": "0x0034ab0e266bb74a73bf3a8bba1e4e6459bd373e21212496fd7a215e90aae165",
+      "vkSha256": "b58859d8e0eb47715cdea5d0a35fa3f14110ea3a1f5feb8b98dcc705a19fe2ef"
+    },
+    {
+      "role": "dkg/pk",
+      "target": "noir-recursive",
+      "vkHash": "0x28f0e4203c1abb9724ea3e6542a79137f2ffe31b7ffe051bda8f0b22083c7db9",
+      "vkSha256": "629712660a63c2d1343f121fb423a208c2a246040f6bb8819fd2eb2cb4fadef6"
+    },
+    {
+      "role": "threshold/pk_generation",
+      "target": "noir-recursive",
+      "vkHash": "0x16e75dc9059767734710cd416aaffae9e3d4768921df9ef3f038e6d98e72aa09",
+      "vkSha256": "7d5c521f24290d795c2e0fba455395cb70e9c97901fea0b6dab545f22a1a743a"
+    },
+    {
+      "role": "dkg/sk_share_computation",
+      "target": "noir-recursive",
+      "vkHash": "0x022f457ed3da2ef553cf53c84c5d65d1c0bb046af8f1b303215b78ab01701e2c",
+      "vkSha256": "888c23a539194d7143447e1e15d95d84d6f70f4e61e244b8a3cd190ef0d87e2e"
+    },
+    {
+      "role": "dkg/share_encryption",
+      "target": "noir-recursive",
+      "vkHash": "0x27dfd30fb5baebae10c7597ee8beca80646a1c4a67ce81f56d5ea40d18d0dc2d",
+      "vkSha256": "da7b0c866e84f5b7c5d6cc42acd217e420371cac2f21adb0f51733f18bdc96d2"
+    },
+    {
+      "role": "dkg/share_decryption",
+      "target": "noir-recursive",
+      "vkHash": "0x169f2ec186aaf0112f943514d63771ce698f4f0570b9ba5be0fd9b68a5103a24",
+      "vkSha256": "9b3cf115bd658413f58ec516135eef464feee9c23168ec1db2953bdee50e49dd"
+    },
+    {
+      "role": "recursive_aggregation/c3_group",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x1b6868c8aed779e59c6e1a543725de1d9d1e1aa8e2eb99f5d5ec7d19af12a6e4",
+      "vkSha256": "2dccea6cadebd259a5806637690a6f3ddd5b41cd8443f8edb64a2de8677570a8"
+    },
+    {
+      "role": "recursive_aggregation/node_fold",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x12004fffeae61cece4723004d7562546a0553f2eac7de360c31a975054e30d03",
+      "vkSha256": "9f64efff0771f0fb2a670b04b2dcf3ae2d3cfdad0f94962e37f9d5ab9814eab8"
+    },
+    {
+      "role": "recursive_aggregation/nodes_fold",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x20eba03563e5b7846a21d90af22edef54cbc6ce933b1e1dce123186bd2c7fba6",
+      "vkSha256": "03efe6a46aa7b9061cf52042907e19dc67d9082610fcf24007e81a74d0e4853e"
+    },
+    {
+      "role": "threshold/pk_aggregation",
+      "target": "noir-recursive-no-zk",
+      "vkHash": "0x281f20f0755a50bb38c0c8ccbb48ea5760d0cc806594c5a5a59a453af147a115",
+      "vkSha256": "3dd4b5d3a567762b4138075e715a320e65b4e003e5dbdf1d580d5be3409c6403"
+    }
+  ]
+}

@@ -36,7 +36,7 @@
     },
     {
       "preset": "insecure-64",
-      "committee": "large",
+      "committee": "medium",
       "commitments": {
         "bb-vk-hash/default/threshold/decrypted_shares_aggregation": "0x1fc9f630eb9b5df61fa6862f09dd6c974e028bb0134d67d825d6bda0c8c5e166",
         "bb-vk-hash/default/threshold/pk_aggregation": "0x21ac75169754ebf56c1f2f0ffe5619605462b941d119f87ad21523e4cea4d82c",
@@ -80,7 +80,7 @@
     },
     {
       "preset": "secure-8192",
-      "committee": "large",
+      "committee": "medium",
       "commitments": {
         "bb-vk-hash/default/threshold/decrypted_shares_aggregation": "0x2e34a68a3b8f07dafdc1984c1f155a0ca1946d4025a725dbbf156e460b31a410",
         "bb-vk-hash/default/threshold/pk_aggregation": "0x281f20f0755a50bb38c0c8ccbb48ea5760d0cc806594c5a5a59a453af147a115",

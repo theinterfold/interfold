@@ -11,7 +11,7 @@ import { getProxyAdmin } from "../../scripts/proxy";
 import { deployUpgradeImplementation } from "../../scripts/upgrade/safeProxyUpgrade";
 import { requireV19RegistryUpgrade } from "../../scripts/upgrade/v19Cutover";
 import {
-  COMMITTEE_SIZE_LARGE,
+  COMMITTEE_SIZE_MEDIUM,
   buildRequestParams,
   deployInterfoldSystem,
   encodeMockDkgProof,
@@ -23,27 +23,27 @@ import {
 
 const { loadFixture, time } = networkHelpers;
 
-const LARGE_H = 34;
-const LARGE_N = 45;
+const MEDIUM_H = 34;
+const MEDIUM_N = 45;
 const SUBMISSION_WINDOW = 60;
 
 // The v0.19 cutover replaces the registry implementation. `DkgPublicationLib` decodes the whole `E3`
-// struct from `controller.getE3`, so an implementation compiled before `Large` (committee size 3)
-// rejects every Large E3 in `publishCommittee`. This runs the cutover's own implementation deploy and
-// `ProxyAdmin.upgradeAndCall`, then a full Large committee of 45 operators through the upgraded proxy.
-describe("Large committee publication through the upgraded registry", function () {
+// struct from `controller.getE3`, so an implementation compiled before `Medium` (committee size 3)
+// rejects every Medium E3 in `publishCommittee`. This runs the cutover's own implementation deploy and
+// `ProxyAdmin.upgradeAndCall`, then a full Medium committee of 45 operators through the upgraded proxy.
+describe("Medium committee publication through the upgraded registry", function () {
   async function setup() {
     const sys = await deployInterfoldSystem({
       submissionWindow: SUBMISSION_WINDOW,
       setupOperators: 0,
-      committeeThresholds: [[COMMITTEE_SIZE_LARGE, [LARGE_H, LARGE_N]]],
+      committeeThresholds: [[COMMITTEE_SIZE_MEDIUM, [MEDIUM_H, MEDIUM_N]]],
     });
     const registry = sys.ciphernodeRegistry;
     const registryProxy = await registry.getAddress();
 
-    // The hardhat network has fewer accounts than a Large committee, so impersonate the rest.
+    // The hardhat network has fewer accounts than a Medium committee, so impersonate the rest.
     const operators: Signer[] = [];
-    for (let i = 0; i < LARGE_N; i++) {
+    for (let i = 0; i < MEDIUM_N; i++) {
       const address = ethers.getAddress(ethers.toBeHex(0x4c0000 + i, 20));
       await networkHelpers.impersonateAccount(address);
       await networkHelpers.setBalance(address, ethers.parseEther("10"));
@@ -91,7 +91,7 @@ describe("Large committee publication through the upgraded registry", function (
     return { ...sys, registry, operators };
   }
 
-  it("publishes a Large committee, so the registry decodes a size-3 E3", async function () {
+  it("publishes a Medium committee, so the registry decodes a size-3 E3", async function () {
     const { registry, interfold, usdcToken, mocks, operators } =
       await loadFixture(setup);
 
@@ -100,7 +100,7 @@ describe("Large committee publication through the upgraded registry", function (
       mocks.e3Program,
       mocks.decryptionVerifier,
       {
-        committeeSize: COMMITTEE_SIZE_LARGE,
+        committeeSize: COMMITTEE_SIZE_MEDIUM,
         startOffset: 100,
         windowDuration: 3600,
       },
@@ -108,7 +108,7 @@ describe("Large committee publication through the upgraded registry", function (
     await makeRequest(interfold, usdcToken, params);
     await time.increase(1);
     expect((await interfold.getE3(e3Id)).committeeSize).to.equal(
-      BigInt(COMMITTEE_SIZE_LARGE),
+      BigInt(COMMITTEE_SIZE_MEDIUM),
     );
 
     for (const operator of operators) {
@@ -120,7 +120,7 @@ describe("Large committee publication through the upgraded registry", function (
     await time.setNextBlockTimestamp(deadline + 1n);
     await registry.finalizeCommittee(e3Id);
 
-    const pkCommitment = ethers.id("large-committee-public-key");
+    const pkCommitment = ethers.id("medium-committee-public-key");
     await registry.publishCommittee(
       e3Id,
       pkCommitment,
@@ -128,6 +128,6 @@ describe("Large committee publication through the upgraded registry", function (
       "0x01",
     );
     expect(await registry.committeePublicKey(e3Id)).to.equal(pkCommitment);
-    expect(await registry.getCommitteeNodes(e3Id)).to.have.length(LARGE_N);
+    expect(await registry.getCommitteeNodes(e3Id)).to.have.length(MEDIUM_N);
   });
 });

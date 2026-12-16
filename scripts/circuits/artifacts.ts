@@ -8,9 +8,9 @@
 import { execFileSync, execSync } from 'child_process'
 import { createHash } from 'crypto'
 import {
+  copyFileSync,
   cpSync,
   existsSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -21,25 +21,21 @@ import {
   writeFileSync,
 } from 'fs'
 import { dirname, join, relative, resolve } from 'path'
-import { isDeepStrictEqual } from 'node:util'
 import type { CircuitCommittee, CircuitPreset } from './constants'
 import requiredArtifacts from '../../crates/zk/prover/required-artifacts.json'
 import supportedConfigurations from '../../crates/zk/prover/supported-configurations.json'
-import secureDkg from '../../circuits/qualification/sync-secure-8192/minimum/dkg-publication.json'
-import secureDecryption from '../../circuits/qualification/sync-secure-8192/minimum/manifest.json'
-
 const BRANCH = 'circuit-artifacts'
 const ROOT = resolve(__dirname, '../..')
 const DIST = join(ROOT, 'dist', 'circuits')
 const METADATA_FILES = new Set(['.git', 'SOURCE_HASH', 'SHA256SUMS', 'checksums.json'])
+// Git blob IDs for the same eight SS verifier sets, before and after the slot-3 directory rename.
+// Only this historical catalogue can be relocated; a future large committee has its own keys.
+const BEFORE_MEDIUM = 'f928fcadb4f4a74b343d7394980cad8aa1bfbe21'
+const AFTER_MEDIUM = '47f864c57ccff29e8c54edf114e38bc5bf9071d6'
 // The release matrix is the file that the Rust installer requires, so both read the same pairs.
 export const RELEASE_REQUIRED_PAIRS = supportedConfigurations.map(
   ([preset, committee]) => [preset as CircuitPreset, committee as CircuitCommittee] as const,
 )
-const SYNC_MINIMUM_FILES = new Set([
-  ...requiredArtifactMarkers('sync-secure-8192', 'minimum'),
-  join('sync-secure-8192', 'minimum', '.build-stamp.json'),
-])
 
 const run = (cmd: string, cwd = ROOT) => execSync(cmd, { encoding: 'utf-8', cwd, stdio: 'pipe' }).trim()
 const runV = (cmd: string, cwd = ROOT) => execSync(cmd, { cwd, stdio: 'inherit' })
@@ -67,14 +63,13 @@ function artifactFiles(dir: string, base = dir): string[] {
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry)
     const file = relative(base, full)
-    const synchronized = file.startsWith('sync-')
-    if (!synchronized && METADATA_FILES.has(entry)) continue
-    const stat = synchronized ? lstatSync(full) : statSync(full)
+    if (file.startsWith('sync-')) throw new Error(`Unexpected synchronized artifact: ${file}`)
+    if (METADATA_FILES.has(entry)) continue
+    const stat = statSync(full)
     if (stat.isDirectory()) {
       files.push(...artifactFiles(full, base))
       continue
     }
-    if (synchronized && (!stat.isFile() || !SYNC_MINIMUM_FILES.has(file))) throw new Error(`Unexpected synchronized artifact: ${file}`)
     if (stat.isFile()) files.push(file)
   }
   return files.sort()
@@ -139,15 +134,8 @@ function stampFiles(dir: string): string[] {
 }
 
 export function requiredArtifactMarkers(preset: string, committee: string): string[] {
-  if (preset === 'sync-secure-8192') {
-    if (committee !== 'minimum') throw new Error(`Unsupported synchronized committee ${committee}`)
-    const files = ['dkg-publication.json', 'manifest.json']
-    for (const { path, role, soliditySha256 } of [...secureDkg.circuits, ...secureDecryption.circuits]) {
-      files.push(...['json', 'vk', 'vk_hash'].map((ext) => `${path}/${role}.${ext}`))
-      if (soliditySha256) files.push(`${path}/SynchronizedHonk.sol`)
-    }
-    return files.map((file) => join(preset, committee, file))
-  }
+  if (!RELEASE_REQUIRED_PAIRS.some(([p, c]) => preset === p && committee === c))
+    throw new Error(`Unsupported release pair: ${preset}/${committee}`)
   return requiredArtifacts.map((artifact) => join(preset, committee, artifact))
 }
 
@@ -155,6 +143,7 @@ type BuildStamp = {
   preset?: string
   committee?: string
   sourceHash?: string
+  sourceCommittee?: string
 }
 
 function sourceHashForPair(preset: string, committee: string): string {
@@ -187,6 +176,7 @@ function validatePair(
   if (stamp.preset !== preset || stamp.committee !== committee || !stamp.sourceHash) {
     throw new Error(`Invalid circuit build stamp ${stampFile}: expected preset=${preset}, committee=${committee}, and a sourceHash`)
   }
+  if (stamp.sourceCommittee !== undefined) throw new Error(`Relocated development artifacts at ${preset}/${committee}; rebuild for release`)
 
   const expected = expectedSourceHash(preset, committee)
   if (stamp.sourceHash !== expected) {
@@ -408,8 +398,11 @@ async function pull() {
     try {
       mkdirSync(staged)
       execFileSync('bash', ['-o', 'pipefail', '-c', 'git archive "$1" | tar -x -C "$2"', 'extract', revision, staged], { cwd: ROOT })
-      validateChecksums(staged)
-      checkCompatibleCommitments(staged)
+      prepareCompatibleLayout(staged, join(ROOT, 'circuits/vk-commitments.json'))
+      execFileSync('pnpm', ['build:circuits', 'check-vk-commitments', '--preset', 'all', '--committee', 'all', '--output', staged], {
+        cwd: ROOT,
+        stdio: 'inherit',
+      })
       installVerifiedArtifacts(staged, DIST, backup)
     } finally {
       if (!existsSync(backup)) rmSync(job, { recursive: true, force: true })
@@ -425,29 +418,6 @@ async function pull() {
 
   runV(`git archive ${revision} | tar -x -C "${DIST}"`)
   console.log(`✅ Pulled ${revision} (SOURCE_HASH=${readFileSync(join(DIST, 'SOURCE_HASH'), 'utf8').trim()}) to ${DIST}`)
-}
-
-/** Development CI also consumes publications from before the synchronized pair shipped. */
-function checkCompatibleCommitments(dir: string): void {
-  const check = (preset: string) =>
-    execFileSync('pnpm', ['build:circuits', 'check-vk-commitments', '--preset', preset, '--committee', 'all', '--output', dir], {
-      cwd: ROOT,
-      stdio: 'inherit',
-    })
-  if (existsSync(join(dir, 'sync-secure-8192'))) {
-    check('all')
-    return
-  }
-  // Partial Rust checks verify each pair against its own stored metadata. Bind those
-  // records to the checkout's SS catalogue as the full-matrix check would.
-  const { pairs } = JSON.parse(readFileSync(join(ROOT, 'circuits/vk-commitments.json'), 'utf8'))
-  const presets = new Set<string>()
-  for (const pair of pairs) {
-    const path = join(dir, pair.preset, pair.committee, 'vk-commitments.json')
-    if (!isDeepStrictEqual(pair, JSON.parse(readFileSync(path, 'utf8')))) throw new Error(`Stale VK commitments: ${path}`)
-    presets.add(pair.preset)
-  }
-  for (const preset of presets) check(preset)
 }
 
 /** Keep the old installation recoverable until promotion succeeds. All paths are on one filesystem. */
@@ -467,12 +437,45 @@ export function installVerifiedArtifacts(staged: string, destination: string, ba
   rmSync(backup, { recursive: true })
 }
 
+function isMediumCatalogueRename(archived: string, expected: string): boolean {
+  return archived === BEFORE_MEDIUM && expected === AFTER_MEDIUM
+}
+
+/** Relocate only a private, checksum-verified extraction. Preserve the hash and time of the published build. */
+export function prepareCompatibleLayout(staged: string, expectedCatalogue: string): void {
+  validateChecksums(staged)
+  const catalogue = join(staged, 'vk-commitments.json')
+  const blob = (path: string) => execFileSync('git', ['hash-object', path], { encoding: 'utf8' }).trim()
+  const archived = blob(catalogue)
+  const expected = blob(expectedCatalogue)
+  if (archived === expected) return
+  if (!isMediumCatalogueRename(archived, expected)) throw new Error('Incompatible published VK catalogue')
+
+  for (const preset of ['insecure-64', 'secure-8192']) {
+    const from = join(staged, preset, 'large')
+    const to = join(staged, preset, 'medium')
+    if (existsSync(to)) throw new Error(`Ambiguous committee directories in ${preset}`)
+    renameSync(from, to)
+    for (const name of ['.build-stamp.json', 'vk-commitments.json']) {
+      const path = join(to, name)
+      const record = JSON.parse(readFileSync(path, 'utf8'))
+      if (record.preset !== preset || record.committee !== 'large') throw new Error(`Unexpected archived pair in ${path}`)
+      if (name === '.build-stamp.json') record.sourceCommittee = record.committee
+      record.committee = 'medium'
+      writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`)
+    }
+  }
+  copyFileSync(expectedCatalogue, catalogue)
+  refreshChecksums(staged)
+}
+
 /** CI may reuse a different source revision, but never a different verifier genealogy. */
 export function findCompatibleRevision(root: string, reference: string): string {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
   const expected = git('hash-object', 'circuits/vk-commitments.json')
   for (const revision of git('rev-list', '--first-parent', reference).split('\n')) {
-    if (git('ls-tree', '--object-only', revision, '--', 'vk-commitments.json') === expected) return revision
+    const archived = git('ls-tree', '--object-only', revision, '--', 'vk-commitments.json')
+    if (archived === expected || isMediumCatalogueRename(archived, expected)) return revision
   }
   throw new Error(
     'No published circuit artifacts match the checkout VK catalogue; build from this checkout or publish a verified archive for this catalogue',

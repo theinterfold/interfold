@@ -6,11 +6,19 @@ use e3_task_pool::TaskPool;
 use e3_zk_prover::{BBPath, ZkBackend, ZkProver};
 
 fn local_setup(setup: &Setup, owner: usize) -> Result<(SynchronizedSetupIntent, SensitiveBytes)> {
+    local_setup_for(setup, &DEALERS.into(), owner)
+}
+
+fn local_setup_for(
+    setup: &Setup,
+    dealers: &BTreeSet<u64>,
+    owner: usize,
+) -> Result<(SynchronizedSetupIntent, SensitiveBytes)> {
     let DecryptionKeyPlan::Proceed {
         calc_request,
         synchronized: Some(material),
         ..
-    } = setup.plan(owner)?
+    } = setup.plan_for(owner, dealers)?
     else {
         anyhow::bail!("missing native DKG plan");
     };
@@ -26,6 +34,133 @@ fn local_setup(setup: &Setup, owner: usize) -> Result<(SynchronizedSetupIntent, 
         intent,
         calculate_decryption_key(&setup.cipher, calc_request)?.sk_poly_sum,
     ))
+}
+
+#[actix::test]
+async fn synchronized_small_only_designated_members_dispatch_a_contribution() -> Result<()> {
+    use super::super::recovery::DriveDefinition;
+    use e3_zk_prover::synchronized::fixed_set::DecryptionRuntime;
+    use std::time::Duration;
+
+    let size = CiphernodesCommitteeSize::Small;
+    let shape = size.values();
+    let id = E3id::new("42", 31337);
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let mut signers: Vec<_> = (0..shape.n).map(|_| PrivateKeySigner::random()).collect();
+    signers.sort_by_key(|s| s.address());
+    let setup = Setup::for_request(
+        vec![cipher.clone(); shape.n],
+        Address::repeat_byte(0x11),
+        Configs::for_profile(PROFILE, size)?,
+        id.clone(),
+        signers,
+    )?
+    .with_test_statements()?;
+    // Omit slot zero so a roster position cannot be mistaken for a party ID.
+    let dealers = (1..=shape.h as u64).collect();
+    let last_designated = shape.threshold + 1;
+    let next_dealer = last_designated + 1;
+    let inputs = inputs_for(&setup, &dealers, last_designated)?;
+    let dir = tempfile::tempdir()?;
+    let worker = unavailable(dir.path());
+    let runtime = DecryptionRuntime {
+        pool: worker.pool,
+        task_scope: worker.task_scope,
+        prover: worker.prover,
+        timing: Arc::new(|_| Box::pin(async { Ok((100, 1)) })),
+    };
+    let opening = keyshare_event(
+        e3_events::CiphertextOutputPublished {
+            e3_id: id.clone(),
+            ciphertext_output: inputs.ciphertext.to_vec(),
+            ciphertext_commitment: e3_bfv_client::compute_ct_commitment_with_params(
+                &inputs.ciphertext[0],
+                &setup.config.threshold,
+            )?,
+        },
+        42,
+        EventSource::Evm,
+    );
+    inputs
+        .keys
+        .remember_synchronized_opening(&id, &inputs.ciphertext, opening.get_ctx(), true)?;
+    for owner in [next_dealer, last_designated] {
+        let (intent, sk) = local_setup_for(&setup, &dealers, owner)?;
+        intent.confirmed_setup(setup.interfold, &inputs.keys, &cipher)?;
+        let selected = &setup.selected[owner];
+        let (bus, history) = test_bus();
+        let repos = DataStore::from_in_mem(&InMemStore::new(false).start()).repositories();
+        let ready = ReadyForDecryption {
+            pk_share: setup.pending[owner].full_share.pk_share.clone(),
+            sk_poly_sum: sk,
+            es_poly_sum: vec![],
+            ..ready_for_c4_test()
+        };
+        let state = ThresholdKeyshareState::new(
+            id.clone(),
+            owner as u64,
+            KeyshareState::ReadyForDecryption(ready),
+            shape.threshold as u64,
+            shape.n as u64,
+            selected.params.clone(),
+            selected.committee[owner].clone(),
+        );
+        let payloads = repos.threshold_keyshare_recovery_payloads(&id);
+        let mut actor = ThresholdKeyshare::new(ThresholdKeyshareParams {
+            state: repos.threshold_keyshare(&id).send(Some(state)),
+            recovery: repos
+                .threshold_keyshare_recovery(&id)
+                .send(Some(Default::default())),
+            recovery_payloads: ThresholdKeyshareRecoveryPayloads::new(payloads.clone()),
+            bus: bus.clone(),
+            cipher: cipher.clone(),
+            params_profile: PROFILE,
+            bfv_key: repos.threshold_keyshare_bfv_key(&id),
+            interfold_address: setup.interfold,
+            signer: setup.signers[owner].clone(),
+            effects_enabled: true,
+            dkg_timing_reader: Arc::new(|_| {
+                Box::pin(async { anyhow::bail!("unexpected DKG timing") })
+            }),
+        })
+        .with_canonical_keys(inputs.keys.clone())
+        .with_decryption_runtime(Some(runtime.clone()));
+        actor.synchronized_setup = Some(intent);
+        let node = actor.start();
+        node.send(opening.clone()).await?;
+        node.send(DriveDefinition).await??;
+        let contribution = payloads.scope("synchronized-contribution-v1");
+        // The same live opening drives the last designated owner's native share even with
+        // no proving artifacts. The next confirmed H member must not reserve or publish.
+        if owner == last_designated {
+            let share = contribution.scope("share");
+            actix::clock::timeout(Duration::from_secs(30), async {
+                while share.read_checked::<SensitiveBytes>().await?.is_none() {
+                    actix::clock::sleep(Duration::from_millis(10)).await;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .context("designated owner did not generate its native share")??;
+        } else {
+            bus.flush_event_pipeline().await?;
+            assert!(history
+                .send(GetEvents::<InterfoldEvent>::new())
+                .await?
+                .iter()
+                .all(|event| !matches!(
+                    event.get_data(),
+                    InterfoldEventData::DecryptionshareCreated(_)
+                )));
+            assert!(contribution
+                .scope("allocation")
+                .read_checked::<SensitiveBytes>()
+                .await?
+                .is_none());
+        }
+        node.send(Die).await?;
+    }
+    Ok(())
 }
 
 fn store(
@@ -67,7 +202,13 @@ fn unavailable(dir: &std::path::Path) -> ContributionWorker {
 #[actix::test]
 async fn synchronized_worker_rejects_other_context_and_retains_native_share_on_local_failure(
 ) -> Result<()> {
-    let setup = Setup::new().await?;
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let setup = Setup::with_ciphers_at(
+        vec![cipher; 3],
+        Address::repeat_byte(0x11),
+        BfvProfile::SyncDecX3Secure8192,
+    )
+    .await?;
     let inputs = inputs(&setup)?;
     let (outside, wrong_sk) = local_setup(&setup, 1)?;
     let data = DataStore::from_in_mem(&InMemStore::new(false).start());
@@ -86,11 +227,24 @@ async fn synchronized_worker_rejects_other_context_and_retains_native_share_on_l
         "worker created an allocation"
     );
     store.reserve().await?;
-    for (bytes, secret) in [(&inputs.alternate, &sk), (ct, &wrong_sk)] {
-        assert!(worker
+    for (bytes, secret, reason) in [
+        (
+            &inputs.alternate,
+            &sk,
+            "ciphertext differs from confirmed publication",
+        ),
+        (
+            ct,
+            &wrong_sk,
+            "C6 opening does not match published SK and key bundle",
+        ),
+    ] {
+        let error = worker
             .run_definition(&store, &inputs.keys, bytes, secret)
             .await
-            .is_err());
+            .err()
+            .context("worker accepted a mismatched opening")?;
+        assert!(error.to_string().contains(reason), "{error:#}");
         assert!(matches!(
             store.resume().await?,
             ContributionProgress::Reserved(_)
@@ -138,13 +292,97 @@ async fn synchronized_worker_rejects_other_context_and_retains_native_share_on_l
 }
 
 #[actix::test]
-#[ignore = "requires pinned nargo and E3_CUSTOM_BB; proves both worker C6s and decrypts with the retained shares"]
-async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
+async fn x3_reopens_the_designated_owners_native_share_after_local_artifact_failure() -> Result<()>
+{
+    let _exclusive = super::super::recovery::DISK_RECOVERY.lock().await;
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let setup = Setup::with_ciphers_at(
+        vec![cipher; 3],
+        Address::repeat_byte(0x11),
+        BfvProfile::SyncDecX3Secure8192,
+    )
+    .await?;
+    let inputs = inputs(&setup)?;
+    let (saved, sk) = local_setup(&setup, 2)?;
+    let ct = &inputs.ciphertext[0];
+    let dir = tempfile::tempdir()?;
+    let disk = dir.path().join("owner-2");
+    let (bus, _) = test_bus();
+    let mut previous = None;
+    for pass in 0..2 {
+        let data = DataStore::from_sled_store(&SledStore::new(&bus, &disk)?);
+        let store = store(&setup, &data, &inputs, &saved)?;
+        let worker = unavailable(dir.path());
+        let before = if pass == 0 {
+            store.reserve().await?
+        } else {
+            store.resume().await?
+        };
+        let error = worker
+            .run_definition(&store, &inputs.keys, &inputs.alternate, &sk)
+            .await
+            .err()
+            .context("worker accepted an alternate ciphertext")?;
+        assert_eq!(
+            error.to_string(),
+            "ciphertext differs from confirmed publication"
+        );
+        match (pass, before, store.resume().await?) {
+            (0, ContributionProgress::Reserved(a), ContributionProgress::Reserved(b)) => {
+                assert!(a.coefficients()? == b.coefficients()?);
+            }
+            (
+                1,
+                ContributionProgress::Generated { share: a, noise: n },
+                ContributionProgress::Generated { share: b, noise: m },
+            ) => {
+                assert!(a == b && n.coefficients()? == m.coefficients()?);
+            }
+            _ => anyhow::bail!("alternate ciphertext changed contribution progress"),
+        }
+        let error = worker
+            .run_definition(&store, &inputs.keys, ct, &sk)
+            .await
+            .err()
+            .context("missing x3 artifacts accepted")?;
+        assert!(
+            matches!(
+                error.downcast_ref::<e3_zk_prover::ZkError>(),
+                Some(e3_zk_prover::ZkError::CircuitNotFound(_))
+            ),
+            "{error:#}"
+        );
+        let ContributionProgress::Generated { share, noise } = store.resume().await? else {
+            anyhow::bail!("missing designated owner's native share");
+        };
+        let contribution = (share, noise.coefficients()?);
+        if let Some(first) = previous.as_ref() {
+            assert!(
+                first == &contribution,
+                "reopen changed the share or the saved noise"
+            );
+        }
+        previous = Some(contribution);
+        drop(store);
+        data.shutdown().await?;
+        drop(data);
+        SledDb::close_all_connections();
+    }
+    Ok(())
+}
+
+#[actix::test]
+#[ignore = "requires pinned nargo and bb; proves reopened shares under the exact x3 Minimum request ID"]
+async fn x3_request_worker_real_c6_and_signed_reuse() -> Result<()> {
+    let profile = x3_test_profile(PROFILE)?;
+    let prf = e3_trbfv::synchronized::request_prf(profile)?;
     use fhe::trbfv::{DecryptionShare, SynchronizedDecryptor};
     use fhe_traits::FheDecoder;
     let _exclusive = super::super::recovery::DISK_RECOVERY.lock().await;
-    let (dir, prover) = real_prover(PROFILE, &[CircuitName::ThresholdShareDecryption])?;
-    let setup = Setup::new().await?;
+    let (dir, prover) = real_prover(profile, &[CircuitName::ThresholdShareDecryption])?;
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let setup =
+        Setup::with_ciphers_at(vec![cipher; 3], Address::repeat_byte(0x11), profile).await?;
     let inputs = inputs(&setup)?;
     let ct_bytes = &inputs.ciphertext[0];
     let params = &setup.config.threshold;
@@ -183,7 +421,7 @@ async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
             let pin = prover
                 .circuits_dir(
                     e3_zk_config::CircuitVariant::Recursive,
-                    &PROFILE.artifacts_dir_for_committee(COMMITTEE)?,
+                    &profile.artifacts_dir_for_committee(COMMITTEE)?,
                 )
                 .join(role.dir_path())
                 .join(format!("{}.vk_hash", role.as_str()));
@@ -223,7 +461,7 @@ async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
             .keys
             .synchronized_decryption_definition(
                 &saved.selected().e3_id,
-                PROFILE,
+                profile,
                 &inputs.ciphertext,
             )?
             .unwrap();
@@ -239,11 +477,12 @@ async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
                 )
             )?)
         );
-        parts.push(DecryptionShare::from_parts(
+        parts.push(DecryptionShare::from_parts_with_prf(
             poly,
             owner + 1,
             vec![1, 3],
             &ct,
+            prf,
         )?);
 
         if owner == 0 {
@@ -272,7 +511,7 @@ async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
         let bytecode = prover
             .circuits_dir(
                 e3_zk_config::CircuitVariant::Recursive,
-                &PROFILE.artifacts_dir_for_committee(COMMITTEE)?,
+                &profile.artifacts_dir_for_committee(COMMITTEE)?,
             )
             .join(circuit.dir_path())
             .join(format!("{}.json", circuit.as_str()));
@@ -302,8 +541,9 @@ async fn synchronized_native_worker_real_c6_and_signed_reuse() -> Result<()> {
         drop(data);
         SledDb::close_all_connections();
     }
-    let plaintext =
-        SynchronizedDecryptor::new(3, 1, params.clone())?.decrypt_from_shares(&parts, &ct)?;
+    let plaintext = SynchronizedDecryptor::new(3, 1, params.clone())?
+        .with_prf(prf)
+        .decrypt_from_shares(&parts, &ct)?;
     let decoded = Vec::<u64>::try_decode(&plaintext, Encoding::poly())?;
     assert_eq!(decoded[0], 1);
     assert!(decoded[1..].iter().all(|&x| x == 0));
