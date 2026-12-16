@@ -539,19 +539,31 @@ impl LbfvGenerationStateV1 {
     pub fn holds_payloads(&self) -> bool {
         self.public_key_document.is_some()
             || self.relinearization_key_document.is_some()
-            || self.signed_manifest.is_some()
             || !self.signed_pk_row_proofs.is_empty()
             || !self.signed_rlk_row_proofs.is_empty()
     }
 
-    /// End the generation for good: record the failure, if none is set, and drop the
-    /// publication documents, the manifest and the signed row proofs. The context and committee
-    /// stay, so the record still loads.
-    pub fn discard_payloads(&mut self, reason: &str) {
-        self.record_failure(reason);
+    /// Whether the generation completed and its payloads were dropped at the end of the E3. The
+    /// signed manifest, which holds content hashes only, stays as the marker: it tells this
+    /// record from one that never started, so a restart never redrives the generation.
+    pub fn is_discarded(&self) -> bool {
+        self.signed_manifest.is_some() && !self.is_ready() && self.failure.is_none()
+    }
+
+    /// Drop the publication documents and the signed row proofs at the end of the E3. A
+    /// completed generation is not a failure and keeps no failure mark. A generation that did not
+    /// complete records its failure and drops the manifest too. The context and committee stay,
+    /// so the record still loads.
+    pub fn discard_payloads(&mut self) {
+        if self.is_discarded() {
+            return;
+        }
+        if !self.is_ready() {
+            self.record_failure("E3 ended before l-BFV generation completed");
+            self.signed_manifest = None;
+        }
         self.public_key_document = None;
         self.relinearization_key_document = None;
-        self.signed_manifest = None;
         self.signed_pk_row_proofs.clear();
         self.signed_rlk_row_proofs.clear();
     }
@@ -993,18 +1005,48 @@ mod tests {
         restored.validate_loaded().unwrap();
         assert_eq!(restored, state);
 
-        // A completed E3 keeps no publication payload, and the record still loads.
+        // A completed E3 keeps no publication payload, and the end is not a failure.
         assert!(state.holds_payloads());
         let mut ended = state.clone();
-        ended.discard_payloads("E3 ended");
+        ended.discard_payloads();
         assert!(!ended.holds_payloads());
+        assert!(ended.is_discarded());
         assert!(!ended.is_ready());
-        assert!(ended.public_key_document.is_none());
-        assert!(ended.relinearization_key_document.is_none());
-        assert!(ended.signed_manifest.is_none());
+        assert!(ended.failure.is_none());
         assert!(ended.signed_pk_row_proofs.is_empty());
         assert!(ended.signed_rlk_row_proofs.is_empty());
-        ended.validate_loaded().unwrap();
+        // A restart after the end loads the record and has no work to redrive.
+        let restored: LbfvGenerationStateV1 =
+            bincode::deserialize(&bincode::serialize(&ended).unwrap()).unwrap();
+        restored.validate_loaded().unwrap();
+        assert_eq!(restored, ended);
+        assert!(restored.is_discarded());
+        assert!(restored.build_documents().unwrap().is_none());
+        assert!(restored.pending_proof_identities().unwrap().is_empty());
+        // A second end changes nothing.
+        let mut again = restored.clone();
+        again.discard_payloads();
+        assert_eq!(again, restored);
+    }
+
+    #[test]
+    fn an_unfinished_generation_records_a_failure_when_the_e3_ends() {
+        let mut state = state();
+        let request = generation_request(&state);
+        let response = generation_response(&request);
+        state.record_generation_request(request).unwrap();
+        state.record_generation_response(response).unwrap();
+
+        state.discard_payloads();
+
+        assert_eq!(
+            state.failure.as_deref(),
+            Some("E3 ended before l-BFV generation completed")
+        );
+        assert!(!state.is_discarded());
+        assert!(!state.holds_payloads());
+        assert!(state.generation_response.is_none());
+        state.validate_loaded().unwrap();
     }
 
     #[test]
