@@ -401,7 +401,18 @@ impl CanonicalKeyProjection {
                 // Legacy chain publications include the verified proof; chunk-derived ones do not.
                 if chain_fact && !publication.proof.is_empty() {
                     let (_, inputs) = <(Bytes, Vec<B256>)>::abi_decode_params(&publication.proof)?;
-                    let commitment = inputs.last().context("empty committee proof inputs")?.0;
+                    let request = &self.requests[&publication.e3_id];
+                    let h = CiphernodesCommitteeSize::from_threshold(
+                        request.threshold_m,
+                        request.threshold_n,
+                    )?
+                    .values()
+                    .h;
+                    let commitment = registry_proof_commitment(
+                        request.params_profile.threshold_preset(),
+                        h,
+                        &inputs,
+                    )?;
                     let nodes = publication
                         .nodes
                         .iter()
@@ -580,6 +591,36 @@ struct RegistryProofLayout {
     esm_agg_commits: Vec<[u8; 32]>,
 }
 
+/// The input count and the party, commitment and key-commitment offsets of a registry proof.
+fn registry_proof_offsets(
+    preset: e3_fhe_params::BfvPreset,
+    h: usize,
+) -> Result<(usize, usize, usize, usize)> {
+    if e3_fhe_params::is_lbfv_path(preset) {
+        let rows =
+            e3_fhe_params::lbfv_row_count(preset).context("l-BFV preset has no row count")?;
+        Ok((39 + 3 * h + 3 * rows, 1, 21 + h, 21 + 3 * h))
+    } else {
+        Ok((6 + 3 * h, 2, 5 + h, 5 + 3 * h))
+    }
+}
+
+/// Read the key commitment from a registry proof's public inputs at the slot its verifier checks:
+/// the last input for trBFV, `21 + 3h` for l-BFV.
+fn registry_proof_commitment(
+    preset: e3_fhe_params::BfvPreset,
+    h: usize,
+    inputs: &[B256],
+) -> Result<[u8; 32]> {
+    let (len, _, _, commitment_index) = registry_proof_offsets(preset, h)?;
+    ensure!(
+        inputs.len() == len,
+        "registry proof has {} inputs, expected {len}",
+        inputs.len()
+    );
+    Ok(inputs[commitment_index].0)
+}
+
 /// Read a registry public-key proof's public inputs in the layout its verifier checks on chain.
 ///
 /// - trBFV (`DkgAggregator`, `BfvPkVerifier`): `6 + 3h` inputs; party IDs at `[2, 2 + h)`, the
@@ -593,14 +634,7 @@ fn registry_proof_layout(
     inputs: &[B256],
     commitment: [u8; 32],
 ) -> Result<RegistryProofLayout> {
-    let (len, party_start, commits_start, commitment_index) = if e3_fhe_params::is_lbfv_path(preset)
-    {
-        let rows =
-            e3_fhe_params::lbfv_row_count(preset).context("l-BFV preset has no row count")?;
-        (39 + 3 * h + 3 * rows, 1, 21 + h, 21 + 3 * h)
-    } else {
-        (6 + 3 * h, 2, 5 + h, 5 + 3 * h)
-    };
+    let (len, party_start, commits_start, commitment_index) = registry_proof_offsets(preset, h)?;
     ensure!(
         inputs.len() == len && inputs.get(commitment_index) == Some(&B256::from(commitment)),
         "registry proof does not match the key commitment or committee size"
