@@ -292,12 +292,21 @@ await sdk.onInterfoldEvent(
   used E3 first. `clear(e3Id)` removes the state for one E3 and makes the assembler ignore its later
   chunks, so other publishers' chunks of the same key are not buffered again.
 - It holds at most 64 MiB of chunks from incomplete keys
-  (`DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES`). When the buffer is full, it evicts older E3s first
-  and then drops the incoming chunk without marking its candidate invalid. `bufferedByteLength`
-  reports the bytes it holds.
-- It accepts at most 19 candidates for one E3 (`DEFAULT_MAX_COMMITTEE_KEY_ASSEMBLIES_PER_E3`), one
-  per publisher. 19 is the largest committee that supports l-BFV (`Small`). Both limits are
-  constructor parameters, after the number of tracked E3s.
+  (`DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES`). When the buffer is full, it evicts older E3s first.
+  Then it evicts candidates of the same E3 that hold fewer bytes. The candidate that holds the most
+  bytes is never evicted by another candidate, so at least one candidate can finish when several
+  publishers stream the same key. If no room is possible, it drops the incoming chunk without
+  marking its candidate invalid. `bufferedByteLength` reports the bytes it holds.
+- It accepts at most as many candidates for one E3 as the E3 has committee members (the length of
+  `nodes` in each chunk event), one per publisher. This fits a 19-member l-BFV committee and a
+  45-member trBFV committee. You cannot configure this limit.
+
+<Callout type='warning'>
+  `add` returns the first candidate that completes. The chunks match the candidate hash, but one
+  committee member can publish a key of its own. The assembler does not check the key against
+  `pkCommitment`. You must call `sdk.validatePublicKeyCommitment(publicKey, pkCommitment)` and must
+  not encrypt to a key that fails it.
+</Callout>
 
 `sdk.getE3PublicKey(e3Id)` returns the 32-byte public key commitment from the registry. It is not
 the key. The call fails with `GET_E3_PUBLIC_KEY_FAILED` before the committee publishes.
@@ -307,20 +316,22 @@ the key. The call fails with `GET_E3_PUBLIC_KEY_FAILED` before the committee pub
 The SDK has each encryption function in two forms. The instance method uses the preset from the
 configuration. The standalone function takes the preset name as its last argument.
 
-| Instance method                         | Standalone function                             | Returns                                                                |
-| --------------------------------------- | ----------------------------------------------- | ---------------------------------------------------------------------- |
-| `generatePublicKey()`                   | `generatePublicKey(preset)`                     | A new BFV public key (`Uint8Array`). For tests only.                   |
-| `computePublicKeyCommitment(pk)`        | `computePublicKeyCommitment(pk, preset)`        | The public key commitment (`Uint8Array`).                              |
-| `validatePublicKeyCommitment(pk, c)`    | None                                            | `true` when the commitment of `pk` equals `c`.                         |
-| `computeCiphertextCommitment(ct)`       | `computeCiphertextCommitment(ct, preset)`       | The SAFE commitment of a ciphertext (`Uint8Array`).                    |
-| `encryptNumber(value, pk)`              | `encryptNumber(value, pk, preset)`              | The ciphertext of one `bigint` (`Uint8Array`).                         |
-| `encryptVector(values, pk)`             | `encryptVector(values, pk, preset)`             | The ciphertext of a `BigUint64Array` (`Uint8Array`).                   |
-| `encryptNumberAndGenInputs(value, pk)`  | `encryptNumberAndGenInputs(value, pk, preset)`  | `{ encryptedData, circuitInputs }`                                     |
-| `encryptVectorAndGenInputs(values, pk)` | `encryptVectorAndGenInputs(values, pk, preset)` | `{ encryptedData, circuitInputs }`                                     |
-| `encryptNumberAndGenProof(value, pk)`   | `encryptNumberAndGenProof(value, pk, preset)`   | `{ encryptedData, proof }`                                             |
-| `encryptVectorAndGenProof(values, pk)`  | `encryptVectorAndGenProof(values, pk, preset)`  | `{ encryptedData, proof }`                                             |
-| `getThresholdBfvParamsSet()`            | `getThresholdBfvParamsSet(preset)`              | `BfvParams` (`degree`, `plaintextModulus`, `moduli`, `error1Variance`) |
-| None                                    | `generateProof(circuitInputs)`                  | A `ProofData` proof from `@aztec-foundation/bb.js`.                    |
+| Instance method                                  | Standalone function                                      | Returns                                                                                         |
+| ------------------------------------------------ | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `generatePublicKey()`                            | `generatePublicKey(preset)`                              | A new BFV public key (`Uint8Array`). For tests only.                                            |
+| `computePublicKeyCommitment(pk)`                 | `computePublicKeyCommitment(pk, preset)`                 | The public key commitment (`Uint8Array`).                                                       |
+| `validatePublicKeyCommitment(pk, c)`             | None                                                     | `true` when the commitment of `pk` equals `c`.                                                  |
+| `computeEncryptionKeyCommitment(pk)`             | `computeEncryptionKeyCommitment(pk, preset)`             | The commitment of the key a proof encrypts under (row 0 of an l-BFV key envelope).              |
+| `verifyUserDataEncryptionBinding(inputs, pk, c)` | `verifyUserDataEncryptionBinding(inputs, pk, c, preset)` | `true` when an l-BFV proof is bound to the key `pk` of its E3 (`c` is the registry commitment). |
+| `computeCiphertextCommitment(ct)`                | `computeCiphertextCommitment(ct, preset)`                | The SAFE commitment of a ciphertext (`Uint8Array`).                                             |
+| `encryptNumber(value, pk)`                       | `encryptNumber(value, pk, preset)`                       | The ciphertext of one `bigint` (`Uint8Array`).                                                  |
+| `encryptVector(values, pk)`                      | `encryptVector(values, pk, preset)`                      | The ciphertext of a `BigUint64Array` (`Uint8Array`).                                            |
+| `encryptNumberAndGenInputs(value, pk)`           | `encryptNumberAndGenInputs(value, pk, preset)`           | `{ encryptedData, circuitInputs }`                                                              |
+| `encryptVectorAndGenInputs(values, pk)`          | `encryptVectorAndGenInputs(values, pk, preset)`          | `{ encryptedData, circuitInputs }`                                                              |
+| `encryptNumberAndGenProof(value, pk)`            | `encryptNumberAndGenProof(value, pk, preset)`            | `{ encryptedData, proof }`                                                                      |
+| `encryptVectorAndGenProof(values, pk)`           | `encryptVectorAndGenProof(values, pk, preset)`           | `{ encryptedData, proof }`                                                                      |
+| `getThresholdBfvParamsSet()`                     | `getThresholdBfvParamsSet(preset)`                       | `BfvParams` (`degree`, `plaintextModulus`, `moduli`, `error1Variance`)                          |
+| None                                             | `generateProof(circuitInputs)`                           | A `ProofData` proof from `@aztec-foundation/bb.js`.                                             |
 
 A key from `generatePublicKey` is not a committee key. The committee cannot decrypt data that is
 encrypted to it. For the full encrypt and submit flow, see
@@ -348,6 +359,16 @@ this order: `ct0_vk_chain`, `ct1_vk_chain`, `pk_commitment`, `ct_commitment`, an
   the values that `getUserDataEncryptionVkChains(presetName)` returns. They bind the verification
   key of every circuit in the proof tree. Without the comparison, the verifier accepts a proof from
   any circuit that has the same public-input shape at any level of the tree.
+</Callout>
+
+<Callout type='warning'>
+  A verifier must also bind the proof to the committee key of its E3. `pk_commitment` commits to row
+  0 of the committee key envelope (`aggregate_pk[0]`). The value that `getE3PublicKey(e3Id)` returns
+  commits to the whole envelope, so the two values are different. Call
+  `sdk.verifyUserDataEncryptionBinding(proof.publicInputs, committeeKey, pkCommitment)`. It checks
+  that the envelope matches `pkCommitment`, that both VK chains match, and that `pk_commitment` is
+  the row-0 commitment of that envelope (`sdk.computeEncryptionKeyCommitment(committeeKey)`). It
+  does not verify the proof itself.
 </Callout>
 
 <Callout type='warning'>
