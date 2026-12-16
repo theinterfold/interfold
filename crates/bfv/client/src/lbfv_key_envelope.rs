@@ -57,6 +57,8 @@ pub struct LbfvKeyEnvelopeCommitments {
 ///
 /// The header keeps a public-key length field, always zero: the TypeScript SDK and the aggregator
 /// read the same 18-byte header, and the public key is rebuilt from the relinearization key.
+/// The encoder applies the parser's checks, so it never returns an envelope that the parser
+/// rejects (for example a key on another URS or CRS).
 pub fn encode_lbfv_key_envelope(
     public_key: &[u8],
     relinearization_key: &[u8],
@@ -67,12 +69,16 @@ pub fn encode_lbfv_key_envelope(
         !relinearization_key.is_empty(),
         "l-BFV relinearization key is empty"
     );
-    let (params, _) = build_pair_for_preset(preset)?;
-    let public_key = LBFVPublicKey::from_bytes(public_key, &params)
+    let encoded = frame_envelope(relinearization_key)?;
+    let parsed = parse_envelope(&encoded, preset)?;
+    let public_key = LBFVPublicKey::from_bytes(public_key, &parsed.params)
         .context("failed to decode the l-BFV public key")?;
-    let (_, _, reconstructed_public_key) = read_relinearization_key(relinearization_key, &params)?;
-    ensure_same_public_key_material(&public_key, &reconstructed_public_key)?;
+    ensure_same_public_key_material(&public_key, &parsed.public_key)?;
+    Ok(encoded)
+}
 
+/// The version-3 header followed by the relinearization key, without any key checks.
+fn frame_envelope(relinearization_key: &[u8]) -> Result<Vec<u8>> {
     let relinearization_key_len = u32::try_from(relinearization_key.len())
         .context("l-BFV relinearization key is too large")?;
 
@@ -773,10 +779,11 @@ pub(crate) mod tests {
         ] {
             let (_, _, _, public_key, rlk) =
                 operational_key_material_on(preset, foreign_urs, foreign_crs)?;
-            let encoded =
-                encode_lbfv_key_envelope(&public_key.to_bytes(), &rlk.to_bytes(), preset)?;
-            let error = inspect_lbfv_key_envelope(&encoded, preset)
-                .expect_err("a key on another reference string must be rejected");
+            let error = encode_lbfv_key_envelope(&public_key.to_bytes(), &rlk.to_bytes(), preset)
+                .expect_err("the encoder must reject a key on another reference string");
+            assert!(error.to_string().contains(expected), "{error}");
+            let error = inspect_lbfv_key_envelope(&frame_envelope(&rlk.to_bytes())?, preset)
+                .expect_err("the parser must reject a key on another reference string");
             assert!(error.to_string().contains(expected), "{error}");
         }
         Ok(())
