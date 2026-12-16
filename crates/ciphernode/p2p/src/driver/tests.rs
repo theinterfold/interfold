@@ -721,6 +721,49 @@ async fn a_message_makes_no_attempt_after_its_window() {
     assert!(matches!(ended, Ok(Err(NetworkError::Late))), "{ended:?}");
 }
 
+/// A publication makes an attempt only while its window is open, as the window stands at that
+/// attempt: none once it closed, also when it closed while the publication waited to try again.
+#[test]
+fn a_publication_attempts_nothing_after_its_window() {
+    let attempts = std::cell::Cell::new(0);
+    let no_peers = |_: Vec<u8>| {
+        attempts.set(attempts.get() + 1);
+        Err(PublishError::NoPeersSubscribedToTopic)
+    };
+    let pending = |until: Until| {
+        let (done, answer) = oneshot::channel();
+        let waiter = Waiter::new(done, until);
+        let pending = PendingPublish {
+            bytes: vec![1],
+            attempts: 0,
+            waiter,
+        };
+        (pending, answer)
+    };
+
+    let (closed, answer) = pending(watch::channel(Some(0)).1);
+    assert!(closed.attempt(no_peers).is_none());
+    assert_eq!(attempts.get(), 0);
+    assert!(matches!(
+        answer.blocking_recv(),
+        Ok(Err(NetworkError::Late))
+    ));
+
+    let (closes, until) = watch::channel(None);
+    let (open, answer) = pending(until);
+    let again = open
+        .attempt(no_peers)
+        .expect("no peer took it, so it tries again");
+    assert_eq!(attempts.get(), 1);
+    closes.send_replace(Some(0));
+    assert!(again.attempt(no_peers).is_none());
+    assert_eq!(attempts.get(), 1);
+    assert!(matches!(
+        answer.blocking_recv(),
+        Ok(Err(NetworkError::Late))
+    ));
+}
+
 /// A blob with a read window goes to no one from the window's end, also when its read started
 /// before: this node's decryption shares do not leave after the decryption deadline.
 #[tokio::test(flavor = "multi_thread")]

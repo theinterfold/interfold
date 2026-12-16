@@ -363,6 +363,36 @@ struct PendingPublish {
     waiter: Waiter,
 }
 
+impl PendingPublish {
+    /// One attempt with `publish`, retries included, which goes out only while the caller waits,
+    /// with the caller's window held: none goes out once the window closed, as it stands at that
+    /// attempt. The publication again if it is to be tried later; otherwise the caller has its
+    /// answer.
+    fn attempt(
+        mut self,
+        publish: impl FnOnce(Vec<u8>) -> Result<MessageId, PublishError>,
+    ) -> Option<Self> {
+        let bytes = &self.bytes;
+        let Some(result) = self.waiter.while_waiting(|| publish(bytes.clone())) else {
+            self.waiter.answer(Err(NetworkError::Late));
+            return None;
+        };
+        match result {
+            Ok(_) => self.waiter.answer(Ok(())),
+            Err(PublishError::NoPeersSubscribedToTopic | PublishError::AllQueuesFull(_))
+                if self.attempts + 1 < PUBLISH_ATTEMPTS =>
+            {
+                self.attempts += 1;
+                return Some(self);
+            }
+            Err(error) => self
+                .waiter
+                .answer(Err(NetworkError::Publish(error.to_string()))),
+        }
+        None
+    }
+}
+
 /// A member's request for a blob, on its way through the line.
 struct Asked {
     e3: E3Id,
@@ -528,30 +558,11 @@ impl<S: BlobStore> Driver<S> {
         self.try_publish(pending);
     }
 
-    /// One attempt, retries included, goes out only while its caller waits, with the caller's
-    /// window held: none goes out once the window closed, as it stands at that attempt.
-    fn try_publish(&mut self, mut pending: PendingPublish) {
+    fn try_publish(&mut self, pending: PendingPublish) {
         let topic = self.protocols.topic.clone();
         let gossipsub = &mut self.swarm.behaviour_mut().gossipsub;
-        let bytes = &pending.bytes;
-        let Some(result) = pending
-            .waiter
-            .while_waiting(|| gossipsub.publish(topic, bytes.clone()))
-        else {
-            pending.waiter.answer(Err(NetworkError::Late));
-            return;
-        };
-        match result {
-            Ok(_) => pending.waiter.answer(Ok(())),
-            Err(PublishError::NoPeersSubscribedToTopic | PublishError::AllQueuesFull(_))
-                if pending.attempts + 1 < PUBLISH_ATTEMPTS =>
-            {
-                pending.attempts += 1;
-                self.publishes.push_back(pending);
-            }
-            Err(error) => pending
-                .waiter
-                .answer(Err(NetworkError::Publish(error.to_string()))),
+        if let Some(again) = pending.attempt(|bytes| gossipsub.publish(topic, bytes)) {
+            self.publishes.push_back(again);
         }
     }
 
