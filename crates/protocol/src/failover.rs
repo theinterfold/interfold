@@ -14,8 +14,10 @@ use std::collections::BTreeSet;
 /// The aggregator of one phase is the first member in committee order that the chain has not
 /// expelled, that H members have not found sending a failing proof, and that has not let its
 /// budget run out in this phase. Its budget starts once the phase's inputs are ready at this node,
-/// and starts again whenever another member becomes the aggregator. When no member is left to
-/// take over, the last one stays.
+/// and starts again whenever an expulsion or a conviction makes another member the aggregator. A
+/// budget that runs out hands over at its own deadline, through every turn that ran out since, so
+/// a node that wakes late counts the turn the others are in. When no member is left to take over,
+/// the last one stays.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Failover {
     budget: u64,
@@ -84,14 +86,23 @@ impl Failover {
             self.start_round(now, members, expelled);
             return;
         }
-        if round.deadline.is_none_or(|deadline| now < deadline) {
-            return;
-        }
-        if self.candidates(members, expelled).nth(1).is_some() {
-            self.unresponsive.insert(round.aggregator);
-            self.start_round(now, members, expelled);
-        } else if let Some(round) = &mut self.round {
-            round.deadline = None;
+        while let Some(Round {
+            aggregator,
+            deadline: Some(deadline),
+        }) = self.round.clone()
+        {
+            if now < deadline {
+                return;
+            }
+            if self.candidates(members, expelled).nth(1).is_none() {
+                self.round = Some(Round {
+                    aggregator,
+                    deadline: None,
+                });
+                return;
+            }
+            self.unresponsive.insert(aggregator);
+            self.start_round(deadline, members, expelled);
         }
     }
 
@@ -152,6 +163,18 @@ mod tests {
         failover.pass_deadlines(700, &members(), &none);
         assert_eq!(failover.aggregator(&members(), &none), Some(members()[1]));
         assert_eq!(failover.next_deadline(), Some(1_300));
+    }
+
+    /// A node that wakes after several turns ran out counts each from the one before, so it
+    /// reaches the turn the others are in, with the time that turn has left.
+    #[test]
+    fn turns_that_ran_out_hand_over_from_their_deadlines() {
+        let mut failover = Failover::new(600);
+        let none = BTreeSet::new();
+        failover.inputs_ready(0, &members(), &none);
+        failover.pass_deadlines(1_250, &members(), &none);
+        assert_eq!(failover.aggregator(&members(), &none), Some(members()[2]));
+        assert_eq!(failover.next_deadline(), Some(1_800));
     }
 
     #[test]

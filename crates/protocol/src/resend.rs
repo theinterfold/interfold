@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const FIRST_INTERVAL: UnixSecs = 30;
-const MAX_INTERVAL: UnixSecs = 5 * 60;
+/// The longest a message the node still owes waits before it goes again.
+pub(crate) const MAX_INTERVAL: UnixSecs = 5 * 60;
 const MAX_SPAN: UnixSecs = 8 * 60 * 60;
 
 /// What a later message replaces: a member's newer Ready report replaces its older one, and shares

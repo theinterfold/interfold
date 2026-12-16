@@ -758,12 +758,13 @@ impl Dkg {
 
     /// Whether a message like `message` from `sender` still counts here, whatever its signatures:
     /// what a fetch of its blobs is for. A sender sends one message of each kind. Only a live
-    /// member's count: no roster takes an expelled member, and expelling a roster member fails
-    /// the DKG.
+    /// member's count, but for a roster, which counts by its dealers' reports: no roster takes an
+    /// expelled member, and expelling a roster member fails the DKG.
     pub(crate) fn wants(&self, sender: Address, message: &DkgMessage) -> bool {
+        let roster = matches!(message, DkgMessage::Roster(_));
         self.running()
             && self.is_member(sender)
-            && self.is_live(&sender)
+            && (roster || self.is_live(&sender))
             && match message {
                 DkgMessage::EncryptionKey(_) => self.wants_key(sender),
                 DkgMessage::Shares(_) => self.wants_shares(sender),
@@ -887,8 +888,8 @@ impl Dkg {
         self.listen_from(now);
     }
 
-    /// H members found `member` sending a failing proof: it aggregates no phase, and the next
-    /// member takes over a phase it leads at the step's deadline pass.
+    /// H members found `member` sending a failing proof: it takes no new aggregation turn, and the
+    /// next member takes over a phase it leads at the step's deadline pass.
     pub(crate) fn convict(&mut self, member: Address) {
         self.convict_roster_aggregator(member);
         self.convict_key_aggregator(member);

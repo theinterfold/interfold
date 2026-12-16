@@ -4,52 +4,58 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
-//! The H-roster: the dealers whose shares every member sums into its decryption key. A roster is
-//! usable when its dealers are live and every dealer's Ready report, and this node's own, names all
-//! of it: members that hold the same reports and chain facts judge it alike, whoever proposed it.
-//! The roster aggregator's turn runs from when any H members are mutually ready, so every member's
-//! clock for it starts within `DELIVERY` of the others'. The aggregator proposes a usable roster
-//! another member already proposed, or else the first H mutually ready dealers its own report
-//! names; an aggregator after the committee's first member chooses one of its own only once its
-//! turn has run `HANDOVER` and it has heard its peers that long. Each member accepts the usable
-//! roster of the lowest proposer that is not later than the current aggregator. Acceptance starts
-//! C4, which fixes the roster.
+//! The H-roster: the dealers whose shares make up the decryption keys. A roster is supported when
+//! the chain has expelled none of its dealers and every dealer's Ready report names all of it, so
+//! members that hold the same reports and chain facts agree on it, whoever sent it. A member fixes a
+//! supported roster once its own report names it too, since it then holds every dealer's checked
+//! dealing. Every member sends the roster it fixed, so a member back from a stop hears any roster
+//! fixed while it was away. Each member takes the supported roster sent by the lowest member not
+//! later than the aggregator it counts now. The aggregator, holding none, takes the lowest
+//! supported roster any member sent, or else chooses the first H mutually ready dealers its own
+//! report names; holding a supported roster it cannot fix yet, it chooses no other. It does so
+//! only after its waits: an aggregator after the committee's first member waits `HANDOVER` into its
+//! turn, for a roster the one before it chose at the end of its own, and a node back from a stop
+//! waits `LISTEN` from its catch-up. Turns follow each other from their deadlines, so a node that
+//! wakes late counts the turn the others are in. Fixing a roster starts C4.
 
 use super::{Dealer, Dkg, DkgMessage, Phase};
 use crate::{
     failover::Failover,
     node::{Effect, Noted},
-    UnixSecs,
+    resend, UnixSecs,
 };
 use alloy_primitives::Address;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The roster aggregator's budget: from when any H members are mutually ready, or this node holds
-/// a usable roster.
+/// The roster aggregator's budget: from when this node finds H live, unconvicted members mutually
+/// ready, or holds a supported roster.
 const ROSTER_BUDGET: UnixSecs = 10 * 60;
 
 /// The longest a message takes to reach every member, with how far apart members' clocks are.
-/// Members agree on one roster while the network keeps to it; beyond it they can fix different
-/// rosters, and the DKG fails at its deadline without a key.
+/// Members fix one roster while the network keeps to it; beyond it they can fix different rosters,
+/// and a key then needs one roster that all its dealers and an aggregator fixed.
 const DELIVERY: UnixSecs = 30;
 
 /// How long an aggregator after the committee's first member waits into its turn before it
-/// chooses a roster of its own: members' clocks for the turn start up to one `DELIVERY` apart, and
-/// a roster the earlier aggregator chose at the end of its own turn takes up to one more to arrive.
+/// chooses a roster: members' clocks for the turn start up to one `DELIVERY` apart, and a roster
+/// the earlier aggregator chose at the end of its own turn takes up to one more to arrive.
 const HANDOVER: UnixSecs = 2 * DELIVERY;
+
+/// How long a node back from a stop listens before it chooses a roster: a member re-sends the
+/// roster it fixed at most this far apart, so the node hears any roster fixed while it was away.
+const LISTEN: UnixSecs = resend::MAX_INTERVAL + DELIVERY;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Rosters {
-    /// The first supported roster of each proposer; a later one replaces an unusable one.
+    /// The roster each member sent, which is the one it fixed; a later one replaces an unsupported
+    /// one.
     proposed: BTreeMap<Address, Vec<Dealer>>,
     accepted: Option<Accepted>,
     failover: Failover,
-    /// The end of the last handover wait a deadline pass found over; a later turn's wait is a new
-    /// one.
+    /// The end of the last wait a deadline pass found over; a later turn's wait is a new one.
     waited: Option<UnixSecs>,
-    /// When this node last caught up with the chain: it hears its peers only from then, so its
-    /// handover wait counts from no earlier.
+    /// When this node last caught up with the chain: it hears its peers only from then.
     listening: Option<UnixSecs>,
 }
 
@@ -82,6 +88,9 @@ impl Dkg {
         Some(roster.iter().map(|dealer| dealer.member).collect())
     }
 
+    /// Whether to take `dealers` from `proposer`, live or expelled: a roster counts by its dealers'
+    /// reports, so members that took it before the chain expelled its sender agree with one that
+    /// reads the expulsion first.
     pub(super) fn admits_roster(&self, proposer: Address, dealers: &[Dealer]) -> bool {
         let well_formed = self.rosters.accepted.is_none()
             && dealers.len() == self.h()
@@ -92,7 +101,7 @@ impl Dkg {
                 .iter()
                 .all(|dealer| self.is_member(dealer.member) && self.is_live(&dealer.member));
         let held = self.rosters.proposed.get(&proposer);
-        let replaces = held.is_none_or(|held| held.as_slice() != dealers && !self.is_usable(held));
+        let replaces = held.is_none_or(|held| held.as_slice() != dealers && !self.supports(held));
         well_formed && replaces
     }
 
@@ -100,80 +109,116 @@ impl Dkg {
         self.rosters.proposed.insert(proposer, dealers);
     }
 
-    /// Start the aggregator's budget, propose as the aggregator, and accept the best usable
-    /// roster. Every DKG input ends here, since any of them can change Ready reports, rosters,
-    /// expulsions, or the aggregator.
+    /// Start the aggregator's budget, and fix a roster if one is due. Every DKG input ends here,
+    /// since any of them can change Ready reports, rosters, expulsions, or the aggregator.
     pub(super) fn advance_roster(&mut self, now: UnixSecs) -> Vec<Effect> {
         // The aggregator's budget runs from when any H members are mutually ready, whatever this
         // node reported and whether it dealt yet: its own work can finish later, and a silent
         // aggregator must not keep its turn longer for that.
         let ready = self.select_ready_roster(None).is_some();
-        let held_usable = self
+        let supported = self
             .rosters
             .proposed
             .values()
-            .any(|roster| self.is_usable(roster));
-        if self.rosters.accepted.is_none() && (ready || held_usable) {
+            .any(|roster| self.supports(roster));
+        if self.rosters.accepted.is_none() && (ready || supported) {
             self.rosters
                 .failover
                 .inputs_ready(now, &self.members, &self.expelled);
         }
-        // A roster needs this node's Ready report, so it proposes and accepts none before it dealt.
+        // C4 starts from this node's own dealing, so it fixes no roster before it dealt.
         if !matches!(self.phase, Phase::Dealt(..)) {
             return Vec::new();
         }
-        let mut effects = Vec::new();
-        if let Some(dealers) = self.roster_to_propose() {
-            self.rosters.proposed.insert(self.me, dealers.clone());
-            effects.push(self.gossip(DkgMessage::Roster(dealers)));
+        match self.roster_to_fix() {
+            Some(accepted) => self.fix_roster(accepted),
+            None => Vec::new(),
         }
-        effects.extend(self.accept_best_roster());
+    }
+
+    /// The roster this node fixes now. The members agree on the supported roster sent by the
+    /// lowest member not later than the aggregator. Holding none, the aggregator takes, once its
+    /// waits are over, the lowest supported roster any member sent, which some members may have
+    /// fixed, or else chooses the first H mutually ready dealers its own report names. This node
+    /// fixes the roster only once its own report names it too; until then it waits, and chooses no
+    /// other, so it never splits the members over a roster they already agree on.
+    fn roster_to_fix(&self) -> Option<Accepted> {
+        if self.rosters.accepted.is_some() {
+            return None;
+        }
+        let aggregator = self
+            .rosters
+            .failover
+            .aggregator(&self.members, &self.expelled)?;
+        let mut supported = self
+            .rosters
+            .proposed
+            .iter()
+            .filter(|(_, roster)| self.supports(roster));
+        let (proposer, dealers) = match supported
+            .clone()
+            .find(|(proposer, _)| **proposer <= aggregator)
+        {
+            Some((proposer, roster)) => (*proposer, roster.clone()),
+            None => {
+                let waited = self
+                    .choose_after()
+                    .is_none_or(|until| self.rosters.waited == Some(until));
+                if aggregator != self.me || !waited {
+                    return None;
+                }
+                let dealers = match supported.next() {
+                    Some((_, roster)) => roster.clone(),
+                    None => self.select_ready_roster(Some(self.ready.get(&self.me)?))?,
+                };
+                (self.me, dealers)
+            }
+        };
+        self.names_all(&self.me, &dealers)
+            .then_some(Accepted { proposer, dealers })
+    }
+
+    /// Fixes `accepted` and starts C4. Every member sends the roster it fixed, so a member that
+    /// missed the roster, being away, hears it from any of them.
+    fn fix_roster(&mut self, accepted: Accepted) -> Vec<Effect> {
+        let noted = self.note(Noted::RosterAccepted {
+            proposer: accepted.proposer,
+            dealers: accepted
+                .dealers
+                .iter()
+                .map(|dealer| dealer.member)
+                .collect(),
+        });
+        let sent = self.gossip(DkgMessage::Roster(accepted.dealers.clone()));
+        self.rosters.proposed.clear();
+        self.rosters.accepted = Some(accepted);
+        let mut effects = vec![sent];
+        effects.extend(self.start_decryption_key());
+        effects.push(noted);
         effects
     }
 
-    /// What this node proposes now as the aggregator: once, and only a roster it can accept
-    /// itself. A usable roster another member proposed goes again, the lowest proposer's first:
-    /// some members may have fixed it already, and another roster would leave the members with
-    /// two. Otherwise it chooses the first H mutually ready dealers its own report names, once a
-    /// deadline pass found its handover wait over.
-    fn roster_to_propose(&self) -> Option<Vec<Dealer>> {
-        if !self.proposes_roster() {
-            return None;
-        }
-        let held = self
-            .rosters
-            .proposed
-            .values()
-            .find(|roster| self.is_usable(roster));
-        if let Some(roster) = held {
-            return Some(roster.clone());
-        }
-        let waited = self
-            .handover_wait()
-            .is_none_or(|until| self.rosters.waited == Some(until));
-        let own = self.ready.get(&self.me).filter(|_| waited)?;
-        self.select_ready_roster(Some(own))
-    }
-
-    /// Whether this node is the aggregator and has yet to propose.
-    fn proposes_roster(&self) -> bool {
+    /// Until when this node, as the aggregator holding no roster to take, waits before it takes or
+    /// chooses one. An aggregator after the committee's first member waits `HANDOVER` into its
+    /// turn, so a roster an earlier aggregator chose by the end of its own turn reaches it first; a
+    /// turn that ran its whole budget waited. A node back from a stop waits `LISTEN` from its
+    /// catch-up, so it hears every roster a member fixed while it was away.
+    fn choose_after(&self) -> Option<UnixSecs> {
         let failover = &self.rosters.failover;
-        failover.aggregator(&self.members, &self.expelled) == Some(self.me)
-            && self.rosters.accepted.is_none()
-            && !self.rosters.proposed.contains_key(&self.me)
-    }
-
-    /// Until when this node, as an aggregator after the committee's first member, waits before it
-    /// chooses a roster of its own: `HANDOVER` into its turn, so a roster an earlier aggregator
-    /// chose by the end of its own turn reaches it first. A turn that ran its whole budget waited.
-    /// A node that was down hears that roster only once it caught up, so it waits from then too.
-    fn handover_wait(&self) -> Option<UnixSecs> {
-        if !self.proposes_roster() || self.members.first() == Some(&self.me) {
+        let aggregator = failover.aggregator(&self.members, &self.expelled);
+        if aggregator != Some(self.me) || self.rosters.accepted.is_some() {
             return None;
         }
-        let started = self.rosters.failover.turn_started()?;
-        let listening = self.rosters.listening.unwrap_or_default();
-        Some(started.max(listening).saturating_add(HANDOVER))
+        let later = self.members.first() != Some(&self.me);
+        let handover = failover
+            .turn_started()
+            .filter(|_| later)
+            .map(|started| started.saturating_add(HANDOVER));
+        let listen = self
+            .rosters
+            .listening
+            .map(|caught_up| caught_up.saturating_add(LISTEN));
+        handover.into_iter().chain(listen).max()
     }
 
     /// The node read the chain to its head and hears its peers again from `now`.
@@ -181,7 +226,7 @@ impl Dkg {
         self.rosters.listening = Some(now);
     }
 
-    /// `member` proposes no roster for the others any more.
+    /// `member` takes no roster turn from now; a supported roster it sent still counts.
     pub(super) fn convict_roster_aggregator(&mut self, member: Address) {
         self.rosters.failover.convict(member);
     }
@@ -193,7 +238,7 @@ impl Dkg {
         self.rosters
             .failover
             .pass_deadlines(now, &self.members, &self.expelled);
-        if let Some(until) = self.handover_wait().filter(|until| now >= *until) {
+        if let Some(until) = self.choose_after().filter(|until| now >= *until) {
             self.rosters.waited = Some(until);
         }
         self.advance_roster(now)
@@ -204,7 +249,7 @@ impl Dkg {
             return None;
         }
         let wait = self
-            .handover_wait()
+            .choose_after()
             .filter(|until| self.rosters.waited != Some(*until));
         self.rosters
             .failover
@@ -214,50 +259,20 @@ impl Dkg {
             .min()
     }
 
-    fn accept_best_roster(&mut self) -> Vec<Effect> {
-        let aggregator = self
-            .rosters
-            .failover
-            .aggregator(&self.members, &self.expelled);
-        let (Some(aggregator), None) = (aggregator, &self.rosters.accepted) else {
-            return Vec::new();
-        };
-        let best = self
-            .rosters
-            .proposed
+    /// A roster is supported when the chain has expelled none of its dealers and every dealer's
+    /// Ready report names all of it: every dealer can then make its C4 for it. Who sent it does
+    /// not count, so members holding the same reports and chain facts agree on it.
+    fn supports(&self, roster: &[Dealer]) -> bool {
+        roster
             .iter()
-            .find(|(proposer, roster)| **proposer <= aggregator && self.is_usable(roster))
-            .map(|(proposer, roster)| Accepted {
-                proposer: *proposer,
-                dealers: roster.clone(),
-            });
-        let Some(best) = best else {
-            return Vec::new();
-        };
-        let noted = self.note(Noted::RosterAccepted {
-            proposer: best.proposer,
-            dealers: best.dealers.iter().map(|dealer| dealer.member).collect(),
-        });
-        self.rosters.proposed.clear();
-        self.rosters.accepted = Some(best);
-        let mut effects = self.start_decryption_key();
-        effects.push(noted);
-        effects
+            .all(|dealer| self.is_live(&dealer.member) && self.names_all(&dealer.member, roster))
     }
 
-    /// A roster is usable when no dealer of it is expelled, and this node's Ready report and every
-    /// dealer's name all of it: every dealer can then make its C4 for it. Who proposed it does not
-    /// count, so members holding the same reports and chain facts judge it alike.
-    fn is_usable(&self, roster: &[Dealer]) -> bool {
-        let contains = |member: &Address| {
-            self.ready
-                .get(member)
-                .is_some_and(|ready| roster.iter().all(|dealer| ready.contains(dealer)))
-        };
-        contains(&self.me)
-            && roster
-                .iter()
-                .all(|dealer| self.is_live(&dealer.member) && contains(&dealer.member))
+    /// Whether `member`'s Ready report names every dealer of `roster`.
+    fn names_all(&self, member: &Address, roster: &[Dealer]) -> bool {
+        self.ready
+            .get(member)
+            .is_some_and(|ready| roster.iter().all(|dealer| ready.contains(dealer)))
     }
 
     /// The first H live reporters, in committee order, whose reports all name each other's own
