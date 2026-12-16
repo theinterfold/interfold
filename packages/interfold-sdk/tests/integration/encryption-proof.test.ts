@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
+import { readFileSync } from 'node:fs'
 import { Barretenberg, UltraHonkBackend, UltraHonkVerifierBackend, type ProofData } from '@aztec-foundation/bb.js'
 import { CompiledCircuit, Noir } from '@noir-lang/noir_js'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -108,10 +109,60 @@ describe('real encryption proof under a trBFV key', () => {
   rejectionChecks(() => ({ proof: proved.proof, verifier, verificationKey }), [0, 1, 2])
 })
 
-// A real l-BFV proof needs a committee key envelope, which only a committee produces, so no test here
-// proves the chunked tree end to end. These tests cover what the SDK adds around it: the path and
-// preset checks that run before any proving, the VK chains a verifier must compare, and the keys the
-// bundle ships.
+// A real l-BFV proof needs a committee key envelope, which only a committee produces. The two committees
+// below come from the envelopes in `crates/bfv/client/tests/fixtures` (the Rust test there checks them).
+// A proof for round A must pass the verifier-side binding for the key of A and fail it for the key of B.
+describe('real l-BFV proof bound to the committee key of its E3', () => {
+  const preset = 'INSECURE_THRESHOLD_LBFV'
+  const sdk = sdkFor(preset)
+  const fixture = (name: string) =>
+    new Uint8Array(readFileSync(new URL(`../../../../crates/bfv/client/tests/fixtures/${name}`, import.meta.url)))
+  let envelopeA: Uint8Array
+  let envelopeB: Uint8Array
+  let pkCommitmentA: Uint8Array
+  let pkCommitmentB: Uint8Array
+  let proof: ProofData
+  let verificationKey: Uint8Array
+
+  beforeAll(async () => {
+    envelopeA = fixture('lbfv-envelope-a.bin')
+    envelopeB = fixture('lbfv-envelope-b.bin')
+    pkCommitmentA = await sdk.computePublicKeyCommitment(envelopeA)
+    pkCommitmentB = await sdk.computePublicKeyCommitment(envelopeB)
+    const { circuitInputs } = await sdk.encryptVectorAndGenInputs(new BigUint64Array([1n, 2n]), envelopeA)
+    // Prove on WASM, as in `proveOneInput`.
+    vi.stubEnv('BB_BINARY_PATH', '/nonexistent/bb')
+    try {
+      proof = await generateProof(circuitInputs, preset)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+    verificationKey = await new UltraHonkBackend(insecureLbfvProofBundle.userDataEncryption.bytecode, api!).getVerificationKey(options)
+  })
+
+  it('verifies against the compiled key and commits to row 0 of the key of A', async () => {
+    expect(proof.publicInputs).toHaveLength(5)
+    expect(await verifier.verifyProof({ ...proof, verificationKey }, options)).toBe(true)
+    expect(BigInt(proof.publicInputs[2])).toBe(bytesToBigInt(await sdk.computeEncryptionKeyCommitment(envelopeA)))
+    // The registry commitment covers the whole envelope, so it is not the proof's key commitment.
+    expect(BigInt(proof.publicInputs[2])).not.toBe(bytesToBigInt(pkCommitmentA))
+  })
+
+  it('passes the binding for A and fails it for B', async () => {
+    expect(await sdk.verifyUserDataEncryptionBinding(proof.publicInputs, envelopeA, pkCommitmentA)).toBe(true)
+    expect(await sdk.verifyUserDataEncryptionBinding(proof.publicInputs, envelopeB, pkCommitmentB)).toBe(false)
+    expect(await sdk.verifyUserDataEncryptionBinding(proof.publicInputs, envelopeA, pkCommitmentB)).toBe(false)
+  })
+
+  it.each([0, 1, 2])('fails the binding for an altered public input at position %i', async (index) => {
+    const publicInputs = [...proof.publicInputs]
+    publicInputs[index] = toHex(BigInt(publicInputs[index]) ^ 1n, { size: 32 })
+    expect(await sdk.verifyUserDataEncryptionBinding(publicInputs, envelopeA, pkCommitmentA)).toBe(false)
+  })
+})
+
+// These tests cover what the SDK adds around the proof tree: the path and preset checks that run before
+// any proving, the VK chains a verifier must compare, and the keys the bundle ships.
 describe('l-BFV proof path guards', () => {
   const chunkedInputs = (degree: number) => ({ u: { coefficients: new Array(degree).fill(0) }, r1is: [] }) as unknown as CircuitInputs
   const trbfvInputs = { u: { coefficients: new Array(64).fill(0) }, r: [] } as unknown as CircuitInputs
