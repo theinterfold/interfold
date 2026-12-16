@@ -420,3 +420,24 @@ fn registry_proof_layout_reads_the_slots_of_both_verifiers() {
         );
     }
 }
+
+/// The key commitment sits at the slot of each verifier, not always last.
+#[test]
+fn registry_proof_commitment_reads_the_slot_of_each_verifier() {
+    let h = 2;
+    let trbfv = indexed_inputs(6 + 3 * h);
+    assert_eq!(
+        registry_proof_commitment(BfvPreset::InsecureThreshold, h, &trbfv).unwrap(),
+        indexed(5 + 3 * h)
+    );
+
+    let preset = BfvPreset::InsecureThresholdLbfv;
+    let rows = e3_fhe_params::lbfv_row_count(preset).unwrap();
+    let lbfv = indexed_inputs(39 + 3 * h + 3 * rows);
+    assert_eq!(
+        registry_proof_commitment(preset, h, &lbfv).unwrap(),
+        indexed(21 + 3 * h)
+    );
+    assert_ne!(lbfv.last().unwrap().0, indexed(21 + 3 * h));
+    assert!(registry_proof_commitment(preset, h, &lbfv[1..]).is_err());
+}
