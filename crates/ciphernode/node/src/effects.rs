@@ -33,7 +33,7 @@ use e3_utils::limited::Limited;
 use std::{
     collections::BTreeMap,
     sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{mpsc, watch, AcquireError, OwnedSemaphorePermit, Semaphore},
@@ -231,7 +231,7 @@ where
                     now.push(Event::Done(key));
                     continue;
                 }
-                Effect::Gossip(message) => self.gossip(key, message, *until.borrow()),
+                Effect::Gossip(message) => self.gossip(key, message, until),
                 Effect::Run(job) => {
                     let job_cancel = Cancel::default();
                     cancel = Some(job_cancel.clone());
@@ -417,13 +417,13 @@ where
         })
     }
 
-    /// Publishes `message` until the network takes it, but not from `until` on: the network makes
-    /// no attempt from then, and the effect ends then.
+    /// Publishes `message` until the network takes it, but makes no attempt from `until` on, as it
+    /// stands at each attempt. The step that ends the window stops the effect.
     fn gossip(
         &self,
         key: EffectKey,
         message: PeerMessage,
-        until: Option<UnixSecs>,
+        until: watch::Receiver<Option<UnixSecs>>,
     ) -> JoinHandle<()> {
         let sent_at = now();
         let signature = self
@@ -438,22 +438,11 @@ where
         let (network, events) = (self.network.clone(), self.events.clone());
         tokio::spawn(async move {
             let e3 = envelope.message.e3;
-            let until = until.map(|until| UNIX_EPOCH + Duration::from_secs(until));
-            let publish = network.publish(envelope, until);
-            let published = match until {
-                Some(until) => {
-                    let left = until.duration_since(SystemTime::now()).unwrap_or_default();
-                    tokio::time::timeout(left, publish).await.ok()
-                }
-                None => Some(publish.await),
-            };
             // A message the network lost goes again under the re-send rule.
-            match published {
-                Some(Ok(())) => {}
-                Some(Err(NetworkError::Late)) | None => {
-                    debug!(%e3, "gossip stopped at the end of its window")
-                }
-                Some(Err(failure)) => warn!(%e3, %failure, "gossip failed"),
+            match network.publish(envelope, until).await {
+                Ok(()) => {}
+                Err(NetworkError::Late) => debug!(%e3, "gossip stopped at the end of its window"),
+                Err(failure) => warn!(%e3, %failure, "gossip failed"),
             }
             let _ = events.send(Event::Done(key)).await;
         })

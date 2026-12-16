@@ -137,7 +137,7 @@ impl Account for NoAccount {
 struct Counting(Arc<AtomicUsize>);
 
 impl Network for Counting {
-    async fn publish(&self, _: Envelope, _: Option<SystemTime>) -> Result<(), NetworkError> {
+    async fn publish(&self, _: Envelope, _: Until) -> Result<(), NetworkError> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -1128,8 +1128,7 @@ async fn a_ballot_s_close_reaches_the_network_and_the_writer() {
     tokio::time::timeout(Duration::from_secs(10), asked)
         .await
         .expect("the vote, the fetch and the slash go out");
-    let window = UNIX_EPOCH + Duration::from_secs(closes);
-    assert_eq!(*network.sends.lock().unwrap(), [Some(window)]);
+    assert_eq!(network.send_windows(), [Some(closes)]);
     assert_eq!(network.fetch_windows(), [Some(closes)]);
     assert_eq!(*account.0.lock().unwrap(), [Some(closes)]);
     assert!(done.try_recv().is_err());
@@ -1170,11 +1169,17 @@ async fn a_task_past_its_time_stops_before_the_step_that_ends_its_work() {
 /// A network that never finishes a send or a fetch, and keeps the window each was given.
 #[derive(Default)]
 struct Stalled {
-    sends: std::sync::Mutex<Vec<Option<SystemTime>>>,
+    sends: std::sync::Mutex<Vec<Until>>,
     fetches: std::sync::Mutex<Vec<Until>>,
 }
 
 impl Stalled {
+    /// Each send's window as it stands now.
+    fn send_windows(&self) -> Vec<Option<UnixSecs>> {
+        let sends = self.sends.lock().unwrap();
+        sends.iter().map(|until| *until.borrow()).collect()
+    }
+
     /// Each fetch's window as it stands now.
     fn fetch_windows(&self) -> Vec<Option<UnixSecs>> {
         let fetches = self.fetches.lock().unwrap();
@@ -1183,7 +1188,7 @@ impl Stalled {
 }
 
 impl Network for Stalled {
-    async fn publish(&self, _: Envelope, until: Option<SystemTime>) -> Result<(), NetworkError> {
+    async fn publish(&self, _: Envelope, until: Until) -> Result<(), NetworkError> {
         self.sends.lock().unwrap().push(until);
         pending().await
     }
@@ -1267,8 +1272,9 @@ async fn an_early_fetch_takes_the_end_its_ciphertext_brings() {
     }
 }
 
-/// A decryption send still under way at the deadline ends there, so the effect is done and no
-/// later attempt can carry the share past the window.
+/// A decryption send still under way at the deadline ends at the first step from then: the
+/// effect is done, and the window the network holds has closed, so no later attempt carries the
+/// share past it.
 #[tokio::test]
 async fn a_decryption_send_that_never_finishes_ends_at_its_window() {
     use e3_protocol::testing::*;
@@ -1277,19 +1283,31 @@ async fn a_decryption_send_that_never_finishes_ends_at_its_window() {
     let deadline = now() + 2;
     let node = decrypting(deadline);
     let network = Arc::new(Stalled::default());
-    let (mut effects, mut done) = effects(settings, parts, network.clone(), NoAccount);
+    let (mut effects, _done) = effects(settings, parts, network.clone(), NoAccount);
     let share = EffectKey { seq: 1, index: 0 };
     let pending = vec![Pending {
         key: share,
         effect: gossip(decryption_shares(e3(1), ME, ME)),
     }];
     assert!(effects.dispatch(&node, pending).is_empty());
-    let ended = tokio::time::timeout(Duration::from_secs(10), done.recv())
+    let sent = async {
+        while network.sends.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), sent)
         .await
-        .expect("the send ends at the window");
-    assert!(matches!(ended, Some(Event::Done(done)) if done == share));
-    let window = UNIX_EPOCH + Duration::from_secs(deadline);
-    assert_eq!(*network.sends.lock().unwrap(), [Some(window)]);
+        .expect("the send starts");
+    assert_eq!(network.send_windows(), [Some(deadline)]);
+    assert!(
+        effects.stop_ended(&node).is_empty(),
+        "owed until the deadline"
+    );
+    while now() < deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(effects.stop_ended(&node), [share]);
+    assert_eq!(network.send_windows(), [Some(0)]);
 }
 
 /// An account that keeps the window of each call it is asked to estimate, and never answers.

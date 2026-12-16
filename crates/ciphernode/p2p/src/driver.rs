@@ -9,12 +9,13 @@
 
 use crate::{
     behaviour::{Behaviour, BehaviourEvent, IDLE_CONNECTION, MAX_BLOB_BYTES},
-    fetcher::{Done, Fetcher, Waiter, Wanted},
+    fetcher::{Fetcher, Wanted},
     inbox::{inbox, Inbox, InboxWriter},
     peers::{advertised, strip_peer_id, PeerBook},
     protocols::{Protocols, Standing},
     serving::{BlobRequest, Serving},
     transport::{DialGuard, RecentDials},
+    waiter::Waiter,
     Network, NetworkError, Until,
 };
 use alloy_primitives::{Address, B256};
@@ -126,8 +127,7 @@ pub struct P2p {
 enum Command {
     Publish {
         envelope: Envelope,
-        until: Option<SystemTime>,
-        done: Done,
+        waiter: Waiter,
     },
     Fetch {
         message: PeerMessage,
@@ -246,13 +246,24 @@ impl P2p {
         &self.listening
     }
 
-    fn send(&self, command: Command) -> Result<(), NetworkError> {
-        self.commands
-            .try_send(command)
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => NetworkError::Busy,
-                mpsc::error::TrySendError::Closed(_) => NetworkError::Stopped,
-            })
+    /// Hands the driver a call that answers a caller with window `until`. A refusal reaches the
+    /// caller as every answer does: as late once its window has closed.
+    async fn call(
+        &self,
+        until: Until,
+        command: impl FnOnce(Waiter) -> Command,
+    ) -> Result<(), NetworkError> {
+        let (done, result) = oneshot::channel();
+        if let Err(error) = self.commands.try_send(command(Waiter::new(done, until))) {
+            let (failure, command) = match error {
+                mpsc::error::TrySendError::Full(command) => (NetworkError::Busy, command),
+                mpsc::error::TrySendError::Closed(command) => (NetworkError::Stopped, command),
+            };
+            if let Command::Publish { waiter, .. } | Command::Fetch { waiter, .. } = command {
+                waiter.answer(Err(failure));
+            }
+        }
+        result.await.map_err(|_| NetworkError::Stopped)?
     }
 }
 
@@ -287,34 +298,14 @@ async fn listening(
 }
 
 impl Network for P2p {
-    async fn publish(
-        &self,
-        envelope: Envelope,
-        until: Option<SystemTime>,
-    ) -> Result<(), NetworkError> {
-        let (done, result) = oneshot::channel();
-        self.send(Command::Publish {
-            envelope,
-            until,
-            done,
-        })?;
-        result.await.map_err(|_| NetworkError::Stopped)?
+    async fn publish(&self, envelope: Envelope, until: Until) -> Result<(), NetworkError> {
+        self.call(until, |waiter| Command::Publish { envelope, waiter })
+            .await
     }
 
     async fn fetch(&self, message: PeerMessage, until: Until) -> Result<(), NetworkError> {
-        let (done, result) = oneshot::channel();
-        let waiter = Waiter::new(done, until);
-        // A refusal reaches the caller as every answer does: as late once its window has closed.
-        if let Err(error) = self.commands.try_send(Command::Fetch { message, waiter }) {
-            let (failure, command) = match error {
-                mpsc::error::TrySendError::Full(command) => (NetworkError::Busy, command),
-                mpsc::error::TrySendError::Closed(command) => (NetworkError::Stopped, command),
-            };
-            if let Command::Fetch { waiter, .. } = command {
-                waiter.answer(Err(failure));
-            }
-        }
-        result.await.map_err(|_| NetworkError::Stopped)?
+        self.call(until, |waiter| Command::Fetch { message, waiter })
+            .await
     }
 
     fn admit(&self, admission: Admission) {
@@ -368,9 +359,8 @@ impl<K: Copy + Eq + std::hash::Hash, V, const CAPACITY: usize> Recent<K, V, CAPA
 struct PendingPublish {
     bytes: Vec<u8>,
     attempts: u32,
-    /// The end of the message's window: no attempt goes out from then on.
-    until: Option<SystemTime>,
-    done: Done,
+    /// Its caller: an attempt goes out only while the caller waits, under its window.
+    waiter: Waiter,
 }
 
 /// A member's request for a blob, on its way through the line.
@@ -435,11 +425,7 @@ impl<S: BlobStore> Driver<S> {
         loop {
             tokio::select! {
                 command = commands.recv() => match command {
-                    Some(Command::Publish {
-                        envelope,
-                        until,
-                        done,
-                    }) => self.publish(envelope, until, done),
+                    Some(Command::Publish { envelope, waiter }) => self.publish(envelope, waiter),
                     Some(Command::Fetch { message, waiter }) => self.fetch(message, waiter),
                     Some(Command::Close { done }) => {
                         self.drain().await;
@@ -533,49 +519,39 @@ impl<S: BlobStore> Driver<S> {
         }
     }
 
-    fn publish(&mut self, envelope: Envelope, until: Option<SystemTime>, done: Done) {
+    fn publish(&mut self, envelope: Envelope, waiter: Waiter) {
         let pending = PendingPublish {
             bytes: envelope.encode(),
             attempts: 0,
-            until,
-            done,
+            waiter,
         };
         self.try_publish(pending);
     }
 
+    /// One attempt, retries included, goes out only while its caller waits, with the caller's
+    /// window held: none goes out once the window closed, as it stands at that attempt.
     fn try_publish(&mut self, mut pending: PendingPublish) {
-        // A caller that stopped waiting no longer owes this message.
-        if pending.done.is_closed() {
-            return;
-        }
-        if pending
-            .until
-            .is_some_and(|until| SystemTime::now() >= until)
-        {
-            let _ = pending.done.send(Err(NetworkError::Late));
-            return;
-        }
         let topic = self.protocols.topic.clone();
-        let result = self
-            .swarm
-            .behaviour_mut()
-            .gossipsub
-            .publish(topic, pending.bytes.clone());
+        let gossipsub = &mut self.swarm.behaviour_mut().gossipsub;
+        let bytes = &pending.bytes;
+        let Some(result) = pending
+            .waiter
+            .while_waiting(|| gossipsub.publish(topic, bytes.clone()))
+        else {
+            pending.waiter.answer(Err(NetworkError::Late));
+            return;
+        };
         match result {
-            Ok(_) => {
-                let _ = pending.done.send(Ok(()));
-            }
+            Ok(_) => pending.waiter.answer(Ok(())),
             Err(PublishError::NoPeersSubscribedToTopic | PublishError::AllQueuesFull(_))
                 if pending.attempts + 1 < PUBLISH_ATTEMPTS =>
             {
                 pending.attempts += 1;
                 self.publishes.push_back(pending);
             }
-            Err(error) => {
-                let _ = pending
-                    .done
-                    .send(Err(NetworkError::Publish(error.to_string())));
-            }
+            Err(error) => pending
+                .waiter
+                .answer(Err(NetworkError::Publish(error.to_string()))),
         }
     }
 

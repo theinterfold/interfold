@@ -16,6 +16,7 @@ mod peers;
 mod protocols;
 mod serving;
 mod transport;
+mod waiter;
 
 pub use driver::{P2p, P2pConfig, P2pError};
 pub use inbox::{inbox, Inbox, InboxWriter};
@@ -25,7 +26,7 @@ use e3_protocol::{
     wire::Envelope,
     UnixSecs,
 };
-use std::{future::Future, time::SystemTime};
+use std::future::Future;
 use tokio::sync::watch;
 
 /// The end of a caller's window, in Unix seconds, which its later steps can set or move: from then
@@ -35,12 +36,12 @@ pub type Until = watch::Receiver<Option<UnixSecs>>;
 /// What the node needs from the network. Inbound, an adapter delivers each peer message whose
 /// envelope opens and that is for this node, before it fetches any blob the message names.
 pub trait Network: Send + Sync + 'static {
-    /// Sends `envelope` to the other nodes; its blobs are in this node's store. No attempt goes out
-    /// from `until` on, the end of the message's window.
+    /// Sends `envelope` to the other nodes; its blobs are in this node's store. From `until` on, as
+    /// it stands at each attempt, no attempt goes out and the send ends as `Late`.
     fn publish(
         &self,
         envelope: Envelope,
-        until: Option<SystemTime>,
+        until: Until,
     ) -> impl Future<Output = Result<(), NetworkError>> + Send;
 
     /// Brings the blobs `message` names into the node's store, from the peers that sent it. From

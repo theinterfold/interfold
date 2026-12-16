@@ -7,86 +7,19 @@
 //! Which blob to ask which peer for next. Reads run a few at a time: no peer gets more than its
 //! share of them, and the sender with the fewest running goes next, so one member's message cannot
 //! starve another's. A blob's bytes count only while its read runs. A fetch no caller waits for
-//! any more starts no read. Each caller's window is judged by the clock at the moment of each
-//! decision about it, never by a time read earlier.
+//! any more starts no read.
 
-use crate::{NetworkError, Until};
+use crate::{waiter::Waiter, NetworkError};
 use alloy_primitives::{Address, B256};
 use e3_protocol::{
     node::{PeerMessage, MAX_MESSAGE_BLOBS},
-    BlobRef, E3Id, UnixSecs,
+    BlobRef, E3Id,
 };
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     hash::Hash,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
-use tokio::sync::oneshot;
-
-pub(crate) type Done = oneshot::Sender<Result<(), NetworkError>>;
-
-/// The wall clock a caller's window is judged by.
-pub(crate) type Clock = fn() -> SystemTime;
-
-/// A caller of a fetch, which wants its answer until it goes away or until its time. Every
-/// decision about it reads the clock with its window held, so a window that closes meanwhile
-/// closes after the decision. One dropped unanswered, as when the driver stops, answers that the
-/// node stopped, or that its time came.
-pub(crate) struct Waiter {
-    done: Option<Done>,
-    until: Until,
-    clock: Clock,
-}
-
-/// Whether a window that ends at `until` has closed by `now`.
-fn closed(until: &Option<UnixSecs>, now: SystemTime) -> bool {
-    until.is_some_and(|until| now >= UNIX_EPOCH + Duration::from_secs(until))
-}
-
-impl Waiter {
-    pub(crate) fn new(done: Done, until: Until) -> Self {
-        Self::with_clock(done, until, SystemTime::now)
-    }
-
-    fn with_clock(done: Done, until: Until, clock: Clock) -> Self {
-        Self {
-            done: Some(done),
-            until,
-            clock,
-        }
-    }
-
-    /// Runs `act` while the caller still waits, with its window held: it is there, and its window
-    /// is open now.
-    fn while_waiting<R>(&self, act: impl FnOnce() -> R) -> Option<R> {
-        let window = self.until.borrow();
-        let there = self.done.as_ref().is_some_and(|done| !done.is_closed());
-        (there && !closed(&window, (self.clock)())).then(act)
-    }
-
-    /// Answers how the fetch ended, or that its end came too late for the caller.
-    pub(crate) fn answer(mut self, outcome: Result<(), NetworkError>) {
-        self.send(outcome);
-    }
-
-    fn send(&mut self, outcome: Result<(), NetworkError>) {
-        let Some(done) = self.done.take() else {
-            return;
-        };
-        let window = self.until.borrow();
-        let _ = done.send(if closed(&window, (self.clock)()) {
-            Err(NetworkError::Late)
-        } else {
-            outcome
-        });
-    }
-}
-
-impl Drop for Waiter {
-    fn drop(&mut self) {
-        self.send(Err(NetworkError::Stopped));
-    }
-}
 
 const MAX_ACTIVE: usize = 8;
 /// A node asks one peer for no more than this at once, and serves a member no more than this.
@@ -238,9 +171,12 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
 
     /// Takes a place for the next blob to read: the fetch it is for, and the read.
     fn reserve(&mut self) -> Option<(u64, Read<P>)> {
-        let fetch = self.next_fetch_to_read()?;
+        let (fetch, index) = self.next_to_read()?;
         let state = self.fetches.get_mut(&fetch).expect("just chosen");
-        let (blob, peer_index) = state.waiting.pop_front().expect("it has a waiting blob");
+        let (blob, peer_index) = state
+            .waiting
+            .remove(index)
+            .expect("a runnable waiting blob");
         let peer = state.peers[peer_index];
         let (e3, sender) = (state.e3, state.sender);
         let ticket = self.next_ticket;
@@ -265,23 +201,26 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
         Some((fetch, read))
     }
 
-    /// The fetch whose next blob can run, of the sender with the fewest reads running.
-    fn next_fetch_to_read(&self) -> Option<u64> {
+    /// The next blob that can run, as its fetch and its place among the fetch's waiting blobs:
+    /// each fetch offers its first blob whose peer and size have room, and the sender with the
+    /// fewest reads running goes first. A blob that waits for a busy peer holds up no other.
+    fn next_to_read(&self) -> Option<(u64, usize)> {
         self.fetches
             .iter()
-            .filter(|(_, fetch)| {
-                fetch.waiting.front().is_some_and(|(blob, peer_index)| {
+            .filter_map(|(number, fetch)| {
+                let index = fetch.waiting.iter().position(|(blob, peer_index)| {
                     let peer = fetch.peers[*peer_index];
                     self.active_bytes.saturating_add(blob.len) <= MAX_ACTIVE_BYTES
                         && self.per_peer.get(&peer).copied().unwrap_or_default()
                             < MAX_ACTIVE_PER_PEER
-                })
+                })?;
+                Some((*number, fetch.sender, index))
             })
-            .min_by_key(|(number, fetch)| {
-                let running = self.per_sender.get(&fetch.sender).copied();
-                (running.unwrap_or_default(), **number)
+            .min_by_key(|(number, sender, _)| {
+                let running = self.per_sender.get(sender).copied();
+                (running.unwrap_or_default(), *number)
             })
-            .map(|(number, _)| *number)
+            .map(|(number, _, index)| (number, index))
     }
 
     /// The blob a running read asks for, while its fetch is on its way.
@@ -395,12 +334,17 @@ impl<P: Copy + Eq + Hash> Fetcher<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{waiter::Done, Until};
     use e3_protocol::{
         dkg::DkgMessage,
         node::Body,
         testing::{address, e3},
     };
-    use tokio::sync::{oneshot::Receiver, watch};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use tokio::sync::{
+        oneshot::{self, Receiver},
+        watch,
+    };
 
     /// A window with no end yet.
     fn open() -> Until {
@@ -522,6 +466,23 @@ mod tests {
         fetcher.stored(ticket);
         let next = start_all(&mut fetcher);
         assert_eq!(next[0].peer, 7, "the sender with none running goes first");
+    }
+
+    /// A retry that waits for a busy peer holds up no other blob of its fetch: the next blob takes
+    /// the place the failed read freed on another peer.
+    #[test]
+    fn a_retry_waiting_for_a_busy_peer_holds_up_no_other_blob() {
+        let mut fetcher = Fetcher::default();
+        let _busy = add(&mut fetcher, 1, 1, blobs(0, 2), vec![2]);
+        assert_eq!(start_all(&mut fetcher).len(), MAX_ACTIVE_PER_PEER);
+        let _result = add(&mut fetcher, 3, 3, blobs(10, 3), vec![1, 2]);
+        let started = start_all(&mut fetcher);
+        let peers: Vec<u8> = started.iter().map(|read| read.peer).collect();
+        assert_eq!(peers, [1, 1]);
+        fetcher.failed(started[0].ticket);
+        let next = start_all(&mut fetcher);
+        assert_eq!(next.len(), 1, "{next:?}");
+        assert_eq!((next[0].hash, next[0].peer), (blob(12, 10).hash, 1));
     }
 
     #[test]

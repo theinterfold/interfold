@@ -241,8 +241,13 @@ fn shares(node: &Node, sender: u64, recipient: u64) -> PeerMessage {
     }
 }
 
+/// A window with no end yet.
+fn open() -> Until {
+    tokio::sync::watch::channel(None).1
+}
+
 async fn publish(node: &Node, envelope: Envelope) {
-    node.p2p.publish(envelope, None).await.unwrap();
+    node.p2p.publish(envelope, open()).await.unwrap();
 }
 
 /// Operator `signer` sends copies of `message` until all of `nodes` have heard it: a node that
@@ -665,7 +670,7 @@ async fn nodes_of_another_deployment_do_not_share_messages() {
     let (second, inbox) = P2p::start(other, proof, blobs).await.unwrap();
     second.admit(team(1..=3));
     let message = key(&first, 1);
-    let _ = first.p2p.publish(signed(message, 1, 10), None).await;
+    let _ = first.p2p.publish(signed(message, 1, 10), open()).await;
     assert!(
         tokio::time::timeout(Duration::from_secs(5), inbox.next())
             .await
@@ -684,21 +689,35 @@ async fn closing_ends_the_network() {
         .unwrap();
 }
 
-/// A message with a window makes no attempt once the window ends, also one waiting to try again
-/// for a peer to take it.
+/// A message makes no attempt once its window ends, as the window stands at each attempt: also
+/// one waiting to try again for a peer to take it, and one whose window the node closes while it
+/// waits, as an expulsion does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_makes_no_attempt_after_its_window() {
     let alone = node(1, Vec::new()).await;
     let message = key(&alone, 1);
-    let ended = SystemTime::now() - Duration::from_secs(1);
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let window = |end: u64| tokio::sync::watch::channel(Some(end)).1;
     let late = alone
         .p2p
-        .publish(signed(message.clone(), 1, 10), Some(ended));
+        .publish(signed(message.clone(), 1, 10), window(now - 1));
     assert!(matches!(late.await, Err(NetworkError::Late)));
     // No peer takes it, so it waits for the next try, which comes after the window.
-    let soon = SystemTime::now() + Duration::from_secs(1);
-    let waiting = alone.p2p.publish(signed(message, 1, 11), Some(soon));
+    let waiting = alone
+        .p2p
+        .publish(signed(message.clone(), 1, 11), window(now + 2));
     let ended = tokio::time::timeout(PUBLISH_RETRY * 2, waiting).await;
+    assert!(matches!(ended, Ok(Err(NetworkError::Late))), "{ended:?}");
+    let (closes, until) = tokio::sync::watch::channel(None);
+    let waiting = alone.p2p.publish(signed(message, 1, 12), until);
+    let closing = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        closes.send_replace(Some(0));
+    };
+    let (ended, ()) = tokio::join!(tokio::time::timeout(PUBLISH_RETRY * 2, waiting), closing);
     assert!(matches!(ended, Ok(Err(NetworkError::Late))), "{ended:?}");
 }
 
