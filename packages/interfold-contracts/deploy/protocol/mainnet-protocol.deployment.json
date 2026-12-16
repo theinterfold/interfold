@@ -24,12 +24,12 @@
   "e3RefundManager": "0x1940eF168f4E0B3dA24BEca539856684793B0F6e",
   "e3RefundManagerImplementation": "0x7C85D6C39EdAfCE6398fF1299b2a1eaBa0645870",
   "e3RefundManagerProxyAdmin": "0x9393573a9EF85c9A37d91E32702a340084A48b6E",
-  "bondingAssetLib": "0x6F525D27A69696a71415Ae57E1B535A874b5Bbc7",
-  "bondingEligibilityLib": "0x8D44F5366E4C5Fbea1EFd19d8E90d405f02d8d15",
-  "bondingRegistryImplementation": "0x3Bb4420311fe1AD580a6971B0731Cf1825b914db",
-  "bondingSlashingLib": "0xa0a785cA646E354A78baCeF08E18BA37C0dc9Dd5",
-  "bondingRegistrationLib": "0xefC86d3B15FD69a7317c684663a52FCf69f0123a",
-  "bondingOwnershipLib": "0x1B85c23E0f792217430B79905462C2C1798ffEe3",
+  "bondingAssetLib": "0x63771BC6D6627800016a6fce806796ec3181073B",
+  "bondingEligibilityLib": "0xC0e0483c62B5BE8607E89A1697A696C90D56F1A1",
+  "bondingRegistryImplementation": "0x4F75D539Dd18292EDa06f56237E921C94092E193",
+  "bondingSlashingLib": "0x791dA48E4F36a17a5dFC9f2393affe7aC9E4d83A",
+  "bondingRegistrationLib": "0x0cF4CeA18dfa8ac7C40B9aAdAe8026985ce363Df",
+  "bondingOwnershipLib": "0x17536f96A9d755ed7224Cbdf201C2799D5e6D001",
   "bondedCheckpoints": "0xDbCaeec5B040A134314FfD43aA2ca0D16006f963",
   "initialE3Program": "0x4976E5E47852eFCe6851d35B95A1A2E19456F3D7",
   "decryptionVerifier": "0x3718f9358aA8a7017B59E2C56df43dfB1F797702",
@@ -101,5 +101,10 @@
     }
   ],
   "refundClaimLib": "0x36F7F988fFf030d46321b856757B24912af8ac77",
-  "dkgPublicationLib": "0x7dEBe75898305e82d06dB9537Fc941f04CE246Ae"
+  "dkgPublicationLib": "0x7dEBe75898305e82d06dB9537Fc941f04CE246Ae",
+  "ownerIdentityRegistry": "0xB74a1895466e14A060687c1920B5c4316Ff5C86c",
+  "ownerIdentityRegistryImplementation": "0x02e71dCcFc2006c0D140358A574b03848565Ca33",
+  "ownerIdentityRegistryProxyAdmin": "0x966C8531d2168300fd76cBEf5269C1572d506fc8",
+  "identityVerifier": "0xAc0F98C9c99050EB978D910eEf8E55a26D853104",
+  "identityDeployBlock": 26529393
 }
