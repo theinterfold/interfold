@@ -279,13 +279,13 @@ describe('CommitteePublicKeyAssembler', () => {
     expect(assembler.add(otherSecond)?.publicKey).toEqual(otherBytes)
   })
 
-  it('completes one candidate when valid publishers interleave the same secure-16384 envelope at the default limits', () => {
+  it('stores one copy when valid publishers interleave the same secure-16384 envelope at the default limits', () => {
     const bytes = lbfvEnvelope(new Uint8Array(7_833_888).fill(9))
     const committee = committeeOf(19)
     const events = eventsFor(bytes, keccak256(bytes), 7n, memberAddress(0), committee)
     const assembler = new CommitteePublicKeyAssembler()
 
-    // 19 copies of 86 chunks are 144 MiB, so the copies cannot all be buffered at once.
+    // 19 copies of 86 chunks are 144 MiB. Without sharing they cannot all be buffered at once.
     expect(events).toHaveLength(86)
     expect(bytes.length * committee.length).toBeGreaterThan(DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES)
 
@@ -293,12 +293,69 @@ describe('CommitteePublicKeyAssembler', () => {
     for (let chunkIndex = 0; chunkIndex < events.length && !result; chunkIndex += 1) {
       for (let member = 0; member < committee.length && !result; member += 1) {
         result = assembler.add({ ...events[chunkIndex], publisher: memberAddress(member) })
-        expect(assembler.bufferedByteLength).toBeLessThanOrEqual(DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES)
+        // The publishers share each chunk, so the buffer holds about one copy of the key.
+        expect(assembler.bufferedByteLength).toBeLessThanOrEqual(bytes.length)
       }
     }
 
     expect(result?.publicKey.length).toBe(bytes.length)
     expect(keccak256(result!.publicKey)).toBe(keccak256(bytes))
+  })
+
+  it('returns the honest key while junk publishers fill the buffer and one publisher claims the honest hash', () => {
+    const honest = lbfvEnvelope(new Uint8Array(7_833_888).fill(9))
+    const honestHash = keccak256(honest)
+    const committee = committeeOf(19)
+    const honestMembers = [0, 1, 2, 3]
+    const claimant = 4
+    const junkMembers = [5, 6, 7, 8, 9, 10]
+    const honestEvents = eventsFor(honest, honestHash, 7n, memberAddress(0), committee)
+
+    // The claimant sends the honest hash with other bytes. Junk publishers claim a maximum-size key of their
+    // own and hold back its last chunk, so no junk key completes. Each chunk of one junk publisher has the
+    // same bytes, and each junk publisher has its own hash.
+    const junkChunkCount = Math.ceil(MAX_COMMITTEE_PUBLIC_KEY_BYTES / MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES)
+    const junkChunk = bytesToHex(new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES).fill(0xdd))
+    const junkEvent = (member: number, chunkIndex: number): CommitteePublicKeyChunkPublishedData => ({
+      e3Id: 7n,
+      publisher: memberAddress(member),
+      candidateHash: keccak256(new Uint8Array([member])),
+      nodes: committee,
+      pkCommitment,
+      chunkIndex,
+      chunkCount: junkChunkCount,
+      totalLength: MAX_COMMITTEE_PUBLIC_KEY_BYTES,
+      chunk: junkChunk,
+    })
+    const wrongChunk = (event: CommitteePublicKeyChunkPublishedData) => bytesToHex(new Uint8Array((event.chunk.length - 2) / 2).fill(0xee))
+
+    const assembler = new CommitteePublicKeyAssembler()
+    const results: Uint8Array[] = []
+    const feed = (event: CommitteePublicKeyChunkPublishedData) => {
+      const result = assembler.add(event)
+      if (result) results.push(result.publicKey)
+      expect(assembler.bufferedByteLength).toBeLessThanOrEqual(DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES)
+    }
+
+    // The junk publishers send three chunks for each chunk of an honest publisher. They hold 6 x 16 MiB.
+    for (let chunkIndex = 0; chunkIndex < honestEvents.length; chunkIndex += 1) {
+      for (const member of junkMembers) {
+        for (let step = 0; step < 3; step += 1) {
+          const index = chunkIndex * 3 + step
+          if (index < junkChunkCount - 1) feed(junkEvent(member, index))
+        }
+      }
+      const event = honestEvents[chunkIndex]
+      feed({ ...event, publisher: memberAddress(claimant), chunk: wrongChunk(event) })
+      for (const member of honestMembers) feed({ ...event, publisher: memberAddress(member) })
+    }
+
+    // Only the honest key completes. The claimant fails its own hash check and no junk key completes.
+    expect(results.length).toBeGreaterThan(0)
+    for (const publicKey of results) {
+      expect(publicKey.length).toBe(honest.length)
+      expect(keccak256(publicKey)).toBe(honestHash)
+    }
   })
 
   it('ignores late chunks of a cleared E3 instead of buffering them', () => {
