@@ -12,8 +12,6 @@ export const MAX_COMMITTEE_PUBLIC_KEY_BYTES = 16 * 1024 * 1024
 export const MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES = 90 * 1024
 export const DEFAULT_MAX_TRACKED_COMMITTEE_KEYS = 128
 export const DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES = 64 * 1024 * 1024
-/** The most candidates one E3 can have: the largest committee profile with l-BFV support (`Small`, n = 19). */
-export const DEFAULT_MAX_COMMITTEE_KEY_ASSEMBLIES_PER_E3 = 19
 const LBFV_KEY_ENVELOPE_MAGIC = new TextEncoder().encode('IFLBFVKE')
 const LBFV_KEY_ENVELOPE_HEADER_BYTES = 18
 const LBFV_KEY_ENVELOPE_SCHEMA_VERSION = 3
@@ -39,6 +37,9 @@ interface Assembly {
  *
  * The first candidate emitted by each publisher is the only candidate accepted
  * from that publisher. This matches ciphernode and indexer recovery behavior.
+ * The registry lets only committee members publish, so an E3 has at most one
+ * candidate per committee member: the assembler tracks at most `nodes.length`
+ * candidates for an E3, the committee size that every chunk event carries.
  */
 export class CommitteePublicKeyAssembler {
   private readonly selectedCandidates = new Map<string, Hex>()
@@ -53,16 +54,12 @@ export class CommitteePublicKeyAssembler {
   constructor(
     private readonly maxTrackedE3s = DEFAULT_MAX_TRACKED_COMMITTEE_KEYS,
     private readonly maxBufferedBytes = DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES,
-    private readonly maxAssembliesPerE3 = DEFAULT_MAX_COMMITTEE_KEY_ASSEMBLIES_PER_E3,
   ) {
     if (!Number.isInteger(maxTrackedE3s) || maxTrackedE3s < 1) {
       throw new Error('Maximum tracked committee-key count must be a positive integer')
     }
     if (!Number.isInteger(maxBufferedBytes) || maxBufferedBytes < MAX_COMMITTEE_PUBLIC_KEY_BYTES) {
       throw new Error('Maximum buffered committee-key bytes must support one complete key')
-    }
-    if (!Number.isInteger(maxAssembliesPerE3) || maxAssembliesPerE3 < 1) {
-      throw new Error('Maximum committee-key assemblies per E3 must be a positive integer')
     }
   }
 
@@ -77,7 +74,8 @@ export class CommitteePublicKeyAssembler {
       return undefined
     }
     if (!selectedCandidate) {
-      if (this.selectedCandidateCount(e3Key) >= this.maxAssembliesPerE3) return undefined
+      // One candidate per committee member: the committee size bounds the candidates of this E3.
+      if (this.selectedCandidateCount(e3Key) >= event.nodes.length) return undefined
       this.selectedCandidates.set(publisherKey, metadata.candidateHash)
     }
 
