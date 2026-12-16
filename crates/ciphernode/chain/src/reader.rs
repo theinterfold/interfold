@@ -228,11 +228,12 @@ impl<R: Rpc> Reader<R> {
             .filter(|confirmed| *confirmed >= self.next)
     }
 
-    /// Whether the last poll left no confirmed block unread, and the reader has read the block it
-    /// started from: a node that applied part of that block before it stopped needs the rest, also
-    /// from a chain node whose confirmed head is still below it.
+    /// Whether the last poll found the confirmed head exactly at the last block read, and the
+    /// reader has read the block it started from: a node that applied part of that block before it
+    /// stopped needs the rest, also from a chain node whose confirmed head is still below it. A
+    /// head that fell back below what was read, as from a chain node that lags, is not caught up.
     pub fn caught_up(&self) -> bool {
-        self.unread().is_none() && self.next > self.start
+        self.next > self.start && self.head.checked_sub(self.confirmations) == Some(self.read_to())
     }
 
     /// The facts of the next confirmed blocks, in log order; none when no block was confirmed

@@ -245,14 +245,7 @@ const MARKER: E3Id = E3Id {
 /// ended before it looks at its stop again.
 fn leave_a_marker(dir: &Path) {
     let path = dir.join("journal.redb");
-    let stored = Journal::read_existing(&path).unwrap_or_default();
-    let last = stored
-        .journal
-        .last()
-        .map(|(seq, _)| *seq)
-        .or(stored.snapshot.as_ref().map(|(seq, _)| *seq))
-        .unwrap_or(0);
-    let seq = last + 1;
+    let seq = last_step(dir) + 1;
     let note = Effect::Note(Note {
         e3: MARKER,
         event: Noted::ProofFailed {
@@ -271,6 +264,17 @@ fn leave_a_marker(dir: &Path) {
         answers: None,
     };
     Journal::open(&path).unwrap().commit(step).unwrap();
+}
+
+/// The sequence number of the last step the journal in `dir` holds; 0 for none.
+fn last_step(dir: &Path) -> u64 {
+    let stored = Journal::read_existing(dir.join("journal.redb")).unwrap_or_default();
+    stored
+        .journal
+        .last()
+        .map(|(seq, _)| *seq)
+        .or(stored.snapshot.as_ref().map(|(seq, _)| *seq))
+        .unwrap_or(0)
 }
 
 /// Waits until the start has recovered what the last stop left: the marker is in the notes.
@@ -307,65 +311,67 @@ async fn recovered_local_work_goes_before_the_first_catch_up() {
     assert!(stored.outbox.is_empty(), "behind the chain");
 }
 
-/// What the node publishes waits until the reader first catches up, recovered or made since: a
-/// re-send that falls due at the first tick may be for work the chain already ended. A message
-/// waits once, however often its re-send falls due meanwhile.
-#[tokio::test]
-async fn nothing_goes_out_before_the_first_catch_up() {
+/// A journal whose node made its key a minute ago and stopped before the key went out, and before
+/// it signed the key's proof unless `signed`. Returns the crypto configs of its E3.
+fn stopped_with_its_key(dir: &Path, signed: bool) -> CryptoConfigs {
     use e3_protocol::{
         dkg::DkgTiming,
-        node::{ChainFact, CryptoConfigs, Protocol},
-        testing::{address, chain, e3, key_made, operator, own_key, requested, sign, ME},
+        node::{ChainFact, Protocol},
+        testing::{address, chain, e3, key_made, own_key, requested, sign, ME},
     };
-    let dir = tempfile::tempdir().unwrap();
     let live = DkgTiming {
         deadline: now() + 3600,
         window: 1000,
         finalized_block: 11,
     };
-    // The key went out a minute ago, so its first re-send is due at the start.
+    // The key was made a minute ago, so its first re-send is due at the start.
     let sent = now() - 60;
-    let configs = {
-        let journal = Journal::open(dir.path().join("journal.redb")).unwrap();
-        let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
-        let finalized = ChainFact::CommitteeFinalized {
-            e3: e3(1),
-            members: vec![address(1), address(2), address(ME)],
-            dkg: live,
+    let journal = Journal::open(dir.join("journal.redb")).unwrap();
+    let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
+    let finalized = ChainFact::CommitteeFinalized {
+        e3: e3(1),
+        members: vec![address(1), address(2), address(ME)],
+        dkg: live,
+    };
+    let mut inputs = VecDeque::from([
+        (requested(10, e3(1)), None),
+        (chain(11, finalized), None),
+        (key_made(e3(1), own_key(1)), None),
+    ]);
+    while let Some((input, answers)) = inputs.pop_front() {
+        let (next, pending) = match answers {
+            Some(key) => engine.answer(sent, input, key).unwrap(),
+            None => engine.apply(sent, input).unwrap(),
         };
-        let mut inputs = VecDeque::from([
-            (requested(10, e3(1)), None),
-            (chain(11, finalized), None),
-            (key_made(e3(1), own_key(1)), None),
-        ]);
-        while let Some((input, answers)) = inputs.pop_front() {
-            let (next, pending) = match answers {
-                Some(key) => engine.answer(sent, input, key).unwrap(),
-                None => engine.apply(sent, input).unwrap(),
-            };
-            engine = next;
-            for Pending { key, effect } in pending {
-                match effect {
-                    Effect::Sign(signing) => inputs.push_back((sign(ME, &signing), Some(key))),
-                    // The key's send was not out yet when the node stopped.
-                    Effect::Gossip(_) => {}
-                    _ => engine.acknowledge(key).unwrap(),
+        engine = next;
+        for Pending { key, effect } in pending {
+            match effect {
+                Effect::Sign(signing) if signed => {
+                    inputs.push_back((sign(ME, &signing), Some(key)))
                 }
+                // Not done yet when the node stopped.
+                Effect::Sign(_) | Effect::Gossip(_) => {}
+                _ => engine.acknowledge(key).unwrap(),
             }
         }
-        let resend = engine.next_deadline();
-        assert!(
-            resend.is_some_and(|at| at < now()),
-            "the key's re-send is due"
-        );
-        let request = engine.machine().e3(&e3(1)).unwrap().params;
-        CryptoConfigs::new([(
-            request.param_set,
-            request.committee_size,
-            request.config,
-            Protocol::SecretShared,
-        )])
-    };
+    }
+    let request = engine.machine().e3(&e3(1)).unwrap().params;
+    CryptoConfigs::new([(
+        request.param_set,
+        request.committee_size,
+        request.config,
+        Protocol::SecretShared,
+    )])
+}
+
+/// What the node publishes waits until the reader first catches up, recovered or made since: a
+/// re-send that falls due at the first tick may be for work the chain already ended. A message
+/// waits once: the re-send that falls due at the catch-up joins the held message, which goes alone.
+#[tokio::test]
+async fn nothing_goes_out_before_the_first_catch_up() {
+    use e3_protocol::testing::{operator, ME};
+    let dir = tempfile::tempdir().unwrap();
+    let configs = stopped_with_its_key(dir.path(), true);
     // The journal read up to block 11: the logs after it do not come.
     let behind = Chain {
         head: 20,
@@ -382,7 +388,77 @@ async fn nothing_goes_out_before_the_first_catch_up() {
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
     assert_eq!(stored.outbox.len(), 1, "the key's send waits once");
 
-    // The chain node serves the logs at the next start: the reader catches up and the send goes.
+    // The chain node serves the logs at the next start: the reader catches up and the send goes,
+    // once, though its re-send is due by then.
+    let current = Chain {
+        head: 20,
+        ..Chain::default()
+    };
+    let (_, mut caught_up, _peers) = parts(dir.path(), current).await;
+    caught_up.operator = operator(ME);
+    let published = caught_up.network.0.clone();
+    let stop = tokio::time::sleep(Duration::from_millis(500));
+    run(settings, caught_up, stop).await.unwrap();
+    assert_eq!(published.load(Ordering::SeqCst), 1);
+}
+
+/// Until the reader first catches up only chain facts change the machine: the chain may have moved
+/// on while the node was down. Here the key's re-send falls due at the start and a peer's message
+/// waits to be read, and the node takes neither while it is behind the chain.
+#[tokio::test]
+async fn only_chain_facts_change_the_machine_before_the_first_catch_up() {
+    use e3_protocol::testing::{e3, key_from, operator, ME};
+    let dir = tempfile::tempdir().unwrap();
+    let configs = stopped_with_its_key(dir.path(), true);
+    let stopped = last_step(dir.path());
+    let behind = Chain {
+        head: 20,
+        logs_fail: true,
+        ..Chain::default()
+    };
+    let (mut settings, mut waiting, peers) = parts(dir.path(), behind).await;
+    settings.contracts.crypto_configs = configs;
+    waiting.operator = operator(ME);
+    // A message for an E3 the node has not heard of, which it would hold.
+    let Input::Peer(message) = key_from(e3(2), 2) else {
+        unreachable!("the fixture makes a peer's message")
+    };
+    assert!(peers.push(message, 1));
+    let stop = tokio::time::sleep(Duration::from_millis(300));
+    run(settings, waiting, stop).await.unwrap();
+    assert_eq!(last_step(dir.path()), stopped, "behind the chain");
+}
+
+/// The result of the node's work waits for the first catch-up, recovered work or new: the chain
+/// may have moved on, as by expelling this node, and the step that takes the result must see that
+/// first. The work itself runs at once. Here the key's signature is made at the start but taken
+/// only once the reader caught up, and only then does the key go out.
+#[tokio::test]
+async fn a_result_of_the_node_s_work_waits_for_the_first_catch_up() {
+    use e3_protocol::testing::{operator, ME};
+    let dir = tempfile::tempdir().unwrap();
+    let configs = stopped_with_its_key(dir.path(), false);
+    let behind = Chain {
+        head: 20,
+        logs_fail: true,
+        ..Chain::default()
+    };
+    let (mut settings, mut waiting, _peers) = parts(dir.path(), behind).await;
+    settings.contracts.crypto_configs = configs;
+    waiting.operator = operator(ME);
+    let stop = tokio::time::sleep(Duration::from_millis(300));
+    run(settings.clone(), waiting, stop).await.unwrap();
+    let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
+    let left: Vec<Effect> = stored
+        .outbox
+        .iter()
+        .map(|(_, bytes)| bincode::deserialize(bytes).unwrap())
+        .collect();
+    assert!(
+        matches!(left.as_slice(), [Effect::Sign(_)]),
+        "the signature is not taken: {left:?}"
+    );
+
     let current = Chain {
         head: 20,
         ..Chain::default()
@@ -396,12 +472,31 @@ async fn nothing_goes_out_before_the_first_catch_up() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    // Well before the next re-send falls due, so the send that goes is the one held.
     tokio::time::timeout(Duration::from_secs(10), run(settings, caught_up, stop))
         .await
-        .expect("the held send goes out once the reader caught up")
+        .expect("the key goes out once the reader caught up")
         .unwrap();
-    assert_eq!(published.load(Ordering::SeqCst), 1);
+}
+
+/// A chain node that answers but never confirms the block the node needs holds the start up as
+/// one that does not answer: the start ends once it went that long without reading further.
+#[tokio::test]
+async fn a_chain_node_that_never_confirms_the_start_block_ends_the_start() {
+    let lagging = Chain {
+        head: 10,
+        ..Chain::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (mut settings, parts, _peers) = parts(dir.path(), lagging).await;
+    settings.start_block = 11;
+    settings.startup_timeout = Duration::from_millis(500);
+    let ended = tokio::time::timeout(Duration::from_secs(10), run(settings, parts, pending()))
+        .await
+        .expect("the start ends");
+    assert!(
+        matches!(ended, Err(NodeError::ChainSilent { .. })),
+        "{ended:?}"
+    );
 }
 
 /// A release that no longer runs an E3's BFV profile refuses to start while that E3 runs: saved

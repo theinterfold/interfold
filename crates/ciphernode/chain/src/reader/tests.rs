@@ -605,6 +605,23 @@ async fn a_reader_is_caught_up_only_once_it_read_the_block_it_started_from() {
     assert!(reader.caught_up());
 }
 
+/// A head that falls back below the last block read, as from a chain node that lags behind another,
+/// leaves the reader not caught up until the head confirms that block again.
+#[tokio::test]
+async fn a_reader_whose_head_fell_back_is_not_caught_up() {
+    let node = FakeNode::default();
+    node.with(|chain| chain.head = 14);
+    let mut reader = Reader::new(node.clone(), contracts(), 3, 1_000, 0, POLL);
+    reader.poll().await.unwrap();
+    assert!(reader.caught_up());
+    node.with(|chain| chain.head = 13);
+    reader.poll().await.unwrap();
+    assert!(!reader.caught_up(), "block 11 lost a confirmation");
+    node.with(|chain| chain.head = 14);
+    reader.poll().await.unwrap();
+    assert!(reader.caught_up());
+}
+
 /// Over a WebSocket the chain node announces the contracts' logs, so the reader asks it nothing
 /// while the chain is quiet, reads a quiet chain once a minute, and reads an announced log at once.
 #[tokio::test(start_paused = true)]
