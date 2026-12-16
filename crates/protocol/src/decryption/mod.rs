@@ -456,19 +456,14 @@ impl Decryption {
         effects
     }
 
-    pub(crate) fn expel(&mut self, now: UnixSecs, member: Address) -> Vec<Effect> {
-        if !self.expelled.insert(member) {
-            return Vec::new();
-        }
-        self.pass_deadlines(now)
+    /// The chain expelled `member`; a handover from it goes at the step's deadline pass.
+    pub(crate) fn expel(&mut self, member: Address) {
+        self.expelled.insert(member);
     }
 
     /// H members found `member` sending a failing proof: it aggregates the plaintext no more.
-    pub(crate) fn convict(&mut self, now: UnixSecs, member: Address) -> Vec<Effect> {
-        if !self.failover.convict(member) {
-            return Vec::new();
-        }
-        self.pass_deadlines(now)
+    pub(crate) fn convict(&mut self, member: Address) {
+        self.failover.convict(member);
     }
 
     pub(crate) fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {

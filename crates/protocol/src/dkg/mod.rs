@@ -246,7 +246,12 @@ pub struct Dealer {
 }
 
 impl Dealer {
-    fn new(member: Address, pk_share: BlobRef, c2a: &ZkProof, c2b: Option<&ZkProof>) -> Self {
+    pub(crate) fn new(
+        member: Address,
+        pk_share: BlobRef,
+        c2a: &ZkProof,
+        c2b: Option<&ZkProof>,
+    ) -> Self {
         let statement = |proof: &ZkProof| {
             keccak256(
                 proof
@@ -857,7 +862,9 @@ impl Dkg {
         effects
     }
 
-    pub(crate) fn expel(&mut self, now: UnixSecs, member: Address) -> Vec<Effect> {
+    /// The chain expelled `member`. What its loss makes due, such as a handover from it, goes at
+    /// the step's deadline pass.
+    pub(crate) fn expel(&mut self, member: Address) -> Vec<Effect> {
         if !self.running() || !self.is_member(member) || !self.expelled.insert(member) {
             return Vec::new();
         }
@@ -872,22 +879,19 @@ impl Dkg {
         }
         let mut effects = self.close_keys_if_all_in();
         effects.extend(self.send_ready_if_due());
-        effects.extend(self.pass_roster_deadlines(now));
-        effects.extend(self.pass_aggregation_deadlines(now));
         effects
     }
 
+    /// The chain read to its head: the node hears its peers again from `now`.
+    pub(crate) fn caught_up(&mut self, now: UnixSecs) {
+        self.listen_from(now);
+    }
+
     /// H members found `member` sending a failing proof: it aggregates no phase, and the next
-    /// member takes over a phase it leads at once.
-    pub(crate) fn convict(&mut self, now: UnixSecs, member: Address) -> Vec<Effect> {
-        let roster = self.convict_roster_aggregator(member);
-        let key = self.convict_key_aggregator(member);
-        if !self.running() || !(roster || key) {
-            return Vec::new();
-        }
-        let mut effects = self.pass_roster_deadlines(now);
-        effects.extend(self.pass_aggregation_deadlines(now));
-        effects
+    /// member takes over a phase it leads at the step's deadline pass.
+    pub(crate) fn convict(&mut self, member: Address) {
+        self.convict_roster_aggregator(member);
+        self.convict_key_aggregator(member);
     }
 
     pub(crate) fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {

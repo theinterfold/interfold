@@ -13,7 +13,7 @@ mod keys;
 mod roster;
 mod shares;
 
-use super::{Dealer, Dkg, DkgMessage};
+use super::{Dkg, DkgMessage};
 use crate::{
     node::{Body, Effect, Input, Node, PeerMessage},
     testing::*,
@@ -94,49 +94,12 @@ fn members(operators: &[u64]) -> Vec<Address> {
     members
 }
 
-/// Dealer `n`'s contribution, as node `node` names it: its own from `own_shares`, a peer's from
-/// what `shares_from` sends.
-fn contribution(n: u64, node: u64) -> Dealer {
-    if n == node {
-        let own = own_shares(&[]);
-        return Dealer::new(address(n), own.pk_share, &own.c2a, own.c2b.as_ref());
-    }
-    let Input::Peer(PeerMessage {
-        body: Body::Dkg(DkgMessage::Shares(message)),
-        ..
-    }) = shares_from(e3(1), n, node)
-    else {
-        unreachable!("shares_from builds shares");
-    };
-    Dealer::new(
-        address(n),
-        message.pk_share,
-        &message.c2a.proof,
-        message.c2b.as_ref().map(|c2b| &c2b.proof),
-    )
-}
-
-/// A Ready report or roster that names `dealers` with the contributions node `node` knows.
-fn named(dealers: &[u64], node: u64) -> Vec<Dealer> {
-    let mut named: Vec<Dealer> = dealers.iter().map(|n| contribution(*n, node)).collect();
-    named.sort_by_key(|dealer| dealer.member);
-    named
-}
-
-fn from(sender: u64, message: DkgMessage) -> Input {
-    Input::Peer(PeerMessage {
-        e3: e3(1),
-        sender: address(sender),
-        body: Body::Dkg(message),
-    })
-}
-
 fn ready(sender: u64, dealers: &[u64], node: u64) -> Input {
-    from(sender, DkgMessage::Ready(named(dealers, node)))
+    ready_from(e3(1), sender, dealers, node)
 }
 
 fn roster(proposer: u64, dealers: &[u64], node: u64) -> Input {
-    from(proposer, DkgMessage::Roster(named(dealers, node)))
+    roster_from(e3(1), proposer, dealers, node)
 }
 
 fn accepted(node: &Node) -> Option<Vec<Address>> {

@@ -282,9 +282,9 @@ impl Dkg {
         effects
     }
 
-    /// `member` aggregates the committee key no more; whether this is news.
-    pub(super) fn convict_key_aggregator(&mut self, member: Address) -> bool {
-        self.aggregation.failover.convict(member)
+    /// `member` aggregates the committee key no more.
+    pub(super) fn convict_key_aggregator(&mut self, member: Address) {
+        self.aggregation.failover.convict(member);
     }
 
     pub(super) fn pass_aggregation_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {

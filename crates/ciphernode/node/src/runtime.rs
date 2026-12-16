@@ -25,7 +25,7 @@ use e3_protocol::{
 };
 use e3_utils::limited::Limited;
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     convert::Infallible,
     future::Future,
     path::PathBuf,
@@ -245,8 +245,13 @@ where
     tokio::pin!(stop);
     let drain = settings.drain;
     let outcome = async {
-        // Draining starts at once. Taking E3s again waits for the first catch-up, so ranking reads
-        // the chain as it is now. Both go through the queue, so each step ends as every step does.
+        // The chain may have moved on while the node was down: until the reader catches up, no
+        // deadline passes. Draining starts at once. Taking E3s again waits for the first catch-up,
+        // so ranking reads the chain as it is now. All go through the queue, so each step ends as
+        // every step does.
+        if !engine.machine().behind() {
+            queue.push_back(Event::Input(Input::Behind));
+        }
         if drain && !engine.machine().draining() {
             queue.push_back(Event::Input(Input::Drain(true)));
         }
@@ -265,11 +270,17 @@ where
                 );
             }
             drained = machine.drained();
+            let behind = machine.behind();
             let event = match queue.pop_front() {
                 Some(event) => event,
                 None => tokio::select! {
-                    event = next_event(&mut receiver, start.deadline(&engine)) => event?,
-                    message = inbox.next(), if start.complete() => {
+                    event = next_event(&mut receiver, engine.next_deadline()) => event?,
+                    // A peer's message waits in the inbox while the node is behind the chain, but
+                    // a network that stopped ends the node then too.
+                    () = inbox.closed(), if behind => {
+                        return Err(NodeError::TaskEnded("the network"));
+                    }
+                    message = inbox.next(), if !behind => {
                         let Some(message) = message else {
                             return Err(NodeError::TaskEnded("the network"));
                         };
@@ -302,6 +313,9 @@ where
                 },
             };
             let Some(event) = start.defer(event) else {
+                for key in start.judge(engine.machine()) {
+                    engine.acknowledge(key)?;
+                }
                 continue;
             };
             let (input, answers) = match event {
@@ -326,11 +340,12 @@ where
                     if start.complete() {
                         continue;
                     }
-                    // Deadlines that passed while the node was down end their work first, so a
-                    // decryption share committed before a crash does not go out after its window.
-                    // The tick's publications join the held ones, so each message goes once.
+                    // Deadlines that passed while the node was down pass now, after every chain
+                    // fact, and end their work first: a decryption share committed before a crash
+                    // does not go out after its window. The step's publications join the held
+                    // ones, so each message goes once.
                     let working = working_e3s(engine.machine());
-                    let (next, pending) = engine.apply(now(), Input::Tick)?;
+                    let (next, pending) = engine.apply(now(), Input::CaughtUp)?;
                     engine = next;
                     let pending = start.pass(pending);
                     queue.extend(after_step(
@@ -343,9 +358,9 @@ where
                     for key in start.judge(engine.machine()) {
                         engine.acknowledge(key)?;
                     }
-                    let waited = start.finish();
-                    queue.extend(effects.dispatch(engine.machine(), waited.publications));
-                    queue.extend(waited.results);
+                    let (publications, results) = start.finish();
+                    queue.extend(effects.dispatch(engine.machine(), publications));
+                    queue.extend(results);
                     if !drain && engine.machine().draining() {
                         queue.push_back(Event::Input(Input::Drain(false)));
                     }
@@ -394,17 +409,28 @@ where
 }
 
 /// The node's start, until the reader first catches up. The chain may have moved on while the node
-/// was down, so until the node has read it to the head only chain facts change the machine: a
-/// peer's message waits in the inbox, the result of the node's work waits here, and a deadline
-/// waits for the catch-up, so no decision rests on chain facts the node has not read yet. Work
-/// itself runs at once, so a slow start does not eat the time the node has for it. What the node
-/// publishes waits too, judged at every step, so only what is still owed goes, each message once.
+/// was down, so until the node has read it to the head the machine is behind (see
+/// [`Input::Behind`]): chain facts apply and no deadline passes. A peer's message waits in the
+/// inbox and the result of the node's work waits here, so no decision rests on chain facts the
+/// node has not read yet. An eligibility answer is a read of the chain and applies on arrival.
+/// Work itself runs at once, so a slow start does not eat the time the node has for it. What
+/// speaks for the node waits too, judged at every step, so only what is still owed goes, each
+/// message once.
 struct Start(Option<Waiting>);
 
 #[derive(Default)]
 struct Waiting {
     publications: Vec<Pending<Effect>>,
-    results: Vec<Event>,
+    /// What each effect started during the start serves, for the result it brings.
+    started: BTreeMap<EffectKey, Owing>,
+    results: Vec<Deferred>,
+}
+
+/// A result of the node's work, with what its effect served if the start saw it go.
+struct Deferred {
+    key: EffectKey,
+    owing: Option<Owing>,
+    input: Input,
 }
 
 impl Start {
@@ -416,36 +442,45 @@ impl Start {
         self.0.is_none()
     }
 
-    /// The machine's next deadline, once the start is complete.
-    fn deadline(&self, engine: &Engine<Node, Journal>) -> Option<UnixSecs> {
-        self.complete().then(|| engine.next_deadline()).flatten()
-    }
-
     /// The effects that go now: all of them once the start is complete.
     fn pass(&mut self, pending: Vec<Pending<Effect>>) -> Vec<Pending<Effect>> {
         let Some(waiting) = &mut self.0 else {
             return pending;
         };
-        let (publish, now): (Vec<_>, Vec<_>) = pending
+        let (speak, now): (Vec<_>, Vec<_>) = pending
             .into_iter()
-            .partition(|pending| publishes(&pending.effect));
-        waiting.publications.extend(publish);
+            .partition(|pending| speaks(&pending.effect));
+        waiting.publications.extend(speak);
+        let started = now
+            .iter()
+            .map(|pending| (pending.key, pending.effect.owing()));
+        waiting.started.extend(started);
         now
     }
 
     /// The event to apply now: a work result waits until the start is complete.
     fn defer(&mut self, event: Event) -> Option<Event> {
-        match (&mut self.0, event) {
-            (Some(waiting), event @ Event::Result(..)) => {
-                waiting.results.push(event);
+        let Some(waiting) = &mut self.0 else {
+            return Some(event);
+        };
+        match event {
+            Event::Result(_, Input::Eligibility(_)) => Some(event),
+            Event::Result(key, input) => {
+                let owing = waiting.started.remove(&key);
+                waiting.results.push(Deferred { key, owing, input });
                 None
             }
-            (_, event) => Some(event),
+            Event::Done(key) => {
+                waiting.started.remove(&key);
+                Some(event)
+            }
+            event => Some(event),
         }
     }
 
-    /// Ends the held publications the machine no longer owes, and a re-send of a message already
-    /// held. Returns their keys: those effects are done.
+    /// Ends what waits here that the machine no longer owes: held publications, a re-send of a
+    /// message already held, and results of work whose E3 or purpose ended. Returns their keys:
+    /// those effects are done. What the started effects serve goes with them.
     fn judge(&mut self, machine: &Node) -> Vec<EffectKey> {
         let Some(waiting) = &mut self.0 else {
             return Vec::new();
@@ -462,18 +497,37 @@ impl Start {
             }
             keep
         });
+        waiting.results.retain(|Deferred { key, owing, .. }| {
+            let keep = owing
+                .as_ref()
+                .is_none_or(|owing| effects::owed_now(machine, owing));
+            if !keep {
+                done.push(*key);
+            }
+            keep
+        });
+        waiting
+            .started
+            .retain(|_, owing| effects::owed_now(machine, owing));
         done
     }
 
     /// Completes the start: what waited for it, in the order it came.
-    fn finish(&mut self) -> Waiting {
-        self.0.take().unwrap_or_default()
+    fn finish(&mut self) -> (Vec<Pending<Effect>>, Vec<Event>) {
+        let waiting = self.0.take().unwrap_or_default();
+        let results = waiting.results.into_iter();
+        let results = results.map(|Deferred { key, input, .. }| Event::Result(key, input));
+        (waiting.publications, results.collect())
     }
 }
 
-/// Whether `effect` tells others something: a message to the peers, or a call to the chain.
-fn publishes(effect: &Effect) -> bool {
-    matches!(effect, Effect::Gossip(_) | Effect::Submit(_))
+/// Whether `effect` speaks for the node: a signature, a message to the peers, or a call to the
+/// chain.
+fn speaks(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::Sign(_) | Effect::Gossip(_) | Effect::Submit(_)
+    )
 }
 
 fn working_e3s(machine: &Node) -> BTreeSet<E3Id> {

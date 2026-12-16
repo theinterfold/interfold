@@ -120,7 +120,15 @@ fn deliver(decryption: &mut Decryption, now: UnixSecs, input: Input) -> Vec<Effe
         Input::Tick => Vec::new(),
         other => panic!("not a decryption input: {other:?}"),
     });
+    effects.extend(decryption.pass_deadlines(now));
     effects
+}
+
+/// The chain expels `member`, as the node's step applies it: the deadline pass after it hands over
+/// what the member held.
+fn expel(decryption: &mut Decryption, member: u64) -> Vec<Effect> {
+    decryption.expel(address(member));
+    decryption.pass_deadlines(NOW)
 }
 
 /// The chain names the ciphertext and the fetcher returns its bytes.
@@ -376,7 +384,7 @@ fn an_expelled_contributor_s_share_on_its_way_can_still_complete_the_plaintext()
         NOW,
         decryption_shares_checked(e3(1), b, false),
     );
-    decryption.expel(NOW, address(c));
+    expel(&mut decryption, c);
     assert_eq!(decryption.failure(), None);
     assert!(decryption.wants(address(c)));
 
@@ -574,7 +582,7 @@ fn an_expelled_owner_s_delivered_share_still_counts() {
     deliver(&mut decryption, NOW, sign(b, signing(&effects)));
     let effects = deliver(&mut decryption, NOW, decryption_shares(e3(1), a, a));
     assert!(checked(&effects).is_empty(), "the first aggregator is a");
-    let effects = decryption.expel(NOW, address(a));
+    let effects = expel(&mut decryption, a);
     assert_eq!(checked(&effects), members(&[a, b]));
     deliver(
         &mut decryption,
@@ -604,7 +612,7 @@ fn an_aggregator_expelled_while_it_checks_does_not_combine() {
     deliver(&mut decryption, NOW, sign(a, signing(&effects)));
     let effects = deliver(&mut decryption, NOW, decryption_shares(e3(1), b, b));
     assert_eq!(checked(&effects), members(&[a, b]));
-    decryption.expel(NOW, address(a));
+    expel(&mut decryption, a);
     deliver(
         &mut decryption,
         NOW,

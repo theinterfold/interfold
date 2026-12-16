@@ -11,8 +11,9 @@
 //! clock for it starts within `DELIVERY` of the others'. The aggregator proposes a usable roster
 //! another member already proposed, or else the first H mutually ready dealers its own report
 //! names; an aggregator after the committee's first member chooses one of its own only once its
-//! turn has run `HANDOVER`. Each member accepts the usable roster of the lowest proposer that is
-//! not later than the current aggregator. Acceptance starts C4, which fixes the roster.
+//! turn has run `HANDOVER` and it has heard its peers that long. Each member accepts the usable
+//! roster of the lowest proposer that is not later than the current aggregator. Acceptance starts
+//! C4, which fixes the roster.
 
 use super::{Dealer, Dkg, DkgMessage, Phase};
 use crate::{
@@ -44,8 +45,12 @@ pub(super) struct Rosters {
     proposed: BTreeMap<Address, Vec<Dealer>>,
     accepted: Option<Accepted>,
     failover: Failover,
-    /// The end of the last handover wait this node passed; a later turn's wait is a new one.
+    /// The end of the last handover wait a deadline pass found over; a later turn's wait is a new
+    /// one.
     waited: Option<UnixSecs>,
+    /// When this node last caught up with the chain: it hears its peers only from then, so its
+    /// handover wait counts from no earlier.
+    listening: Option<UnixSecs>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +66,7 @@ impl Default for Rosters {
             accepted: None,
             failover: Failover::new(ROSTER_BUDGET),
             waited: None,
+            listening: None,
         }
     }
 }
@@ -117,7 +123,7 @@ impl Dkg {
             return Vec::new();
         }
         let mut effects = Vec::new();
-        if let Some(dealers) = self.roster_to_propose(now) {
+        if let Some(dealers) = self.roster_to_propose() {
             self.rosters.proposed.insert(self.me, dealers.clone());
             effects.push(self.gossip(DkgMessage::Roster(dealers)));
         }
@@ -126,11 +132,11 @@ impl Dkg {
     }
 
     /// What this node proposes now as the aggregator: once, and only a roster it can accept
-    /// itself. A usable roster another member proposed goes again, the lowest proposer's first: some
-    /// members may have fixed it already, and another roster would leave the members with two.
-    /// Otherwise it chooses the first H mutually ready dealers its own report names, once its
-    /// handover wait is over.
-    fn roster_to_propose(&self, now: UnixSecs) -> Option<Vec<Dealer>> {
+    /// itself. A usable roster another member proposed goes again, the lowest proposer's first:
+    /// some members may have fixed it already, and another roster would leave the members with
+    /// two. Otherwise it chooses the first H mutually ready dealers its own report names, once a
+    /// deadline pass found its handover wait over.
+    fn roster_to_propose(&self) -> Option<Vec<Dealer>> {
         if !self.proposes_roster() {
             return None;
         }
@@ -142,7 +148,9 @@ impl Dkg {
         if let Some(roster) = held {
             return Some(roster.clone());
         }
-        let waited = self.handover_wait().is_none_or(|until| now >= until);
+        let waited = self
+            .handover_wait()
+            .is_none_or(|until| self.rosters.waited == Some(until));
         let own = self.ready.get(&self.me).filter(|_| waited)?;
         self.select_ready_roster(Some(own))
     }
@@ -158,17 +166,24 @@ impl Dkg {
     /// Until when this node, as an aggregator after the committee's first member, waits before it
     /// chooses a roster of its own: `HANDOVER` into its turn, so a roster an earlier aggregator
     /// chose by the end of its own turn reaches it first. A turn that ran its whole budget waited.
+    /// A node that was down hears that roster only once it caught up, so it waits from then too.
     fn handover_wait(&self) -> Option<UnixSecs> {
         if !self.proposes_roster() || self.members.first() == Some(&self.me) {
             return None;
         }
         let started = self.rosters.failover.turn_started()?;
-        Some(started.saturating_add(HANDOVER))
+        let listening = self.rosters.listening.unwrap_or_default();
+        Some(started.max(listening).saturating_add(HANDOVER))
     }
 
-    /// `member` proposes no roster for the others any more; whether this is news.
-    pub(super) fn convict_roster_aggregator(&mut self, member: Address) -> bool {
-        self.rosters.failover.convict(member)
+    /// The node read the chain to its head and hears its peers again from `now`.
+    pub(super) fn listen_from(&mut self, now: UnixSecs) {
+        self.rosters.listening = Some(now);
+    }
+
+    /// `member` proposes no roster for the others any more.
+    pub(super) fn convict_roster_aggregator(&mut self, member: Address) {
+        self.rosters.failover.convict(member);
     }
 
     pub(super) fn pass_roster_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {

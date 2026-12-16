@@ -344,8 +344,8 @@ impl Accusations {
                 if let Some(case) = self.cases.get_mut(&ballot) {
                     case.votes.insert(sender, vote);
                 }
-                let mut effects: Vec<Effect> = self.consider(ballot, proof).into_iter().collect();
-                effects.extend(self.reached(now, ballot));
+                let effects: Vec<Effect> = self.consider(ballot, proof).into_iter().collect();
+                self.reached(now, ballot);
                 effects
             }
             AccusationMessage::Vote(vote) => {
@@ -353,7 +353,8 @@ impl Accusations {
                 match self.cases.get_mut(&ballot) {
                     Some(case) => {
                         case.votes.insert(sender, vote);
-                        self.reached(now, ballot)
+                        self.reached(now, ballot);
+                        Vec::new()
                     }
                     None => {
                         self.early.entry(ballot).or_default().insert(sender, vote);
@@ -393,7 +394,7 @@ impl Accusations {
             if checked.shows(ballot.data_hash) {
                 case.candidates.clear();
                 effects.extend(candidate.and_then(|proof| self.found(ballot, proof)));
-                effects.extend(self.reached(now, ballot));
+                self.reached(now, ballot);
             } else if case.evidence == Evidence::Unknown && case.candidates.is_empty() {
                 self.cases.remove(&ballot);
             }
@@ -466,39 +467,37 @@ impl Accusations {
             false => AccusationMessage::Vote(vote.clone()),
         };
         case.votes.insert(me, vote);
-        let mut effects = vec![Effect::Gossip(PeerMessage {
+        self.reached(now, ballot);
+        vec![Effect::Gossip(PeerMessage {
             e3,
             sender: me,
             body: Body::Accusation(message),
-        })];
-        effects.extend(self.reached(now, ballot));
-        effects
+        })]
     }
 
     /// Once H members voted in `ballot`, this node takes its turn to submit if it is among the
-    /// first voters in address order.
-    fn reached(&mut self, now: UnixSecs, ballot: Ballot) -> Vec<Effect> {
+    /// first voters in address order. A turn due now goes at the step's deadline pass.
+    fn reached(&mut self, now: UnixSecs, ballot: Ballot) {
         let (me, quorum) = (self.me, self.quorum);
         let Some(case) = self.cases.get_mut(&ballot) else {
-            return Vec::new();
+            return;
         };
         if case.votes.len() < quorum {
-            return Vec::new();
+            return;
         }
         self.convicted.insert(case.accused);
         let Evidence::Found { slash, .. } = &mut case.evidence else {
-            return Vec::new();
+            return;
         };
         if *slash != Slash::NotDue {
-            return Vec::new();
+            return;
         }
         let Some(place) = case.votes.keys().position(|voter| *voter == me) else {
-            return Vec::new();
+            return;
         };
         if place < SUBMITTERS {
             *slash = Slash::Due(now + SUBMIT_TURN * place as UnixSecs);
         }
-        self.pass_deadlines(now)
     }
 
     pub(crate) fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {
@@ -549,7 +548,7 @@ impl Accusations {
     /// names an expelled voter, so a window that lost the member's vote goes again with the votes
     /// left, once H members voted, even if this node sent it. The windows that accuse the member
     /// stay: the contract still takes a slash about each other proof type of its.
-    pub(crate) fn expel(&mut self, now: UnixSecs, member: Address) -> Vec<Effect> {
+    pub(crate) fn expel(&mut self, now: UnixSecs, member: Address) {
         self.expelled.insert(member);
         let mut rearmed = Vec::new();
         for (ballot, case) in &mut self.cases {
@@ -564,11 +563,9 @@ impl Accusations {
             votes.remove(&member);
         }
         self.early.retain(|_, votes| !votes.is_empty());
-        let mut effects = Vec::new();
         for ballot in rearmed {
-            effects.extend(self.reached(now, ballot));
+            self.reached(now, ballot);
         }
-        effects
     }
 
     /// Whether this node's vote in `ballot` can count, so signing or sending it can help: its

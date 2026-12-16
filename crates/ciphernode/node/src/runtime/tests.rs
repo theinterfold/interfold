@@ -54,6 +54,8 @@ struct Chain {
     listed_asked: Arc<AtomicUsize>,
     /// The blocks the count was asked at.
     listed_at: Arc<std::sync::Mutex<Vec<u64>>>,
+    /// The logs the chain node serves.
+    logs: Vec<RawLog>,
 }
 
 impl Rpc for Chain {
@@ -73,12 +75,16 @@ impl Rpc for Chain {
         Ok(None)
     }
 
-    async fn logs(&self, _: &[Address], _: u64, _: u64) -> Result<Vec<RawLog>, LogsError> {
+    async fn logs(&self, _: &[Address], from: u64, to: u64) -> Result<Vec<RawLog>, LogsError> {
         tokio::time::sleep(self.slow_logs).await;
         if self.logs_fail {
             return Err(RpcError("logs are not served".into()).into());
         }
-        Ok(Vec::new())
+        let served = self
+            .logs
+            .iter()
+            .filter(|log| (from..=to).contains(&log.at.block));
+        Ok(served.cloned().collect())
     }
 
     async fn sortition(&self, _: U256, _: u64) -> Result<Sortition, RpcError> {
@@ -106,7 +112,7 @@ impl Rpc for Chain {
     }
 
     async fn eligible(&self, _: &[Address], _: UnixSecs) -> Result<BTreeSet<Address>, RpcError> {
-        unreachable!("no log asks for it")
+        Ok(BTreeSet::new())
     }
 }
 
@@ -404,7 +410,8 @@ async fn nothing_goes_out_before_the_first_catch_up() {
 
 /// Until the reader first catches up only chain facts change the machine: the chain may have moved
 /// on while the node was down. Here the key's re-send falls due at the start and a peer's message
-/// waits to be read, and the node takes neither while it is behind the chain.
+/// waits to be read, and the node takes neither while it is behind the chain: its one step marks
+/// it behind.
 #[tokio::test]
 async fn only_chain_facts_change_the_machine_before_the_first_catch_up() {
     use e3_protocol::testing::{e3, key_from, operator, ME};
@@ -426,15 +433,22 @@ async fn only_chain_facts_change_the_machine_before_the_first_catch_up() {
     assert!(peers.push(message, 1));
     let stop = tokio::time::sleep(Duration::from_millis(300));
     run(settings, waiting, stop).await.unwrap();
-    assert_eq!(last_step(dir.path()), stopped, "behind the chain");
+    assert_eq!(last_step(dir.path()), stopped + 1, "behind the chain");
+    assert!(stored_node(dir.path()).behind());
 }
 
-/// The result of the node's work waits for the first catch-up, recovered work or new: the chain
-/// may have moved on, as by expelling this node, and the step that takes the result must see that
-/// first. The work itself runs at once. Here the key's signature is made at the start but taken
-/// only once the reader caught up, and only then does the key go out.
+/// The machine the journal in `dir` holds after a clean stop.
+fn stored_node(dir: &Path) -> Node {
+    let stored = Journal::read_existing(dir.join("journal.redb")).unwrap();
+    let (_, snapshot) = stored.snapshot.expect("a clean stop leaves a snapshot");
+    bincode::deserialize(&snapshot).unwrap()
+}
+
+/// A signature speaks for the node, so it waits for the first catch-up as a message does: the chain
+/// may have moved on, as by expelling this node. Here the key's proof is signed only once the
+/// reader caught up, and only then does the key go out.
 #[tokio::test]
-async fn a_result_of_the_node_s_work_waits_for_the_first_catch_up() {
+async fn a_signature_waits_for_the_first_catch_up() {
     use e3_protocol::testing::{operator, ME};
     let dir = tempfile::tempdir().unwrap();
     let configs = stopped_with_its_key(dir.path(), false);
@@ -456,7 +470,7 @@ async fn a_result_of_the_node_s_work_waits_for_the_first_catch_up() {
         .collect();
     assert!(
         matches!(left.as_slice(), [Effect::Sign(_)]),
-        "the signature is not taken: {left:?}"
+        "the proof is not signed: {left:?}"
     );
 
     let current = Chain {
@@ -476,6 +490,212 @@ async fn a_result_of_the_node_s_work_waits_for_the_first_catch_up() {
         .await
         .expect("the key goes out once the reader caught up")
         .unwrap();
+}
+
+/// A journal whose node `ME` took `inputs` at `then` and stopped. It signed what it was asked to
+/// at once, and finished every other effect but those `left` keeps in the outbox. Returns the
+/// crypto configs of E3 1.
+fn stopped_after(
+    dir: &Path,
+    then: UnixSecs,
+    inputs: Vec<Input>,
+    left: impl Fn(&Effect) -> bool,
+) -> CryptoConfigs {
+    use e3_protocol::{
+        node::Protocol,
+        testing::{address, e3, sign, ME},
+    };
+    let journal = Journal::open(dir.join("journal.redb")).unwrap();
+    let (mut engine, _) = Engine::open(journal, Node::new(address(ME)), 100).unwrap();
+    let mut inputs: VecDeque<(Input, Option<EffectKey>)> =
+        inputs.into_iter().map(|input| (input, None)).collect();
+    while let Some((input, answers)) = inputs.pop_front() {
+        let (next, pending) = match answers {
+            Some(key) => engine.answer(then, input, key).unwrap(),
+            None => engine.apply(then, input).unwrap(),
+        };
+        engine = next;
+        for Pending { key, effect } in pending {
+            match effect {
+                Effect::Sign(signing) => inputs.push_front((sign(ME, &signing), Some(key))),
+                effect if left(&effect) => {}
+                _ => engine.acknowledge(key).unwrap(),
+            }
+        }
+    }
+    let request = engine.machine().e3(&e3(1)).unwrap().params;
+    CryptoConfigs::new([(
+        request.param_set,
+        request.committee_size,
+        request.config,
+        Protocol::SecretShared,
+    )])
+}
+
+/// `event` as the registry logs it in `block`, at block time `time`.
+fn registry_log(event: &impl alloy_sol_types::SolEvent, block: u64, time: UnixSecs) -> RawLog {
+    let data = event.encode_log_data();
+    RawLog {
+        address: Address::repeat_byte(2),
+        topics: data.topics().to_vec(),
+        data: data.data,
+        at: e3_protocol::node::LogPosition {
+            chain_id: 1,
+            block,
+            log_index: 0,
+        },
+        time,
+        transaction: B256::repeat_byte(1),
+    }
+}
+
+/// A recovered DKG reads the chain's logs before the deadlines it slept through. The node stopped
+/// before its share checkpoint, holding a dealer's shares and Ready report and a roster of that
+/// dealer and itself; while it was down the chain expelled the dealer, and the checkpoint passed.
+/// Read first, the expulsion keeps the dealer out of the roster, and the DKG goes on instead of
+/// failing for an expelled roster member.
+#[tokio::test]
+async fn a_recovered_dkg_reads_an_expulsion_before_the_checkpoint_it_slept_through() {
+    use e3_evm_contracts::ICiphernodeRegistry::CommitteeMemberExpelled;
+    use e3_protocol::{dkg::DkgTiming, node::ChainFact, testing::*};
+    let dir = tempfile::tempdir().unwrap();
+    // The checkpoint passed half a minute ago.
+    let timing = DkgTiming {
+        deadline: now() + 2_470,
+        window: 10_000,
+        finalized_block: 11,
+    };
+    let then = timing.key_cutoff() - 100;
+    let committee = [1, 2, ME];
+    let first = *committee.iter().min_by_key(|n| address(**n)).unwrap();
+    let finalized = ChainFact::CommitteeFinalized {
+        e3: e3(1),
+        members: committee.map(address).to_vec(),
+        dkg: timing,
+    };
+    let mut inputs = vec![
+        requested(10, e3(1)),
+        chain(11, finalized),
+        key_made(e3(1), own_key(1)),
+    ];
+    for n in [1, 2] {
+        inputs.extend([key_from(e3(1), n), key_checked(e3(1), n, true)]);
+    }
+    inputs.extend([
+        shares_made(e3(1), own_shares(&[1, 2])),
+        shares_from(e3(1), 1, ME),
+        shares_checked(e3(1), 1, true),
+        ready_from(e3(1), 1, &committee, ME),
+    ]);
+    if first != ME {
+        inputs.push(roster_from(e3(1), first, &[1, ME], ME));
+    }
+    let configs = stopped_after(dir.path(), then, inputs, |_| false);
+    let expelled = CommitteeMemberExpelled {
+        e3Id: U256::from(1),
+        node: address(1),
+        reason: B256::ZERO,
+        activeCountAfter: U256::from(2),
+    };
+    let chain = Chain {
+        head: 20,
+        logs: vec![registry_log(&expelled, 12, timing.share_checkpoint() - 60)],
+        ..Chain::default()
+    };
+    let (mut settings, mut parts, _peers) = parts(dir.path(), chain).await;
+    settings.contracts.crypto_configs = configs;
+    parts.operator = operator(ME);
+    let stop = tokio::time::sleep(Duration::from_millis(500));
+    run(settings, parts, stop).await.unwrap();
+    let node = stored_node(dir.path());
+    assert!(!node.behind(), "the reader caught up");
+    let committee = &node.admission().committees[&e3(1)];
+    assert!(!committee.contains(&address(1)), "the log was read");
+    let state = node.e3(&e3(1)).unwrap();
+    assert_eq!(state.dkg.as_ref().unwrap().failure(), None);
+}
+
+/// An eligibility answer is a read of the chain, so it applies while the node catches up: a read
+/// the start recovers is answered before the reader caught up, and cannot run out of time behind
+/// the catch-up.
+#[tokio::test]
+async fn an_eligibility_answer_applies_before_the_first_catch_up() {
+    use e3_committee::CiphernodesCommitteeSize;
+    use e3_protocol::{
+        node::{ChainFact, CommitteeRequest},
+        testing::*,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let then = now() - 1;
+    let request = ChainFact::E3Requested {
+        e3: e3(1),
+        params: params(CiphernodesCommitteeSize::Minimum),
+        interfold: INTERFOLD,
+        attestation: ATTESTATION,
+        request: CommitteeRequest {
+            owner_cap: true,
+            ..REQUEST
+        },
+        committee_deadline: then + 3_600,
+        seed: Some(U256::from(7)),
+        lifecycle_deadline: LIFECYCLE_DEADLINE,
+    };
+    let read = |effect: &Effect| matches!(effect, Effect::ReadEligibility(_));
+    let configs = stopped_after(dir.path(), then, vec![chain(10, request)], read);
+    let behind = Chain {
+        head: 20,
+        logs_fail: true,
+        ..Chain::default()
+    };
+    let (mut settings, waiting, _peers) = parts(dir.path(), behind).await;
+    settings.contracts.crypto_configs = configs;
+    let stop = tokio::time::sleep(Duration::from_millis(300));
+    run(settings, waiting, stop).await.unwrap();
+    let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
+    assert!(stored.outbox.is_empty(), "the read was answered");
+    assert!(stored_node(dir.path()).behind());
+}
+
+/// A signature speaks for the node: during the start it waits with the publications, so the node
+/// signs nothing the chain may have taken from it while it was down.
+#[test]
+fn a_signature_is_held_through_the_start() {
+    use e3_protocol::{
+        dkg::DkgSignature,
+        node::{Purpose, Signing},
+        testing::e3,
+    };
+    let mut start = Start::new();
+    let sign = Effect::Sign(Signing {
+        e3: e3(1),
+        purpose: Purpose::Dkg(DkgSignature::EncryptionKeyProof),
+        hashes: vec![B256::ZERO],
+    });
+    let key = EffectKey { seq: 1, index: 0 };
+    assert!(start.pass(vec![Pending { key, effect: sign }]).is_empty());
+    let (publications, _) = start.finish();
+    assert_eq!(publications.len(), 1);
+}
+
+/// A result waits for the catch-up only while its work is owed: one whose E3 the machine no longer
+/// holds is done at once, so a long start does not pile up results.
+#[test]
+fn a_result_whose_work_ended_does_not_wait_for_the_catch_up() {
+    use e3_protocol::{
+        node::Fetch,
+        testing::{address, ciphertext_fetched, e3, CIPHERTEXT_DATA, ME},
+    };
+    let mut start = Start::new();
+    let key = EffectKey { seq: 1, index: 0 };
+    let fetch = Effect::Fetch(Fetch {
+        e3: e3(1),
+        data: CIPHERTEXT_DATA,
+    });
+    assert_eq!(start.pass(vec![Pending { key, effect: fetch }]).len(), 1);
+    assert!(start
+        .defer(Event::Result(key, ciphertext_fetched(e3(1))))
+        .is_none());
+    assert_eq!(start.judge(&Node::new(address(ME))), vec![key]);
 }
 
 /// A chain node that answers but never confirms the block the node needs holds the start up as
@@ -634,7 +854,8 @@ async fn a_clean_stop_leaves_a_snapshot() {
     let stop = tokio::time::sleep(Duration::from_millis(100));
     run(settings, parts, stop).await.unwrap();
     let stored = Journal::read_existing(dir.path().join("journal.redb")).unwrap();
-    assert_eq!(stored.snapshot.map(|(seq, _)| seq), Some(1));
+    // The marker's step, then the start's own: the node is behind the chain.
+    assert_eq!(stored.snapshot.map(|(seq, _)| seq), Some(2));
     assert!(stored.journal.is_empty());
 }
 
@@ -651,16 +872,24 @@ async fn a_reader_that_panics_ends_the_node() {
     assert!(matches!(ended, NodeError::TaskPanicked(..)), "{ended}");
 }
 
+/// Also while the reader is behind the chain, and the node reads no peer's message yet.
 #[tokio::test]
 async fn a_network_that_stops_ends_the_node() {
-    let dir = tempfile::tempdir().unwrap();
-    let (settings, parts, peers) = parts(dir.path(), Chain::default()).await;
-    drop(peers);
-    let ended = run(settings, parts, pending()).await.unwrap_err();
-    assert!(
-        matches!(ended, NodeError::TaskEnded("the network")),
-        "{ended}"
-    );
+    let behind = Chain {
+        head: 5,
+        logs_fail: true,
+        ..Chain::default()
+    };
+    for chain in [Chain::default(), behind] {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, parts, peers) = parts(dir.path(), chain).await;
+        drop(peers);
+        let ended = run(settings, parts, pending()).await.unwrap_err();
+        assert!(
+            matches!(ended, NodeError::TaskEnded("the network")),
+            "{ended}"
+        );
+    }
 }
 
 #[tokio::test]

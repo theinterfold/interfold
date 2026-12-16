@@ -620,6 +620,13 @@ pub enum Input {
     /// The operator's choice whether the node takes new E3s. It is an input, so a replay ranks
     /// committees as the first run did.
     Drain(bool),
+    /// The node starts to read the chain from where it stopped. Until it has caught up, the facts
+    /// it reads apply but no deadline passes: a deadline that fell while the node was down must
+    /// not act before a fact the chain logged earlier.
+    Behind,
+    /// The node has read the chain to its confirmed head. The deadlines that passed meanwhile pass
+    /// now, against everything the chain said, and the node hears its peers from here.
+    CaughtUp,
 }
 
 impl From<Tick> for Input {
@@ -978,6 +985,8 @@ pub struct Node {
     slashing: BTreeMap<u64, Address>,
     /// The node takes no new E3: it submits no ticket, and the E3s it holds go on to their end.
     draining: bool,
+    /// The node is catching up with the chain: chain facts apply, and no deadline passes.
+    behind: bool,
 }
 
 impl Node {
@@ -994,7 +1003,13 @@ impl Node {
             managers: BTreeMap::new(),
             slashing: BTreeMap::new(),
             draining: false,
+            behind: false,
         }
+    }
+
+    /// Whether the node is catching up with the chain since its start.
+    pub fn behind(&self) -> bool {
+        self.behind
     }
 
     pub fn randomness_providers(&self, chain_id: u64) -> impl Iterator<Item = &Address> {
@@ -1469,7 +1484,21 @@ impl Node {
         }
     }
 
+    /// The node read the chain to its head. It hears its peers from now on, so a wait that counts
+    /// on hearing them counts from here.
+    fn caught_up(&mut self, now: UnixSecs) {
+        self.behind = false;
+        for state in self.e3s.values_mut() {
+            state.caught_up(now);
+        }
+    }
+
+    /// Everything time decides, in one place: each step runs it before its input, and again after
+    /// it for what the input made due. Nothing passes while the node is behind the chain.
     fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {
+        if self.behind {
+            return Vec::new();
+        }
         self.held.pass_deadlines(now);
         let mut effects: Vec<Effect> = self
             .e3s
@@ -1484,12 +1513,15 @@ impl Node {
         for (e3, seed) in unanswered {
             effects.extend(self.rank(now, e3, seed, None));
         }
+        for state in self.e3s.values_mut() {
+            state.free_fetches(now);
+        }
         self.end_due(now);
+        self.count_checks(&effects);
         effects
     }
 
-    /// Lets go of every E3 whose last reason to keep it has lapsed by `now`. It runs at both ends
-    /// of a step, so an E3 is gone by the time the input or the step's end leaves nothing to keep.
+    /// Lets go of every E3 whose last reason to keep it has lapsed by `now`.
     fn end_due(&mut self, now: UnixSecs) {
         let due: Vec<E3Id> = self
             .e3s
@@ -1533,14 +1565,15 @@ impl Machine for Node {
 
     fn step(&mut self, now: UnixSecs, input: Input) -> Vec<Effect> {
         // The operator's setting holds from its own step on, so the deadlines it passes take no E3
-        // for a node that starts to drain.
-        if let Input::Drain(draining) = input {
-            self.draining = draining;
+        // for a node that starts to drain; the catch-up passes its own deadlines.
+        match input {
+            Input::Drain(draining) => self.draining = draining,
+            Input::Behind => self.behind = true,
+            Input::CaughtUp => self.caught_up(now),
+            _ => {}
         }
-        // Counted now: the input may complete the E3, which must see these checks.
-        let deadlines = self.pass_deadlines(now);
-        self.count_checks(&deadlines);
-        let mut effects = deadlines;
+        // Checks are counted as they go out: the input may complete the E3, which must see them.
+        let mut effects = self.pass_deadlines(now);
         let applied = match input {
             Input::Chain(event) => self.apply_chain(now, event),
             Input::Announced(message) => self.apply_announced(now, message),
@@ -1557,7 +1590,7 @@ impl Machine for Node {
                 Some(state) => state.fetched(now, fetched.blob),
                 None => Vec::new(),
             },
-            Input::Tick => Vec::new(),
+            Input::Tick | Input::Behind | Input::CaughtUp => Vec::new(),
             Input::Eligibility(answer) => match self.e3s.get_mut(&answer.e3).and_then(E3::answered)
             {
                 Some(seed) => self.rank(now, answer.e3, seed, answer.eligible.as_ref()),
@@ -1570,14 +1603,14 @@ impl Machine for Node {
         };
         self.count_checks(&applied);
         effects.extend(applied);
-        for state in self.e3s.values_mut() {
-            state.free_fetches(now);
-        }
-        self.end_due(now);
+        effects.extend(self.pass_deadlines(now));
         effects
     }
 
     fn next_deadline(&self) -> Option<UnixSecs> {
+        if self.behind {
+            return None;
+        }
         let e3s = self.e3s.values().filter_map(E3::next_deadline);
         e3s.chain(self.held.next_deadline()).min()
     }
@@ -2027,6 +2060,19 @@ mod tests {
         assert!(submissions(&node.step(6, confirmed(&[1, 2]))).is_empty());
     }
 
+    /// No time passes for the read while the node catches up with the chain: an answer that comes
+    /// then counts, and the catch-up ranks with it, not without it.
+    #[test]
+    fn an_answer_that_comes_while_the_node_catches_up_counts() {
+        let (mut node, _) = capped_request();
+        node.step(6, Input::Behind);
+        assert_eq!(node.next_deadline(), None);
+        let mut effects = node.step(30, Input::Tick);
+        effects.extend(node.step(30, confirmed(&[1, 2])));
+        effects.extend(node.step(31, Input::CaughtUp));
+        assert!(submissions(&effects).is_empty());
+    }
+
     #[test]
     fn without_an_answer_in_time_the_node_ranks_every_eligible_operator() {
         let (mut node, _) = capped_request();
@@ -2352,9 +2398,10 @@ mod tests {
             commitment: CIPHERTEXT_COMMITMENT,
             deadline: dkg_deadline,
         };
+        // The key's own turn goes first, so the step of the ciphertext shows only its stage's.
         let now = compute_deadline + 1 + 30 * place;
-        node.step(now, chain(13, ciphertext));
-        let effects = node.step(now, Input::Tick);
+        node.step(now, Input::Tick);
+        let effects = node.step(now, chain(13, ciphertext));
         assert_eq!(submissions(&effects), vec![Transaction::MarkFailed]);
     }
 
@@ -2756,7 +2803,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "8819c14c1112fa84ae232503b87027da0622091c72c22854b39de0967e024718"
+                    "9e5a41f0e340b6390f85bb9133c25233bb967aa1e17254f258f39881a34ad087"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \

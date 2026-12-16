@@ -263,6 +263,67 @@ fn a_roster_needs_the_report_of_every_dealer_in_it() {
     assert_eq!(accepted(&node), Some(members(&[first, third])));
 }
 
+fn expel(member: u64) -> Input {
+    let expelled = ChainFact::MemberExpelled {
+        e3: e3(1),
+        member: address(member),
+    };
+    chain(12, expelled)
+}
+
+/// A node that was down while the chain expelled a dealer reads the expulsion before the share
+/// checkpoint it slept through: no Ready and no roster of its names that dealer, so the
+/// expulsion does not fail its DKG.
+#[test]
+fn a_node_behind_reads_an_expulsion_before_the_checkpoint_it_slept_through() {
+    let [first, second, third] = ordered();
+    let mut node = dealt(first);
+    node.step(NOW, shares_from(e3(1), second, first));
+    node.step(NOW, shares_checked(e3(1), second, true));
+    node.step(NOW, ready(second, &[first, second, third], first));
+    node.step(NOW, Input::Behind);
+    let back = SHARE_CHECKPOINT + 10;
+    let mut effects = node.step(back, expel(second));
+    effects.extend(node.step(back, Input::CaughtUp));
+    assert!(rosters_sent(&effects).is_empty());
+    assert_eq!(dkg(&node).failure(), None);
+}
+
+/// A successor that was down past the aggregator's turn reads the chain's expulsions before it
+/// takes over: it carries on no roster an expulsion it has yet to read ruins.
+#[test]
+fn a_node_behind_reads_an_expulsion_before_the_turn_it_slept_through() {
+    let [first, second, third] = ordered();
+    let mut node = verified_all(second);
+    node.step(NOW, ready(first, &[first, second, third], second));
+    node.step(NOW, ready(third, &[first, second, third], second));
+    node.step(NOW, roster(third, &[first, third], second));
+    assert_eq!(accepted(&node), None);
+    node.step(NOW, Input::Behind);
+    let back = NOW + ROSTER_BUDGET + 10;
+    node.step(back, expel(third));
+    node.step(back, Input::CaughtUp);
+    assert_eq!(dkg(&node).failure(), None);
+    let effects = node.step(back + HANDOVER, Input::Tick);
+    assert_eq!(rosters_sent(&effects), vec![members(&[first, second])]);
+}
+
+/// A successor hears its peers only once it caught up, so its wait for an earlier aggregator's
+/// roster runs from then: that roster, which may wait in its inbox, wins over one of its own.
+#[test]
+fn a_successor_back_from_a_stop_waits_to_hear_an_earlier_roster() {
+    let [first, second, third] = ordered();
+    let mut node = verified_all(second);
+    node.step(NOW, ready(first, &[first, second, third], second));
+    node.step(NOW + ROSTER_BUDGET, Input::Tick);
+    node.step(NOW + ROSTER_BUDGET, Input::Behind);
+    let back = NOW + ROSTER_BUDGET + HANDOVER + 100;
+    let effects = node.step(back, Input::CaughtUp);
+    assert!(rosters_sent(&effects).is_empty());
+    let effects = node.step(back + 10, roster(first, &[first, second], second));
+    assert_eq!(accepted_from(&effects), Some(address(first)));
+}
+
 #[test]
 fn a_later_member_s_roster_waits_until_the_aggregator_s_budget_runs_out() {
     let [first, second, third] = ordered();

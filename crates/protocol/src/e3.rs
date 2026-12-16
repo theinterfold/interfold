@@ -799,7 +799,7 @@ impl E3 {
         {
             self.fetching.remove(&slot);
         }
-        let mut effects = match message.body {
+        let effects = match message.body {
             Body::Dkg(body) => match self.dkg_mut() {
                 Some(dkg) => dkg.receive(now, message.sender, body),
                 None => Vec::new(),
@@ -813,7 +813,7 @@ impl E3 {
                 None => Vec::new(),
             },
         };
-        effects.extend(self.hand_over_from_convicted(now));
+        self.bar_convicted_aggregators();
         self.sent(now, effects)
     }
 
@@ -850,7 +850,7 @@ impl E3 {
             }));
             effects.extend(self.accuse(now, member, fault));
         }
-        effects.extend(self.hand_over_from_convicted(now));
+        self.bar_convicted_aggregators();
         self.sent(now, effects)
     }
 
@@ -878,7 +878,7 @@ impl E3 {
         purpose: Purpose,
         signatures: Vec<Bytes>,
     ) -> Vec<Effect> {
-        let mut effects = match purpose {
+        let effects = match purpose {
             Purpose::Dkg(purpose) => match self.dkg_mut() {
                 Some(dkg) => dkg.signed(now, purpose, signatures),
                 None => Vec::new(),
@@ -892,42 +892,48 @@ impl E3 {
                 None => Vec::new(),
             },
         };
-        effects.extend(self.hand_over_from_convicted(now));
+        self.bar_convicted_aggregators();
         self.sent(now, effects)
     }
 
     /// A member that H members found sending a failing proof aggregates no phase of the E3, so it
-    /// cannot hold a phase for its budget; the chain's expulsion follows the slash later.
-    fn hand_over_from_convicted(&mut self, now: UnixSecs) -> Vec<Effect> {
+    /// cannot hold a phase for its budget; the step's deadline pass hands its phases over, and the
+    /// chain's expulsion follows the slash later.
+    fn bar_convicted_aggregators(&mut self) {
         let convicted: Vec<Address> = match &self.accusations {
             Some(accusations) => accusations.convicted().iter().copied().collect(),
-            None => return Vec::new(),
+            None => return,
         };
-        let mut effects = Vec::new();
         for member in convicted {
             if let Some(dkg) = self.dkg_mut() {
-                effects.extend(dkg.convict(now, member));
+                dkg.convict(member);
             }
             if let Some(decryption) = self.decryption_mut() {
-                effects.extend(decryption.convict(now, member));
+                decryption.convict(member);
             }
         }
-        effects
     }
 
     pub(crate) fn expel(&mut self, now: UnixSecs, member: Address) -> Vec<Effect> {
         self.committee.remove(&member);
         let mut effects = Vec::new();
         if let Some(dkg) = self.dkg_mut() {
-            effects.extend(dkg.expel(now, member));
+            effects.extend(dkg.expel(member));
         }
         if let Some(decryption) = self.decryption_mut() {
-            effects.extend(decryption.expel(now, member));
+            decryption.expel(member);
         }
         if let Some(accusations) = &mut self.accusations {
-            effects.extend(accusations.expel(now, member));
+            accusations.expel(now, member);
         }
         self.sent(now, effects)
+    }
+
+    /// The chain read to its head: the node hears its peers again from `now`.
+    pub(crate) fn caught_up(&mut self, now: UnixSecs) {
+        if let Some(dkg) = self.dkg_mut() {
+            dkg.caught_up(now);
+        }
     }
 
     pub(crate) fn pass_deadlines(&mut self, now: UnixSecs) -> Vec<Effect> {

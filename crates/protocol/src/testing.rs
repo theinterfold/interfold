@@ -13,8 +13,8 @@ use crate::{
         PlaintextPublication, SharesMessage as DecryptionSharesMessage,
     },
     dkg::{
-        AggregatedKey, AttestationContext, DecryptionKeyMessage, DkgMessage, DkgTiming, DkgWork,
-        DkgWorkResult, FoldAttestation, KeyAnchors, KeyMessage, KeyshareMessage, NodeFold,
+        AggregatedKey, AttestationContext, Dealer, DecryptionKeyMessage, DkgMessage, DkgTiming,
+        DkgWork, DkgWorkResult, FoldAttestation, KeyAnchors, KeyMessage, KeyshareMessage, NodeFold,
         NodeFoldMessage, OwnDecryptionKey, OwnKey, OwnShares, RecipientShares, SharesMessage,
     },
     node::{
@@ -216,6 +216,53 @@ pub fn shares(e3: E3Id, dealer: u64, recipient: u64, signer: u64) -> Input {
             c3a: rows(ProofType::C3aSkShareEncryption),
             c3b: rows(ProofType::C3bESmShareEncryption),
         }))),
+    })
+}
+
+/// Dealer `n`'s contribution, as node `node` names it: its own from `own_shares`, a peer's from
+/// what `shares_from` sends.
+pub fn contribution(e3: E3Id, n: u64, node: u64) -> Dealer {
+    if n == node {
+        let own = own_shares(&[]);
+        return Dealer::new(address(n), own.pk_share, &own.c2a, own.c2b.as_ref());
+    }
+    let Input::Peer(PeerMessage {
+        body: Body::Dkg(DkgMessage::Shares(message)),
+        ..
+    }) = shares_from(e3, n, node)
+    else {
+        unreachable!("shares_from builds shares");
+    };
+    Dealer::new(
+        address(n),
+        message.pk_share,
+        &message.c2a.proof,
+        message.c2b.as_ref().map(|c2b| &c2b.proof),
+    )
+}
+
+/// A Ready report or roster that names `dealers` with the contributions node `node` knows.
+pub fn named(e3: E3Id, dealers: &[u64], node: u64) -> Vec<Dealer> {
+    let mut named: Vec<Dealer> = dealers.iter().map(|n| contribution(e3, *n, node)).collect();
+    named.sort_by_key(|dealer| dealer.member);
+    named
+}
+
+/// Operator `sender`'s Ready report, naming `dealers` as node `node` knows them.
+pub fn ready_from(e3: E3Id, sender: u64, dealers: &[u64], node: u64) -> Input {
+    dkg_from(e3, sender, DkgMessage::Ready(named(e3, dealers, node)))
+}
+
+/// Operator `proposer`'s roster of `dealers`, as node `node` knows them.
+pub fn roster_from(e3: E3Id, proposer: u64, dealers: &[u64], node: u64) -> Input {
+    dkg_from(e3, proposer, DkgMessage::Roster(named(e3, dealers, node)))
+}
+
+fn dkg_from(e3: E3Id, sender: u64, message: DkgMessage) -> Input {
+    Input::Peer(PeerMessage {
+        e3,
+        sender: address(sender),
+        body: Body::Dkg(message),
     })
 }
 
