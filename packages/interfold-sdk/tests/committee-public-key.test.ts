@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   CommitteePublicKeyAssembler,
+  DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES,
   MAX_COMMITTEE_PUBLIC_KEY_BYTES,
   MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES,
 } from '../src/committee-public-key'
@@ -232,10 +233,9 @@ describe('CommitteePublicKeyAssembler', () => {
     expect(assembler.add(second)?.publicKey).toEqual(bytes)
   })
 
-  it('keeps a candidate usable after dropping a chunk for a full buffer', () => {
-    // One candidate is at most the cap, so another publisher's partial candidate on the same E3 (which is never
-    // evicted for its own E3) fills the rest. Results are compared by length and hash: a failed toEqual or
-    // toBeUndefined on a 16 MiB key renders the whole array and exhausts the heap.
+  it('evicts a less complete candidate of the same E3 so that a more complete one finishes', () => {
+    // Results are compared by length and hash: a failed toEqual or toBeUndefined on a 16 MiB key renders the
+    // whole array and exhausts the heap.
     const otherPublisher = '0x2222222222222222222222222222222222222222'
     const otherBytes = new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES + 1).fill(5)
     const [otherFirst] = eventsFor(otherBytes, keccak256(otherBytes), 7n, otherPublisher)
@@ -247,20 +247,58 @@ describe('CommitteePublicKeyAssembler', () => {
     for (const event of events.slice(1)) expect(assembler.add(event) === undefined).toBe(true)
     expect(assembler.bufferedByteLength).toBe(MAX_COMMITTEE_PUBLIC_KEY_BYTES)
 
-    // Nothing can be evicted: the first chunk is dropped, but the candidate is not marked invalid.
-    expect(assembler.add(events[0]) === undefined).toBe(true)
-    expect(assembler.bufferedByteLength).toBe(MAX_COMMITTEE_PUBLIC_KEY_BYTES)
-
-    // A conflicting duplicate discards the other candidate and frees its chunk.
-    const conflicting = bytesToHex(new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES).fill(8))
-    expect(assembler.add({ ...otherFirst, chunk: conflicting }) === undefined).toBe(true)
-    expect(assembler.bufferedByteLength).toBe(MAX_COMMITTEE_PUBLIC_KEY_BYTES - MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES)
-
-    // The redelivered first chunk now fits and completes the candidate.
+    // The first chunk does not fit. The other candidate of this E3 holds less, so it makes room.
     const result = assembler.add(events[0])
     expect(result?.publicKey.length).toBe(MAX_COMMITTEE_PUBLIC_KEY_BYTES)
     expect(keccak256(result!.publicKey)).toBe(keccak256(partial))
     expect(assembler.bufferedByteLength).toBe(0)
+  })
+
+  it('keeps a less complete candidate usable after dropping a chunk for a full buffer', () => {
+    const otherPublisher = '0x2222222222222222222222222222222222222222'
+    const otherBytes = new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES + 1).fill(5)
+    const [otherFirst, otherSecond] = eventsFor(otherBytes, keccak256(otherBytes), 7n, otherPublisher)
+    const partial = new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_BYTES).fill(6)
+    const assembler = new CommitteePublicKeyAssembler(128, MAX_COMMITTEE_PUBLIC_KEY_BYTES)
+    const events = eventsFor(partial, keccak256(partial), 7n)
+
+    expect(assembler.add(otherFirst)).toBeUndefined()
+    for (const event of events.slice(1)) expect(assembler.add(event) === undefined).toBe(true)
+    expect(assembler.bufferedByteLength).toBe(MAX_COMMITTEE_PUBLIC_KEY_BYTES)
+
+    // The other candidate holds less than the first one and no chunk fits: its chunk is dropped, not its candidate.
+    expect(assembler.add(otherSecond)).toBeUndefined()
+    expect(assembler.bufferedByteLength).toBe(MAX_COMMITTEE_PUBLIC_KEY_BYTES)
+
+    // The first candidate completes and takes the room of the other candidate.
+    expect(assembler.add(events[0])?.publicKey.length).toBe(MAX_COMMITTEE_PUBLIC_KEY_BYTES)
+    expect(assembler.bufferedByteLength).toBe(0)
+
+    // The other candidate is not invalid: its redelivered chunks fit and complete it.
+    expect(assembler.add(otherFirst)).toBeUndefined()
+    expect(assembler.add(otherSecond)?.publicKey).toEqual(otherBytes)
+  })
+
+  it('completes one candidate when valid publishers interleave the same secure-16384 envelope at the default limits', () => {
+    const bytes = lbfvEnvelope(new Uint8Array(7_833_888).fill(9))
+    const committee = committeeOf(19)
+    const events = eventsFor(bytes, keccak256(bytes), 7n, memberAddress(0), committee)
+    const assembler = new CommitteePublicKeyAssembler()
+
+    // 19 copies of 86 chunks are 144 MiB, so the copies cannot all be buffered at once.
+    expect(events).toHaveLength(86)
+    expect(bytes.length * committee.length).toBeGreaterThan(DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES)
+
+    let result
+    for (let chunkIndex = 0; chunkIndex < events.length && !result; chunkIndex += 1) {
+      for (let member = 0; member < committee.length && !result; member += 1) {
+        result = assembler.add({ ...events[chunkIndex], publisher: memberAddress(member) })
+        expect(assembler.bufferedByteLength).toBeLessThanOrEqual(DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES)
+      }
+    }
+
+    expect(result?.publicKey.length).toBe(bytes.length)
+    expect(keccak256(result!.publicKey)).toBe(keccak256(bytes))
   })
 
   it('ignores late chunks of a cleared E3 instead of buffering them', () => {
