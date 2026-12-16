@@ -205,15 +205,7 @@ impl RlkGenerationAdapter {
         let e0 = e0_crt.limb(0).clone();
         let e2 = e2_crt.limb(0).clone();
 
-        let mut rd0 = Vec::with_capacity(moduli.len());
-        let mut rd2 = Vec::with_capacity(moduli.len());
-
-        for (i, qi) in moduli.iter().enumerate() {
-            let (d0_hat, d2_hat) = self.reduced_limb_terms(row, i, &sk, &r, &e0, &e2);
-            let qi = BigInt::from(*qi);
-            rd0.push(d0.limb(i).sub(&d0_hat).div_exact(&qi)?);
-            rd2.push(d2.limb(i).sub(&d2_hat).div_exact(&qi)?);
-        }
+        let (rd0, rd2) = self.quotients(row, &sk, &r, &e0, &e2, &d0, &d2)?;
 
         Ok(RlkGenerationCircuitData {
             committee,
@@ -224,8 +216,8 @@ impl RlkGenerationAdapter {
             r,
             e0,
             e2,
-            rd0: CrtPolynomial::new(rd0),
-            rd2: CrtPolynomial::new(rd2),
+            rd0,
+            rd2,
             d0,
             d2,
         })
@@ -256,6 +248,18 @@ impl RlkGenerationAdapter {
             crate::validation::polynomial(name, polynomial, self.params.degree())?;
         }
 
+        let (rd0, rd2) = self.quotients(
+            row, &data.sk, &data.r, &data.e0, &data.e2, &data.d0, &data.d2,
+        )?;
+        for (name, supplied, expected) in [("rd0", &data.rd0, &rd0), ("rd2", &data.rd2, &rd2)] {
+            if supplied != expected {
+                return Err(WitnessError::Other(format!(
+                    "RLK {name} does not match the quotient of row {}",
+                    data.row_index
+                )));
+            }
+        }
+
         Ok(RlkGenerationInputs {
             session_id_hi: session.session_id_hi,
             session_id_lo: session.session_id_lo,
@@ -272,6 +276,37 @@ impl RlkGenerationAdapter {
             urs: self.d1_rows[row].clone(),
             crs: self.a_rows[row].clone(),
         })
+    }
+
+    /// Per-limb quotients of the reduced `d0` and `d2` identities of one row.
+    fn quotients(
+        &self,
+        row: usize,
+        sk: &Polynomial,
+        r: &Polynomial,
+        e0: &Polynomial,
+        e2: &Polynomial,
+        d0: &CrtPolynomial,
+        d2: &CrtPolynomial,
+    ) -> Result<(CrtPolynomial, CrtPolynomial), WitnessError> {
+        let moduli = self.params.moduli();
+        let mut rd0 = Vec::with_capacity(moduli.len());
+        let mut rd2 = Vec::with_capacity(moduli.len());
+        for (i, qi) in moduli.iter().enumerate() {
+            let (d0_hat, d2_hat) = self.reduced_limb_terms(row, i, sk, r, e0, e2);
+            let qi = BigInt::from(*qi);
+            rd0.push(d0.limb(i).sub(&d0_hat).div_exact(&qi).map_err(|error| {
+                WitnessError::Other(format!(
+                    "RLK d0 row {row} limb {i} is inconsistent: {error}"
+                ))
+            })?);
+            rd2.push(d2.limb(i).sub(&d2_hat).div_exact(&qi).map_err(|error| {
+                WitnessError::Other(format!(
+                    "RLK d2 row {row} limb {i} is inconsistent: {error}"
+                ))
+            })?);
+        }
+        Ok((CrtPolynomial::new(rd0), CrtPolynomial::new(rd2)))
     }
 
     /// The right-hand sides of both reduced identities at one limb, before the `q_i` quotient:
@@ -648,6 +683,48 @@ mod tests {
                 .to_string();
             assert!(error.contains(expected), "{error}");
         }
+        Ok(())
+    }
+
+    /// `row_inputs` must refuse a quotient that differs from the one the row implies.
+    #[test]
+    fn row_inputs_reject_an_inconsistent_quotient() -> Result<(), WitnessError> {
+        let mut rng = rng();
+        let params = small_params()?;
+        let crp_d1 = CommonRandomPolyVec::new(&params, &mut rng)?;
+        let crp_a = CommonRandomPolyVec::new(&params, &mut rng)?;
+        let adapter = RlkGenerationAdapter::from_rows(&params, &crp_d1, &crp_a)?;
+        let secret_key = SecretKey::random(&params, &mut rng);
+        let (share, witness) = RelinKeyShare::contribute_with_crp_and_witness(
+            &secret_key,
+            &crp_d1,
+            &crp_a,
+            0,
+            0,
+            &mut rng,
+        )?;
+        let mut data = adapter.row_data(
+            CiphernodesCommitteeSize::Minimum.values(),
+            sample_lbfv_proof_domain(),
+            0,
+            2,
+            &secret_key,
+            &share,
+            &witness,
+        )?;
+        assert!(adapter.row_inputs(&data).is_ok());
+
+        let mut limbs = data.rd0.limbs.clone();
+        let mut coefficients = limbs[1].coefficients().to_vec();
+        coefficients[3] += 1;
+        limbs[1] = Polynomial::new(coefficients);
+        data.rd0 = CrtPolynomial::new(limbs);
+        let error = adapter
+            .row_inputs(&data)
+            .err()
+            .expect("changed rd0")
+            .to_string();
+        assert!(error.contains("rd0") && error.contains("row 2"), "{error}");
         Ok(())
     }
 
