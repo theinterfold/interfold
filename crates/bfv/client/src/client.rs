@@ -4,7 +4,7 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, ensure, Result};
 use e3_fhe_params::{try_build_bfv_params_arc, BfvParamSet, BfvPreset};
 use e3_zk_witness::threshold::user_data_encryption::{
     encrypt_and_prepare, public_key_on_protocol_crs, UserDataEncryptionCircuitData,
@@ -152,6 +152,13 @@ where
         preset_parameters.error1_variance,
     )?;
 
+    // The key format selects the witness. `key_preset` gives a plain key its trBFV label, so a
+    // plain key on the l-BFV path belongs to a preset without trBFV circuits (secure-16384).
+    let lbfv_key = crate::is_lbfv_key_envelope(&public_key);
+    ensure!(
+        lbfv_key || !e3_fhe_params::is_lbfv_path(preset),
+        "A {preset:?} committee key must be an l-BFV key envelope"
+    );
     let pk = decode_public_key(&public_key, &params, Some(preset))?;
 
     let plaintext = Plaintext::try_encode(&data, Encoding::poly(), &params)
@@ -159,7 +166,7 @@ where
 
     // The trBFV path proves user encryption with `user_data_encryption`'s ct0/ct1; the l-BFV path
     // with the chunked ct0/ct1 pipeline, which takes its own witness.
-    let (encrypted_data, circuit_inputs) = if e3_fhe_params::is_lbfv_path(preset) {
+    let (encrypted_data, circuit_inputs) = if lbfv_key {
         let config = e3_zk_config::threshold::user_data_encryption_chunked::Configs::new(&params)?;
         let (ciphertext, intermediates) =
             pk.try_encrypt_with_intermediates(&plaintext, &mut rng())?;
@@ -460,6 +467,31 @@ mod tests {
 
         let lbfv = encrypt(crate::lbfv_key_envelope::tests::envelope()?)?;
         assert!(lbfv.get("r1is").is_some() && lbfv.get("r").is_none());
+        Ok(())
+    }
+
+    /// secure-16384 has only l-BFV circuits: a plain key gets no witness at all, because the
+    /// chunked witness of a plain key would not match its key format.
+    #[test]
+    fn verifiable_encryption_rejects_a_plain_key_on_an_lbfv_only_preset() -> Result<()> {
+        let parameters = BfvParamSet::from(BfvPreset::SecureThreshold16384);
+        let plain_key = generate_public_key(
+            parameters.degree,
+            parameters.plaintext_modulus,
+            parameters.moduli.to_vec(),
+        )?;
+        let error = bfv_verifiable_encrypt(
+            [1_u64],
+            plain_key,
+            parameters.degree,
+            parameters.plaintext_modulus,
+            parameters.moduli.to_vec(),
+        )
+        .expect_err("a plain secure-16384 key has no trBFV circuit");
+        assert!(
+            error.to_string().contains("must be an l-BFV key envelope"),
+            "{error}"
+        );
         Ok(())
     }
 
