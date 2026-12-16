@@ -1456,6 +1456,8 @@ pub(crate) mod tests {
         let sealed = state.clone();
         let (_, _, manifest) = bundle(&fixture, 2);
         assert!(!state.admit_manifest(&manifest).unwrap());
+        assert!(!state.mark_party_excluded(0).unwrap());
+        assert!(!state.mark_party_invalid(2).unwrap());
         assert_eq!(state, sealed);
     }
 
