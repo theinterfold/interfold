@@ -51,6 +51,76 @@ img {
   border-radius: 10px;
 }
 
+/* Keep Nextra's built-in close control and dismissal state. */
+:is(.nextra-banner, .nextra-banner-container):has(.if-news) {
+  color: #fff;
+  background: #121718;
+  height: auto;
+  min-height: 44px;
+  padding-block: 0;
+  line-height: 20px;
+}
+
+/* Allow the message to wrap and keep the native close button touch-sized. */
+.nextra-banner-container:has(.if-news) {
+  padding-inline: 48px 4px;
+}
+
+.nextra-banner-container:has(.if-news) > .nx-truncate {
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+  padding-inline: 0;
+}
+
+.nextra-banner-container:has(.if-news) > button {
+  flex: 0 0 44px;
+  height: 44px;
+}
+
+@media (max-width: 767px) {
+  body:not(.nextra-banner-hidden) .nextra-banner-container:has(.if-news) ~ .nextra-nav-container {
+    top: var(--if-bar-height, 64px);
+  }
+
+  body:not(.nextra-banner-hidden) .nextra-banner-container:has(.if-news) ~ div .nextra-sidebar-container {
+    padding-top: calc(var(--nextra-navbar-height, 4rem) + var(--if-bar-height, 64px));
+  }
+}
+
+.if-news {
+  display: block;
+  white-space: normal;
+  padding-block: 12px;
+  font: 400 14px/20px var(--brand-sans, 'Barlow', system-ui, sans-serif);
+  color: white;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.if-news .if-session { color: #D9FCE8; }
+
+.if-news a {
+  color: #82f5ad;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: nowrap;
+}
+
+.if-news a:hover {
+  text-decoration-thickness: 2px;
+}
+
+.if-news a:focus-visible,
+:is(.nextra-banner, .nextra-banner-container):has(.if-news) button:focus-visible {
+  outline: 2px solid #82f5ad;
+  outline-offset: 3px;
+}
+
+.nextra-banner-container:has(.if-news) > button:focus-visible {
+  outline-offset: -5px;
+}
+
 /* ─── Page content ────────────────────────────────────────────────────────── */
 
 /* Each page eases in on navigation. */
