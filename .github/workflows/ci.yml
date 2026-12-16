@@ -889,7 +889,7 @@ jobs:
   integration_prebuild:
     needs: [detect_changes]
     if: needs.detect_changes.outputs.integration_prebuild == 'true'
-    # A checkout without a published circuit archive builds the integration pairs from source.
+    # A checkout whose VK catalogue has no published archive builds three Minimum pairs from source.
     timeout-minutes: 120
     runs-on:
       ${{ github.repository == 'theinterfold/interfold' && (github.event_name != 'pull_request' ||
