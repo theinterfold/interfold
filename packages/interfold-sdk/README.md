@@ -555,6 +555,24 @@ circuit in the proof tree. A verifier MUST compare both, as field elements, to t
 `getUserDataEncryptionVkChains(preset)` returns for the bundle it trusts. Without the comparison, a
 proof from any circuit with a matching public-input shape at any level of the tree is accepted.
 
+The verifier MUST also bind the proof to the committee key of the E3 it belongs to. Public input 2
+commits to row 0 of the committee key envelope (`aggregate_pk[0]`), the key that the proof encrypts
+under. It is not the value that `getE3PublicKey(e3Id)` returns: that registry commitment covers the
+whole envelope, all rows and the relinearization key. Use
+`sdk.verifyUserDataEncryptionBinding(proof.publicInputs, committeeKey, pkCommitment)`, where
+`committeeKey` is the E3's assembled key envelope and `pkCommitment` is
+`hexToBytes(await sdk.getE3PublicKey(e3Id))`. It returns `true` only when all of these hold:
+
+1. The envelope hashes to `pkCommitment`. The DKG proof authenticated this commitment, so this
+   covers every row of the key, including row 0.
+2. Public inputs 0 and 1 equal the VK chains of the bundle.
+3. Public input 2 equals `sdk.computeEncryptionKeyCommitment(committeeKey)`, the commitment of row 0
+   of that envelope.
+
+A proof for the key of one E3 fails this check for the key of another E3. The check does not verify
+the proof. Verify the proof with its verification key, and compare public input 3 to
+`computeCiphertextCommitment` of the ciphertext.
+
 For on-chain Honk verification, compile your own UDE, app, and fold circuits for the preset and
 committee your deployment uses, emit the Solidity verifier from them, and feed them the witness from
 `encryptNumberAndGenInputs()`. The [CRISP repository](https://github.com/theinterfold/CRISP) shows
