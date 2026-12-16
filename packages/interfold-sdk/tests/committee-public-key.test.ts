@@ -29,18 +29,23 @@ function lbfvEnvelope(relinearizationKey: Uint8Array, schemaVersion = 3): Uint8A
   return encoded
 }
 
+/** The address of the `index`-th committee member (0-based); member 0 is `publisher`. */
+const memberAddress = (index: number): string => `0x${(index + 1).toString(16).padStart(40, '0')}`
+const committeeOf = (size: number): string[] => Array.from({ length: size }, (_, index) => memberAddress(index))
+
 function eventsFor(
   bytes: Uint8Array,
   candidateHash = keccak256(bytes),
   e3Id = 7n,
   publisherAddress = publisher,
+  committee = nodes,
 ): CommitteePublicKeyChunkPublishedData[] {
   const chunkCount = Math.ceil(bytes.length / MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES)
   return Array.from({ length: chunkCount }, (_, chunkIndex) => ({
     e3Id,
     publisher: publisherAddress,
     candidateHash,
-    nodes,
+    nodes: committee,
     pkCommitment,
     chunkIndex,
     chunkCount,
@@ -140,11 +145,12 @@ describe('CommitteePublicKeyAssembler', () => {
     expect(assembler.add(second)).toBeUndefined()
   })
 
-  it('limits candidate assemblies for one E3', () => {
+  it('limits the candidates of one E3 to its committee size', () => {
     const bytes = new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES + 1).fill(7)
-    const [firstA, secondA] = eventsFor(bytes)
-    const [firstB, secondB] = eventsFor(bytes, keccak256(bytes), 7n, '0x2222222222222222222222222222222222222222')
-    const assembler = new CommitteePublicKeyAssembler(128, 64 * 1024 * 1024, 1)
+    const committee = committeeOf(1)
+    const [firstA, secondA] = eventsFor(bytes, keccak256(bytes), 7n, memberAddress(0), committee)
+    const [firstB, secondB] = eventsFor(bytes, keccak256(bytes), 7n, '0x2222222222222222222222222222222222222222', committee)
+    const assembler = new CommitteePublicKeyAssembler()
 
     expect(assembler.add(firstA)).toBeUndefined()
     expect(assembler.add(firstB)).toBeUndefined()
@@ -153,10 +159,29 @@ describe('CommitteePublicKeyAssembler', () => {
     expect(assembler.bufferedByteLength).toBe(0)
   })
 
+  it('recovers a complete key from a late publisher of a 45-member committee', () => {
+    const bytes = new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES + 1).fill(7)
+    const committee = committeeOf(45)
+    const assembler = new CommitteePublicKeyAssembler()
+
+    // 20 members, more than the largest l-BFV committee (19), leave a partial stream first.
+    for (let member = 0; member < 20; member += 1) {
+      const wrong = new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES + 1).fill(member + 10)
+      const [partial] = eventsFor(wrong, keccak256(wrong), 7n, memberAddress(member), committee)
+      expect(assembler.add(partial)).toBeUndefined()
+    }
+
+    const [first, second] = eventsFor(bytes, keccak256(bytes), 7n, memberAddress(44), committee)
+    expect(assembler.add(first)).toBeUndefined()
+    const result = assembler.add(second)
+    expect(result?.publicKey).toEqual(bytes)
+    expect(result?.nodes).toEqual(committee)
+  })
+
   it('bounds partial assembly bytes and releases them on clear', () => {
     const totalLength = MAX_COMMITTEE_PUBLIC_KEY_BYTES
     const chunkCount = Math.ceil(totalLength / MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES)
-    const assembler = new CommitteePublicKeyAssembler(128, MAX_COMMITTEE_PUBLIC_KEY_BYTES, 3)
+    const assembler = new CommitteePublicKeyAssembler(128, MAX_COMMITTEE_PUBLIC_KEY_BYTES)
     const event = (chunkIndex: number, publisherAddress: string): CommitteePublicKeyChunkPublishedData => {
       const remaining = totalLength - chunkIndex * MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES
       const chunkLength = Math.min(remaining, MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES)
@@ -193,7 +218,7 @@ describe('CommitteePublicKeyAssembler', () => {
 
   it('does not poison a candidate when the buffer is full, and evicts older E3s to make room', () => {
     const partial = new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_BYTES).fill(6)
-    const assembler = new CommitteePublicKeyAssembler(128, MAX_COMMITTEE_PUBLIC_KEY_BYTES, 3)
+    const assembler = new CommitteePublicKeyAssembler(128, MAX_COMMITTEE_PUBLIC_KEY_BYTES)
 
     // Fill the buffer to within one chunk of the cap with an old E3's partial candidate.
     for (const event of eventsFor(partial, keccak256(partial), 7n).slice(0, -1)) assembler.add(event)
@@ -215,7 +240,7 @@ describe('CommitteePublicKeyAssembler', () => {
     const otherBytes = new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES + 1).fill(5)
     const [otherFirst] = eventsFor(otherBytes, keccak256(otherBytes), 7n, otherPublisher)
     const partial = new Uint8Array(MAX_COMMITTEE_PUBLIC_KEY_BYTES).fill(6)
-    const assembler = new CommitteePublicKeyAssembler(128, MAX_COMMITTEE_PUBLIC_KEY_BYTES, 3)
+    const assembler = new CommitteePublicKeyAssembler(128, MAX_COMMITTEE_PUBLIC_KEY_BYTES)
     const events = eventsFor(partial, keccak256(partial), 7n)
 
     expect(assembler.add(otherFirst) === undefined).toBe(true)
