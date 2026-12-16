@@ -1551,11 +1551,15 @@ impl Node {
 
     /// The node read the chain to its head. It hears its peers from now on, so a wait that counts
     /// on hearing them counts from here.
-    fn caught_up(&mut self, now: UnixSecs) {
+    /// The chain read to its head. The answers that came while the node was behind rank now, after
+    /// every fact the chain logged and before the deadline pass gives a read still unanswered its
+    /// fallback: where tickets are few, a seat the chain confirmed goes first.
+    fn caught_up(&mut self, now: UnixSecs) -> Vec<Effect> {
         self.behind = false;
         for state in self.e3s.values_mut() {
             state.caught_up(now);
         }
+        self.rank_held_answers(now)
     }
 
     /// Everything time decides, in one place: each step runs it before its input, and again after
@@ -1639,14 +1643,15 @@ impl Machine for Node {
     fn step(&mut self, now: UnixSecs, input: Input) -> Vec<Effect> {
         // The operator's setting holds from its own step on, so the deadlines it passes take no E3
         // for a node that starts to drain; the catch-up passes its own deadlines.
+        let mut effects = Vec::new();
         match input {
             Input::Drain(draining) => self.draining = draining,
             Input::Behind => self.behind = true,
-            Input::CaughtUp => self.caught_up(now),
+            Input::CaughtUp => effects = self.caught_up(now),
             _ => {}
         }
         // Checks are counted as they go out: the input may complete the E3, which must see them.
-        let mut effects = self.pass_deadlines(now);
+        effects.extend(self.pass_deadlines(now));
         let applied = match input {
             Input::Chain(event) => self.apply_chain(now, event),
             Input::Announced(message) => self.apply_announced(now, message),
@@ -1663,8 +1668,7 @@ impl Machine for Node {
                 Some(state) => state.fetched(now, fetched.blob),
                 None => Vec::new(),
             },
-            Input::Tick | Input::Behind => Vec::new(),
-            Input::CaughtUp => self.rank_held_answers(now),
+            Input::Tick | Input::Behind | Input::CaughtUp => Vec::new(),
             Input::Eligibility(answer) => self.apply_eligibility(now, answer),
             Input::Drain(draining) => match draining {
                 true => Vec::new(),
@@ -2250,6 +2254,33 @@ mod tests {
         assert!(submissions(&node.step(9, Input::CaughtUp))
             .iter()
             .any(ticket));
+    }
+
+    /// Where tickets are few, a seat the chain confirmed while the node caught up goes first: the
+    /// catch-up ranks with the held answer before its deadline pass gives a read still unanswered
+    /// its fallback.
+    #[test]
+    fn a_confirmed_answer_ranks_before_an_unanswered_read_at_the_catch_up() {
+        let mut node = node();
+        registered(&mut node, &[1, 2, ME], 1);
+        node.step(1, capped_requested_at(1, e3(2), 1));
+        node.step(2, capped_requested_at(2, e3(1), 1));
+        node.step(5, seed_ready(5, e3(2), 42, 100));
+        node.step(6, seed_ready(6, e3(1), 42, 100));
+        node.step(7, Input::Behind);
+        node.step(8, confirmed(&[1, ME]));
+        let tickets: Vec<E3Id> = node
+            .step(30, Input::CaughtUp)
+            .iter()
+            .filter_map(|effect| match effect {
+                Effect::Submit(Submission {
+                    e3,
+                    transaction: Transaction::SubmitTicket { .. },
+                }) => Some(*e3),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tickets, [e3(1)]);
     }
 
     /// A draining node takes no new E3: no ticket, and no eligibility read for one.
