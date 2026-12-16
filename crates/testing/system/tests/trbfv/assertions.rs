@@ -16,7 +16,6 @@ use e3_bfv_client::decode_bytes_to_vec_u64;
 use e3_events::{prelude::*, EventSource, InterfoldEvent, InterfoldEventData};
 use e3_sdk::evm::contracts::{E3Stage, Interfold};
 use e3_utils::utility_types::ArcBytes;
-use fhe::bfv::BfvParameters;
 
 pub(super) fn check_finalization(stage: u8) -> anyhow::Result<()> {
     // A live node can publish the key before this read. Only the driver submits ciphertext.
@@ -193,34 +192,23 @@ fn check_plaintext(observed: &Observations) {
         VOTES_PER_VOTER,
         "PlaintextAggregated must carry one decryption proof per tally"
     );
-    check_tally(
-        &observed.params,
-        &observed.plaintext.decrypted_output,
-        &observed.votes,
-    );
+    check_tally(&observed.plaintext.decrypted_output, &observed.expected);
 }
 
-/// The decrypted tallies must equal the sum of every voter's votes.
-fn check_tally(params: &BfvParameters, decrypted: &[ArcBytes], votes: &[Vec<u64>]) {
+/// The decrypted outputs must equal the values the workload expects.
+fn check_tally(decrypted: &[ArcBytes], expected: &[u64]) {
     let results: Vec<u64> = decrypted
         .iter()
         .map(|a| decode_bytes_to_vec_u64(&a.extract_bytes()).expect("error decoding bytes"))
         .map(|r| *r.first().unwrap())
         .collect();
-    let plaintext_modulus = params.plaintext();
-    let mut expected_result = [0u64; VOTES_PER_VOTER];
-    for vals in votes {
-        for (expected, vote) in expected_result.iter_mut().zip(vals) {
-            *expected = (*expected + vote) % plaintext_modulus;
-        }
-    }
     assert_eq!(
         results.as_slice(),
-        expected_result.as_slice(),
-        "Threshold decryption must return every expected tally"
+        expected,
+        "Threshold decryption must return every expected output"
     );
-    for (i, (res, exp)) in results.iter().zip(expected_result.iter()).enumerate() {
-        println!("Tally {i} result = {res} / {exp}");
+    for (i, (res, exp)) in results.iter().zip(expected).enumerate() {
+        println!("Output {i} result = {res} / {exp}");
     }
 }
 
