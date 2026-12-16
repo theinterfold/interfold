@@ -19,23 +19,29 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// The joins, C5 and publication proofs run outside the actors, after their DKG window opens. They
+/// took about 2h15m for secure Medium and 3h35m for degree-64 Medium on a loaded host. With the
+/// fixture's default two hours, the designated Medium actors then emitted no C6.
+const X3_ACTOR_DKG_WINDOW_SECS: u64 = 24 * 60 * 60;
+
+/// An owner that skips its contribution emits nothing. Fail with its ID before the whole flow
+/// timeout; a secure Medium C6 takes a few minutes.
+const C6_WAIT: Duration = Duration::from_secs(60 * 60);
+
 pub(in super::super::super) async fn x3_actor_request(
     committee: CiphernodesCommitteeSize,
 ) -> Result<()> {
     let shape = committee.values();
-    ensure!(matches!(
-        committee,
-        CiphernodesCommitteeSize::Minimum | CiphernodesCommitteeSize::Micro
-    ));
     let profile = x3_test_profile(BfvProfile::SyncDecX3Secure8192)?;
     let plaintext_timeout = benchmark::plaintext_flow_timeout()?;
     let mut timings = Timings::default();
     let build = Instant::now();
-    let (_work, prover) = request_prover(
-        profile,
-        committee,
-        &CircuitName::synchronized_definitions().collect::<Vec<_>>(),
-    )?;
+    // Small and Medium DKG trees add the C3 group that the generic definition list omits.
+    let circuits: Vec<_> = CircuitName::synchronized_dkg(committee)
+        .into_iter()
+        .chain(CircuitName::SYNCHRONIZED_DECRYPTION)
+        .collect();
+    let (_work, prover) = request_prover(profile, committee, &circuits)?;
     let actor_start = Instant::now();
     timings.record(
         "Private circuit compilation and VK generation",
@@ -69,13 +75,14 @@ pub(in super::super::super) async fn x3_actor_request(
         task_scope: format!("{committee}-x3"),
         timing: Arc::new(|_| Box::pin(async { Ok((7200, 1)) })),
     };
-    let setup = Setup::for_request(
+    let mut setup = Setup::for_request(
         ciphers,
         controller,
         Configs::for_profile(profile, committee)?,
         id.clone(),
         signers,
     )?;
+    setup.dkg_window_secs = X3_ACTOR_DKG_WINDOW_SECS;
     timings.record(
         "Prepare committee and native DKG material",
         actor_start.elapsed(),
@@ -154,9 +161,13 @@ async fn signed_dkg(
     let leaves_start = Instant::now();
     let id = setup.selected[0].e3_id.clone();
     // Non-prefix availability is an input to DKG. Decryption learns its owners only from the
-    // confirmed publication, not this availability schedule.
-    let available = (0..setup.selected.len() as u64)
+    // confirmed publication, not this availability schedule. Even IDs come first; Small and
+    // Medium need some odd IDs to reach H, so their T+1 owners are a strict prefix of H.
+    let n = setup.selected.len() as u64;
+    let available = (0..n)
         .step_by(2)
+        .chain((1..n).step_by(2))
+        .take(setup.config.committee.values().h)
         .collect::<BTreeSet<_>>();
     ensure!(available.len() == setup.config.committee.values().h);
     let inputs = dealer_artifacts(&mut setup, Some(&rt.prover), &available)?;
@@ -371,8 +382,9 @@ async fn decrypt_sum(
         let signed = node.bus.wait_for(EventType::DecryptionshareCreated);
         node.actor.send(opening.clone()).await?;
         node.actor.send(DriveDefinition).await??;
-        let event = signed
+        let event = actix::clock::timeout(C6_WAIT, signed)
             .await
+            .with_context(|| format!("owner {owner} emitted no C6 within {C6_WAIT:?}"))?
             .with_context(|| format!("waiting for owner {owner} C6"))?;
         let InterfoldEventData::DecryptionshareCreated(bundle) = event.into_data() else {
             anyhow::bail!("missing C6 for owner {owner}");

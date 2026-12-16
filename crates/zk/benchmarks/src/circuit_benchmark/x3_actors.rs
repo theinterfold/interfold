@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! The Minimum and Micro x3 actor tests build their own pinned circuits below request admission.
+//! The x3 actor tests build their own pinned circuits below request admission.
 
 use super::{
     artifacts, new_output, protocol,
@@ -23,12 +23,8 @@ pub(super) fn execute(root: &Path, options: &Options, profile: BfvProfile) -> Re
     let committee: CiphernodesCommitteeSize =
         options.committee.as_deref().unwrap_or("minimum").parse()?;
     ensure!(
-        options.command == "protocol"
-            && matches!(
-                committee,
-                CiphernodesCommitteeSize::Minimum | CiphernodesCommitteeSize::Micro
-            ),
-        "{profile} supports protocol --committee minimum or micro (local actors)"
+        options.command == "protocol",
+        "{profile} supports only protocol (local actors)"
     );
     ensure!(
         options.input.is_none()
