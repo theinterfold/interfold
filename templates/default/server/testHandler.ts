@@ -19,6 +19,8 @@ export async function handleTestInteraction() {
       encryptionSchemeId: process.env.ENCRYPTION_SCHEME_ID ?? `0x${'00'.repeat(32)}`,
       committeePublicKeyHash: process.env.COMMITTEE_PUBLIC_KEY_HASH ?? `0x${'00'.repeat(32)}`,
     },
+    // The test payload runs a trBFV E3, which needs no committee key beyond its hash.
+    process.env.COMMITTEE_PUBLIC_KEY ?? '0x',
     params,
     ciphertextInputs,
   )
