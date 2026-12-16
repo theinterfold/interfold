@@ -410,6 +410,8 @@ proven `pkCommitment` before using it for encryption.
 > publisher, and any single committee member can publish a key of its own. Only
 > `sdk.validatePublicKeyCommitment(publicKey, pkCommitment)` proves that the key is the one the
 > committee generated. The assembler does not run this check. Never encrypt to a key that fails it.
+> When a key fails the check, keep passing events to `add`: another publisher can still complete the
+> correct key.
 
 ```typescript
 import { hexToBytes } from 'viem'
@@ -440,19 +442,29 @@ await sdk.onInterfoldEvent(
 
 The assembler bounds its memory with two limits. Each is a constructor parameter, in this order:
 
-| Limit          | Default                                             | Meaning                                                                                                                                                                                                                                                   |
-| -------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tracked E3s    | `DEFAULT_MAX_TRACKED_COMMITTEE_KEYS` (128)          | The least recently used E3 is evicted first.                                                                                                                                                                                                              |
-| Buffered bytes | `DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES` (64 MiB) | Chunk bytes held in incomplete keys. At least `MAX_COMMITTEE_PUBLIC_KEY_BYTES` (16 MiB). A full buffer evicts older E3s first, then candidates of the same E3 that hold fewer bytes, then drops the incoming chunk without marking the candidate invalid. |
+| Limit          | Default                                             | Meaning                                                                                                                                                                                                          |
+| -------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tracked E3s    | `DEFAULT_MAX_TRACKED_COMMITTEE_KEYS` (128)          | The least recently used E3 is evicted first.                                                                                                                                                                     |
+| Buffered bytes | `DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES` (64 MiB) | Bytes of the distinct chunks held in incomplete keys. At least `MAX_COMMITTEE_PUBLIC_KEY_BYTES` (16 MiB). A chunk that many publishers sent with the same bytes counts once. When the buffer is full, see below. |
 
 The assembler keeps one candidate per publisher. It tracks at most as many candidates for an E3 as
 the E3 has committee members: the `nodes` list that every chunk event carries. The limit is not
 configurable. It fits a 19-member l-BFV committee and a 45-member trBFV committee.
 
-When several publishers stream the same key at once and the buffer is full, the assembler keeps the
-candidate that holds the most bytes (the one that started first, on a tie) and evicts the candidates
-that hold fewer. At least one candidate can always finish, because the buffer holds at least one
-complete key.
+Each publisher has its own assembly. Publishers of one E3 that send the same bytes for a chunk of
+the same candidate share one stored copy. Honest publishers all stream the same key, so they cost
+one copy, not one copy each. A publisher that claims a candidate hash but sends other bytes gets its
+own copy and fails its own hash check. It does not change the assemblies of the other publishers.
+
+When the buffer is full, the assembler evicts the least recently used other E3s first. Then it
+evicts assemblies of the same E3 that rank lower than the assembly that needs room. An assembly
+ranks by its support, the number of publishers that chose the same candidate hash. An assembly with
+less support ranks lower. With equal support, an assembly with fewer bytes ranks lower, then an
+assembly that started later. An assembly never evicts one that ranks higher, so a publisher that
+streams fast cannot push out a key that more publishers back. If no room is possible, the assembler
+drops the incoming chunk without marking its candidate invalid. An evicted honest assembly can
+recover, because each later honest publisher streams the whole key. At least one candidate can
+always finish, because the buffer holds at least one complete key.
 
 `bufferedByteLength` reports the bytes currently held. `clear(e3Id)` releases an E3 and makes the
 assembler ignore its later chunks, so other publishers' chunks of the same key are not buffered
