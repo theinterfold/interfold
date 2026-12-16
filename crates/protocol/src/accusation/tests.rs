@@ -386,7 +386,15 @@ mod cases {
         let mut node = member(ME);
         node.step(NOW, expel());
         assert!(!signs(&node.step(NOW, key_failed(e3(1), 1, data_hash(1)))));
-        node.step(NOW, accusation(2, NOW, 1));
+        assert!(!accuses(&node), "it opens no window of its own");
+
+        let mut node = member(ME);
+        let effects = node.step(NOW, accusation(2, NOW, 1));
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Run(job) if matches!(job.work, Work::Accusation(_))
+        )));
+        node.step(NOW, expel());
         assert!(
             !signs(&node.step(NOW, verified(true))),
             "an accusation's proof"
@@ -1183,11 +1191,11 @@ mod cases {
         chain(block, complete)
     }
 
-    /// The chain's expulsion of the member an accusation names frees the accuser's slot at once:
-    /// the old try is no longer owed, the accuser's next accusation is fetched, and the dead fetch
-    /// keeps no completed E3. The expulsion of a sender frees its slots the same way.
+    /// The chain's expulsion of an accuser frees the slots of its accusations at once, and drops
+    /// its next ones. The expulsion of the member an accusation names frees nothing: the contract
+    /// still takes a slash about it.
     #[test]
-    fn an_expulsion_frees_the_fetch_slots_of_the_member_s_accusations() {
+    fn an_expulsion_frees_the_fetch_slots_of_the_accuser_s_accusations() {
         let expel = |block: u64, member: u64| {
             chain(
                 block,
@@ -1205,23 +1213,46 @@ mod cases {
         node.step(NOW, fetch_failed(&failed));
         let sender = fetch(&mut node, &accuse(4, 2));
         assert!(node.owes(&first) && node.owes(&failing) && node.owes(&sender));
-        assert_eq!(node.classify(NOW, &accuse(2, 3)), Classified::Drop);
         assert_eq!(node.classify(NOW, &accuse(3, 2)), Classified::Drop);
 
         node.step(NOW + 1, expel(20, 1));
-        assert!(!node.owes(&first) && !node.owes(&failing));
-        assert_eq!(node.classify(NOW + 1, &accuse(3, 2)), Classified::Fetch);
-        let replacement = fetch(&mut node, &accuse(2, 3));
-        assert!(node.owes(&replacement) && !node.owes(&first));
-        assert!(node.owes(&sender));
+        assert!(node.owes(&first) && node.owes(&failing));
+        assert_eq!(node.classify(NOW + 1, &accuse(3, 2)), Classified::Drop);
         node.step(NOW + 1, expel(21, 4));
         assert!(!node.owes(&sender));
+        assert_eq!(node.classify(NOW + 1, &accuse(4, 3)), Classified::Drop);
+    }
 
-        node.step(NOW + 2, Input::Peer(accuse(2, 3)));
-        node.step(NOW + 2, checked(proof(3), false, data_hash(3)));
-        node.step(NOW + 2, completed(22));
-        node.step(NOW + 3, Input::Tick);
-        assert!(node.e3(&e3(1)).is_none(), "no live fetch keeps it");
+    /// The chain expelling a member for one proof leaves the windows that accuse it of another:
+    /// the contract takes one slash per proof type about any member of the committee, and only its
+    /// voters must be live.
+    #[test]
+    fn an_expelled_member_s_other_accusations_still_slash() {
+        // Operator 33 sorts before this node, so it submits first and this node waits its turn.
+        assert!(address(33) < address(ME));
+        let mut node = member_of(ME, &[1, 2, 33]);
+        node.step(NOW, accusation(33, NOW, 1));
+        let effects = node.step(NOW, verified(true));
+        assert!(slashes(&node.step(NOW, sign(ME, signing(&effects)))).is_empty());
+        let expelled = ChainFact::MemberExpelled {
+            e3: e3(1),
+            member: address(1),
+        };
+        node.step(NOW + 10, chain(20, expelled.clone()));
+        assert_eq!(
+            slashes(&node.step(NOW + 30, Input::Tick)),
+            [(address(1), 2)]
+        );
+
+        let mut node = member(ME);
+        node.step(NOW, chain(20, expelled));
+        let effects = node.step(NOW, key_failed(e3(1), 1, data_hash(1)));
+        assert!(
+            effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::Sign(_))),
+            "this node's own check still accuses it"
+        );
     }
 
     /// A proof this node's check found to hold is no evidence: once the window it was for closes,

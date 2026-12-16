@@ -146,8 +146,9 @@ impl Accusations {
     }
 
     /// This node's check found that `proof`, which `accused` signed, fails. The node accuses the
-    /// signer of each proof type once, in a window that starts now. Another member that accused
-    /// in the same second opened the same window, and this node joins it.
+    /// signer of each proof type once, in a window that starts now, while it is a member itself:
+    /// the verdict stays either way, for the accusations of others. Another member that accused in
+    /// the same second opened the same window, and this node joins it.
     pub(crate) fn accuse(
         &mut self,
         now: UnixSecs,
@@ -171,7 +172,8 @@ impl Accusations {
         };
         if self.validity == 0
             || accused == self.me
-            || !self.is_member(accused)
+            || !self.accusable(accused)
+            || !self.is_member(self.me)
             || !self.opened.insert((self.me, id))
         {
             return Vec::new();
@@ -182,8 +184,8 @@ impl Accusations {
         self.found(ballot, proof).into_iter().collect()
     }
 
-    /// Whether to take `message` from `sender`, which costs a journal entry: both it and the
-    /// accused are live members, the accused signed the proof, and the vote is the sender's and
+    /// Whether to take `message` from `sender`, which costs a journal entry: it is a live member,
+    /// the accused is on the committee, the accused signed the proof, and the vote is the sender's and
     /// counts. An accusation opens a window if the sender has not opened one for that accusation
     /// and this node's check did not rule the proof out; one for a window that is already open is
     /// one more vote in it, and one more proof to check.
@@ -224,8 +226,8 @@ impl Accusations {
 
     /// Whether a message like `message` from `sender` still counts here, whatever its signatures
     /// and its time: what a fetch of its proof is for. An accusation stops counting once its
-    /// sender or accused is expelled, or once this node's check rules its proof out before a
-    /// window for it opens.
+    /// sender is expelled, or once this node's check rules its proof out before a window for it
+    /// opens.
     pub(crate) fn wants(&self, sender: Address, message: &AccusationMessage) -> bool {
         let ballot = message.ballot();
         let votes = self.validity != 0 && self.is_member(sender);
@@ -244,7 +246,7 @@ impl Accusations {
                                 && !self.ruled_out(*proof_type, &proof.proof, ballot.data_hash)
                         }
                     };
-                    sender != *accused && self.is_member(*accused) && opens_or_joins
+                    sender != *accused && self.accusable(*accused) && opens_or_joins
                 }
                 AccusationMessage::Vote(_) => match self.cases.get(&ballot) {
                     Some(case) => case.accused != sender && !case.votes.contains_key(&sender),
@@ -543,12 +545,12 @@ impl Accusations {
         submissions.chain(windows).min()
     }
 
-    /// The chain expelled `member`: its accusations end, and its votes no longer count. The
-    /// contract rejects a slash that names an expelled voter, so a window that lost the member's
-    /// vote goes again with the votes left, once H members voted, even if this node sent it.
+    /// The chain expelled `member`: its votes no longer count. The contract rejects a slash that
+    /// names an expelled voter, so a window that lost the member's vote goes again with the votes
+    /// left, once H members voted, even if this node sent it. The windows that accuse the member
+    /// stay: the contract still takes a slash about each other proof type of its.
     pub(crate) fn expel(&mut self, now: UnixSecs, member: Address) -> Vec<Effect> {
         self.expelled.insert(member);
-        self.cases.retain(|_, case| case.accused != member);
         let mut rearmed = Vec::new();
         for (ballot, case) in &mut self.cases {
             if case.votes.remove(&member).is_some() {
@@ -620,6 +622,12 @@ impl Accusations {
             .map(|(ballot, _)| self.closes(ballot))
             .max()
             .unwrap_or(0)
+    }
+
+    /// Whether a slash can name `member`: it is on the committee, also once the chain expelled it.
+    /// The contract takes one slash per proof type about any member; only its voters must be live.
+    fn accusable(&self, member: Address) -> bool {
+        self.members.contains(&member)
     }
 
     /// Whether `member` can vote: it is on the committee, and the chain has not expelled it.
