@@ -1126,20 +1126,31 @@ mod cases {
 
     /// Operator `accuser`'s accusation of operator `accused`'s key, with the accused's own proof.
     fn accuse(accuser: u64, accused: u64) -> PeerMessage {
+        accuse_of(accuser, accused, ProofType::C0PkBfv)
+    }
+
+    /// `accuser`'s accusation of `accused`'s signed proof of `proof_type`.
+    fn accuse_of(accuser: u64, accused: u64, proof_type: ProofType) -> PeerMessage {
         let vote = Vote {
             e3: e3(1),
-            accusation_id: accusation_id(e3(1), address(accused), ProofType::C0PkBfv),
+            accusation_id: accusation_id(e3(1), address(accused), proof_type),
             voter: address(accuser),
             data_hash: data_hash(accused),
             issued_at: NOW,
             deadline: NOW + VALIDITY,
         };
+        let proof = proof(accused as u8);
+        let hash = proof.payload_signing_hash(e3(1), proof_type);
+        let proof = SignedProof {
+            signature: signature(accused, hash),
+            proof,
+        };
         peer_message(from(
             accuser,
             AccusationMessage::Accuse {
                 accused: address(accused),
-                proof_type: ProofType::C0PkBfv,
-                proof: signed_key(accused),
+                proof_type,
+                proof,
                 vote: signed_vote(accuser, vote),
             },
         ))
@@ -1204,7 +1215,8 @@ mod cases {
     }
 
     /// Each of a sender's accusations has a slot of its own: a failed fetch of one, which waits
-    /// for its re-send, holds up none of the sender's others, as an accusation of another member.
+    /// for its re-send, holds up none of the sender's others, as an accusation of another member,
+    /// or of the same member's proof of another type.
     #[test]
     fn a_failed_fetch_of_an_accusation_holds_up_none_of_its_sender_s_others() {
         let mut node = member_of(ME, &[1, 2, 3, 4]);
@@ -1213,6 +1225,8 @@ mod cases {
         node.step(NOW, fetch_failed(&failed));
         let other = fetch(&mut node, &accuse(3, 2));
         assert!(node.owes(&other));
+        let other_type = fetch(&mut node, &accuse_of(3, 1, ProofType::C1PkGeneration));
+        assert!(node.owes(&other_type));
         assert_eq!(
             node.classify(NOW, &failed),
             Classified::Fetch,
