@@ -225,19 +225,21 @@ The host also ran unrelated low-priority fuzzing and, at times, another of these
 timings as single observations, not latency bounds. Peak RSS is the `/usr/bin/time` maximum for the
 whole test process tree.
 
-| Run                                                                        | Source | Compile + keys | C0–C4 leaves | Joins, C5 and publication | Ciphertext → plaintext | Actor run | Peak RSS |
-| -------------------------------------------------------------------------- | ------ | -------------: | -----------: | ------------------------: | ---------------------: | --------: | -------: |
-| [Minimum, degree 64](results_x3_insecure_minimum/integration_summary.json) | #2620  |           41 s |         13 s |                      88 s |                   10 s |     111 s | 10.8 GiB |
-| [Small, degree 64](results_x3_insecure_small/integration_summary.json)     | #2620  |          107 s |        563 s |                   5,588 s |                   96 s |   6,254 s | 23.5 GiB |
-| [Medium, degree 64](results_x3_insecure_medium/integration_summary.json)   | #2620  |          257 s |      5,675 s |                  12,320 s |                   67 s |  18,073 s | 44.1 GiB |
-| [Small, secure 8192](results_x3_secure_small/integration_summary.json)     | patch  |        4,124 s |     13,376 s |                   1,361 s |                  524 s |  15,414 s | 50.7 GiB |
-| [Medium, secure 8192](results_x3_secure_medium/integration_summary.json)   | patch  |        6,019 s |     57,755 s |                   6,372 s |                2,154 s |  67,131 s | 87.9 GiB |
+| Run                                                                        | Source  | Compile + keys | C0–C4 leaves | Joins, C5 and publication | Ciphertext → plaintext | Actor run | Peak RSS |
+| -------------------------------------------------------------------------- | ------- | -------------: | -----------: | ------------------------: | ---------------------: | --------: | -------: |
+| [Minimum, degree 64](results_x3_insecure_minimum/integration_summary.json) | #2620   |           41 s |         13 s |                      88 s |                   10 s |     111 s | 10.8 GiB |
+| [Small, degree 64](results_x3_insecure_small/integration_summary.json)     | #2620   |          107 s |        563 s |                   5,588 s |                   96 s |   6,254 s | 23.5 GiB |
+| [Medium, degree 64](results_x3_insecure_medium/integration_summary.json)   | #2620   |          257 s |      5,675 s |                  12,320 s |                   67 s |  18,073 s | 44.1 GiB |
+| [Small, secure 8192](results_x3_secure_small/integration_summary.json)     | patch A |        4,124 s |     13,376 s |                   1,361 s |                  524 s |  15,414 s | 50.7 GiB |
+| [Medium, secure 8192](results_x3_secure_medium/integration_summary.json)   | patch B |        6,019 s |     57,755 s |                   6,372 s |                2,154 s |  67,131 s | 87.9 GiB |
 
 "Actor run" starts after compilation and includes checks and shutdown; the columns overlap it and
-must not be added. "#2620" ran that branch at `fed5e03da`. "Patch" ran an equivalent local change at
-`dd2f75745`, the #2617 head, with diagnostic logging and a 48h DKG window in place of #2620's 24h.
-Degree-64 Small on #2620 ran alongside both Medium runs, and its joins took longer than secure
-Small's. These runs do not isolate the effect of contention.
+must not be added. "#2620" ran that branch at `fed5e03da`. Both patches were local changes at
+`dd2f75745`, the #2617 head. Patch A allowed Small and Medium, compiled the C3 group and used the H
+roster from #2620, but kept the fixture's 2h DKG window; secure Small's joins finished within it.
+Patch B added diagnostic logging and a 48h window. Secure Small overlapped degree-64 runs on patch
+A. Degree-64 Small on #2620 overlapped degree-64 Medium on #2620 and secure Medium, and its joins
+took longer than secure Small's. These runs do not isolate the effect of contention.
 
 The joins, C5 and publication proofs run outside the actors after their DKG window opens. With the
 previous fixed 2h window, neither Medium profile emitted a C6: degree-64 Medium hit its plaintext
