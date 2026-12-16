@@ -8,6 +8,7 @@ use ark_bn254::Fr;
 use ark_ff::{BigInteger, PrimeField};
 use e3_bfv_client::client::{
     bfv_encrypt, bfv_verifiable_encrypt, compute_ct_commitment as _compute_ct_commitment,
+    compute_encryption_key_commitment as _compute_encryption_key_commitment,
     compute_pk_commitment as _compute_pk_commitment, generate_public_key as _generate_public_key,
 };
 use e3_fhe_params::{BfvParamSet, BfvPreset};
@@ -78,6 +79,32 @@ pub fn compute_pk_commitment(
 ) -> Result<Vec<u8>, JsValue> {
     let commitment = _compute_pk_commitment(public_key, degree, plaintext_modulus, moduli)
         .map_err(|e| JsValue::from_str(&format!("{}", e)))?;
+    Ok(commitment.to_vec())
+}
+
+/// Compute the commitment of the key that a user-data encryption proof encrypts under.
+///
+/// The proof outputs this value as its public-key commitment (public input 2 of an l-BFV proof).
+/// For a plain BFV key it equals `compute_pk_commitment`. For an l-BFV key envelope it commits to
+/// the component-0 encryption key (row 0), not to the whole envelope as `compute_pk_commitment`
+/// does. Authenticate the envelope against the registry commitment before you trust this value.
+///
+/// # Arguments
+///
+/// * `public_key` - A plain BFV public key or an l-BFV key envelope
+///
+/// # Returns
+/// Returns a `Result<Vec<u8>, JsValue>` containing the 32-byte commitment and any errors.
+#[wasm_bindgen]
+pub fn compute_encryption_key_commitment(
+    public_key: Vec<u8>,
+    degree: usize,
+    plaintext_modulus: u64,
+    moduli: Vec<u64>,
+) -> Result<Vec<u8>, JsValue> {
+    let commitment =
+        _compute_encryption_key_commitment(public_key, degree, plaintext_modulus, moduli)
+            .map_err(|e| JsValue::from_str(&format!("{}", e)))?;
     Ok(commitment.to_vec())
 }
 

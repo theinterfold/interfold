@@ -24,6 +24,7 @@ import {
   getThresholdBfvParamsSet,
   generatePublicKey,
   computeCiphertextCommitment,
+  computeEncryptionKeyCommitment,
   computePublicKeyCommitment,
   encryptNumber,
   encryptVector,
@@ -31,6 +32,7 @@ import {
   encryptNumberAndGenProof,
   encryptVectorAndGenInputs,
   encryptVectorAndGenProof,
+  verifyUserDataEncryptionBinding,
 } from './crypto/encrypt'
 import { ThresholdBfvParamsPresetNames } from './crypto/types'
 import { SDKError, isValidAddress } from './utils'
@@ -124,6 +126,29 @@ export class InterfoldSDK {
     return (
       actualCommitment.length === expectedCommitment.length && actualCommitment.every((byte, index) => byte === expectedCommitment[index])
     )
+  }
+
+  /**
+   * Compute the commitment of the key that a user-data encryption proof encrypts under, which the
+   * proof outputs as its public-key commitment. For an l-BFV key envelope it is the commitment of row 0
+   * of the committee key, not the whole-envelope commitment that `computePublicKeyCommitment` returns.
+   */
+  public async computeEncryptionKeyCommitment(publicKey: Uint8Array): Promise<Uint8Array> {
+    return computeEncryptionKeyCommitment(publicKey, this.thresholdBfvParamsPresetName)
+  }
+
+  /**
+   * Check that an l-BFV user-data encryption proof is bound to the committee key of one E3: the key
+   * envelope matches the registry commitment (`getE3PublicKey(e3Id)`), the VK chains match the bundle,
+   * and the proof's public-key commitment is the commitment of row 0 of that envelope. Pass the
+   * proof's `publicInputs`. See `verifyUserDataEncryptionBinding` for the exact checks.
+   */
+  public async verifyUserDataEncryptionBinding(
+    publicInputs: readonly string[],
+    committeeKey: Uint8Array,
+    pkCommitment: Uint8Array,
+  ): Promise<boolean> {
+    return verifyUserDataEncryptionBinding(publicInputs, committeeKey, pkCommitment, this.thresholdBfvParamsPresetName)
   }
 
   public async encryptNumber(data: bigint, publicKey: Uint8Array): Promise<Uint8Array> {

@@ -8,6 +8,7 @@ export {
   getThresholdBfvParamsSet,
   generatePublicKey,
   computeCiphertextCommitment,
+  computeEncryptionKeyCommitment,
   computePublicKeyCommitment,
   encryptNumber,
   encryptVector,
@@ -15,6 +16,7 @@ export {
   encryptNumberAndGenProof,
   encryptVectorAndGenInputs,
   encryptVectorAndGenProof,
+  verifyUserDataEncryptionBinding,
 } from './encrypt'
 
 export { generateProof, getUserDataEncryptionVkChains } from './user-data-encryption'

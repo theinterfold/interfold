@@ -25,6 +25,7 @@ export {
   getThresholdBfvParamsSet,
   generatePublicKey,
   computeCiphertextCommitment,
+  computeEncryptionKeyCommitment,
   computePublicKeyCommitment,
   encryptNumber,
   encryptVector,
@@ -34,6 +35,7 @@ export {
   encryptVectorAndGenProof,
   generateProof,
   getUserDataEncryptionVkChains,
+  verifyUserDataEncryptionBinding,
 } from './crypto'
 
 // Types and interfaces (re-exported from sub-modules via types.ts)
