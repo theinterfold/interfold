@@ -246,9 +246,9 @@ where
     let drain = settings.drain;
     let outcome = async {
         // The chain may have moved on while the node was down: until the reader catches up, no
-        // deadline passes. Draining starts at once. Taking E3s again waits for the first catch-up,
-        // so ranking reads the chain as it is now. All go through the queue, so each step ends as
-        // every step does.
+        // deadline pass runs. Draining starts at once. Taking E3s again waits for the first
+        // catch-up, so ranking reads the chain as it is now. All go through the queue, so each step
+        // ends as every step does.
         if !engine.machine().behind() {
             queue.push_back(Event::Input(Input::Behind));
         }
@@ -410,12 +410,12 @@ where
 
 /// The node's start, until the reader first catches up. The chain may have moved on while the node
 /// was down, so until the node has read it to the head the machine is behind (see
-/// [`Input::Behind`]): chain facts apply and no deadline passes. A peer's message waits in the
-/// inbox and the result of the node's work waits here, so no decision rests on chain facts the
-/// node has not read yet. An eligibility answer is a read of the chain and applies on arrival.
-/// Work itself runs at once, so a slow start does not eat the time the node has for it. What
-/// speaks for the node waits too, judged at every step, so only what is still owed goes, each
-/// message once.
+/// [`Input::Behind`]): chain facts apply and no deadline pass runs. A peer's message waits in the
+/// inbox and the result of the node's work waits here while the work is owed, so no decision
+/// rests on chain facts the node has not read yet. An eligibility answer is a read of the chain
+/// and applies on arrival. Work itself runs at once, so a slow start does not eat the time the
+/// node has for it. What speaks for the node waits too, judged at every step, so only what is
+/// still owed goes, each message once.
 struct Start(Option<Waiting>);
 
 #[derive(Default)]

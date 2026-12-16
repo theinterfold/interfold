@@ -408,10 +408,10 @@ async fn nothing_goes_out_before_the_first_catch_up() {
     assert_eq!(published.load(Ordering::SeqCst), 1);
 }
 
-/// Until the reader first catches up only chain facts change the machine: the chain may have moved
-/// on while the node was down. Here the key's re-send falls due at the start and a peer's message
-/// waits to be read, and the node takes neither while it is behind the chain: its one step marks
-/// it behind.
+/// Until the reader first catches up only chain facts, eligibility answers and the operator's drain
+/// change the machine: the chain may have moved on while the node was down. Here the key's re-send
+/// falls due at the start and a peer's message waits to be read, and the node takes neither while
+/// it is behind the chain: its one step marks it behind.
 #[tokio::test]
 async fn only_chain_facts_change_the_machine_before_the_first_catch_up() {
     use e3_protocol::testing::{e3, key_from, operator, ME};
@@ -616,8 +616,8 @@ async fn a_recovered_dkg_reads_an_expulsion_before_the_checkpoint_it_slept_throu
 }
 
 /// An eligibility answer is a read of the chain, so it applies while the node catches up: a read
-/// the start recovers is answered before the reader caught up, and cannot run out of time behind
-/// the catch-up.
+/// the start recovers is answered before the reader caught up, and the machine does not give up
+/// on it while the node is behind; the read keeps its own time limit.
 #[tokio::test]
 async fn an_eligibility_answer_applies_before_the_first_catch_up() {
     use e3_committee::CiphernodesCommitteeSize;

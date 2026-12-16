@@ -272,8 +272,8 @@ fn expel(member: u64) -> Input {
 }
 
 /// A node that was down while the chain expelled a dealer reads the expulsion before the share
-/// checkpoint it slept through: no Ready and no roster of its names that dealer, so the
-/// expulsion does not fail its DKG.
+/// checkpoint it slept through: the dealer's verified contribution stays in its Ready, but no
+/// roster it chooses names that dealer, so the expulsion does not fail its DKG.
 #[test]
 fn a_node_behind_reads_an_expulsion_before_the_checkpoint_it_slept_through() {
     let [first, second, third] = ordered();

@@ -618,15 +618,16 @@ pub enum Input {
     Signed(Signed),
     Fetched(Fetched),
     /// Wakes the machine at its next deadline. Every input first applies the deadlines that have
-    /// passed, so a late wake-up changes nothing.
+    /// passed, so a late wake-up misses no cutoff.
     Tick,
     Eligibility(Eligibility),
     /// The operator's choice whether the node takes new E3s. It is an input, so a replay ranks
     /// committees as the first run did.
     Drain(bool),
     /// The node starts to read the chain from where it stopped. Until it has caught up, the facts
-    /// it reads apply but no deadline passes: a deadline that fell while the node was down must
-    /// not act before a fact the chain logged earlier.
+    /// it reads apply but no deadline pass runs: a deadline that fell while the node was down must
+    /// not act before a fact the chain logged earlier. A handler still judges its own input by the
+    /// input's time.
     Behind,
     /// The node has read the chain to its confirmed head. The deadlines that passed meanwhile pass
     /// now, against everything the chain said, and the node hears its peers from here.
@@ -2101,8 +2102,8 @@ mod tests {
         assert!(submissions(&node.step(6, confirmed(&[1, 2]))).is_empty());
     }
 
-    /// No time passes for the read while the node catches up with the chain: an answer that comes
-    /// then counts, and the catch-up ranks with it, not without it.
+    /// The machine does not give up on the read while the node catches up with the chain: an
+    /// answer that comes then counts, and the node ranks with it, not without it.
     #[test]
     fn an_answer_that_comes_while_the_node_catches_up_counts() {
         let (mut node, _) = capped_request();

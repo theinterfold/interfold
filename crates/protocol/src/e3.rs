@@ -61,8 +61,8 @@ pub struct E3 {
     /// How far this node got with each call it owes.
     calls: BTreeMap<Duty, Call>,
     /// The message in each sender's slot whose blobs this node fetches. Another message for that
-    /// slot waits until this one is taken, so a member makes the node download at most one message
-    /// of each kind, and of each accusation.
+    /// slot is dropped until this one is taken or counts for nothing, so a member makes the node
+    /// download one message at a time of each kind, and of each accusation.
     fetching: BTreeMap<(Address, Kind), Fetching>,
 }
 
@@ -725,10 +725,9 @@ impl E3 {
     }
 
     /// What to do with `message`, which has its handler here. Each sender fills its own slot per
-    /// kind, and per accusation, and an honest one has one message for each (work is committed
-    /// before it is sent), so a slot fetches only the first message it is offered, retrying it
-    /// after a failure: what one sender makes this node download stays one message's blobs per
-    /// slot, and a fetch that fails holds up no other.
+    /// kind, and per accusation, and a slot fetches only the first message it is offered, retrying
+    /// it after a failure: what one sender makes this node download stays one message's blobs per
+    /// slot at a time, and a fetch that fails holds up no other.
     pub(crate) fn classify(&self, now: UnixSecs, message: &PeerMessage) -> Classified {
         if !self.admits(now, message) {
             return Classified::Drop;
@@ -881,9 +880,9 @@ impl E3 {
         self.sent(now, effects)
     }
 
-    /// A member that H members found sending a failing proof aggregates no phase of the E3, so it
-    /// cannot hold a phase for its budget; the step's deadline pass hands its phases over, and the
-    /// chain's expulsion follows the slash later.
+    /// A member that H members found sending a failing proof takes no new aggregation turn of the
+    /// E3, so it cannot hold a phase for its budget: the step's deadline pass hands its phases
+    /// over. The chain expels it only if a slash that affects the committee executes.
     fn bar_convicted_aggregators(&mut self) {
         let convicted: Vec<Address> = match &self.accusations {
             Some(accusations) => accusations.convicted().iter().copied().collect(),

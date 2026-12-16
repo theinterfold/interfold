@@ -282,7 +282,7 @@ impl Dkg {
         effects
     }
 
-    /// `member` aggregates the committee key no more.
+    /// `member` takes no new turn to aggregate the committee key; one it started goes on.
     pub(super) fn convict_key_aggregator(&mut self, member: Address) {
         self.aggregation.failover.convict(member);
     }

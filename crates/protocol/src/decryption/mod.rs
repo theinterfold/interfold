@@ -461,7 +461,8 @@ impl Decryption {
         self.expelled.insert(member);
     }
 
-    /// H members found `member` sending a failing proof: it aggregates the plaintext no more.
+    /// H members found `member` sending a failing proof: it takes no new turn to aggregate the
+    /// plaintext and starts no combining, though a plaintext it is already combining goes on.
     pub(crate) fn convict(&mut self, member: Address) {
         self.failover.convict(member);
     }

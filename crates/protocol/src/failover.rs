@@ -41,8 +41,8 @@ impl Failover {
         }
     }
 
-    /// H members found `member` sending a failing proof: it aggregates no more, and a round it
-    /// leads hands over at the next `pass_deadlines`. Whether this is news.
+    /// H members found `member` sending a failing proof: it takes no new turn, and a round it leads
+    /// hands over at the next `pass_deadlines`. Whether this is news.
     pub(crate) fn convict(&mut self, member: Address) -> bool {
         self.convicted.insert(member)
     }
