@@ -242,6 +242,23 @@ pub async fn handle_lbfv_document_fetch_requested(
         }
     };
 
+    // The fetch is content-addressed: a hash mismatch proves the serving peer is faulty, not the
+    // document owner, so it is retried against another peer instead of blaming the owner.
+    if e3_events::lbfv_document_hash(&value) != identity.content_hash {
+        debug!("Targeted l-BFV DHT copy does not match the content hash; retry another peer");
+        let fetch_budget = KADEMLIA_GET_TIMEOUT
+            .as_secs()
+            .saturating_mul(u64::from(LBFV_FETCH_MAX_ATTEMPTS))
+            .saturating_add(LBFV_FETCH_BACKOFF_SECONDS);
+        return publish_lbfv_fetch_failure(
+            &bus,
+            identity,
+            LbfvKeyShareDocumentFetchFailureClass::Unavailable,
+            fetch_budget,
+            ec,
+        );
+    }
+
     match EventConversionService::decode_lbfv_fetch(&request, &value) {
         Ok(received) => bus.publish(received, ec)?,
         Err(error) => {
