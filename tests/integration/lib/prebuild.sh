@@ -55,15 +55,28 @@ echo ""
 presets=(insecure-64)
 source_circuits="$ROOT_DIR/dist/circuits"
 if [[ "${FULL_PROOF_AGGREGATION:-false}" == "true" ]]; then
-  presets+=(secure-8192)
-  # Compatible pulls validate the published SS catalogue, including on SS-only releases.
-  (cd "$ROOT_DIR" && pnpm store:circuits pull --compatible)
+  # `insecure-lbfv` feeds the l-BFV scenario leg (`trbfv_scenario_lbfv_insecure`).
+  presets+=(secure-8192 insecure-lbfv)
+  # Compatible pulls validate the published catalogue. A checkout that changes the VK catalogue has
+  # no published archive yet, so it builds the integration pairs from its own sources instead.
+  if ! pull_log="$(cd "$ROOT_DIR" && pnpm store:circuits pull --compatible 2>&1)"; then
+    printf '%s\n' "$pull_log" >&2
+    if ! grep -q 'No published circuit artifacts match the checkout VK catalogue' <<<"$pull_log"; then
+      exit 1
+    fi
+    echo "No published archive matches this VK catalogue; building the integration pairs from source"
+    # insecure-64 is built last, so `circuits/bin` holds the pair that the verifier check reads.
+    for preset in secure-8192 insecure-lbfv insecure-64; do
+      (cd "$ROOT_DIR" && pnpm build:circuits --preset "$preset" --committee minimum)
+    done
+  else
+    printf '%s\n' "$pull_log"
+  fi
   (cd "$ROOT_DIR" && pnpm build:circuits \
     --preset insecure-64 \
     --committee minimum \
     --hydrate-bin-only \
     --no-clean-targets)
-  presets+=(insecure-lbfv)
   # `--check`: verify the committed Honk Solidity verifiers in
   # packages/interfold-contracts/contracts/verifiers/bfv/honk/ match the
   # freshly-built circuits' recursive VKs. Fails loudly on drift instead of
@@ -84,15 +97,20 @@ else
     --skip-if-built --output "$source_circuits")
 fi
 
-# Check the installer's SS inventory before replacing a previous fixture.
-required_artifacts="$(jq -er '.[]' "$ROOT_DIR/crates/zk/prover/required-artifacts.json")"
+# Check the installer's inventory before replacing a previous fixture: the shared artifacts, plus
+# the trBFV and l-BFV artifacts of the protocol paths each preset serves.
+prover_dir="$ROOT_DIR/crates/zk/prover"
 for preset in "${presets[@]}"; do
+  inventories=("$prover_dir/required-artifacts.json")
+  for path in $(jq -er --arg preset "$preset" '.[$preset][]' "$prover_dir/preset-protocol-paths.json"); do
+    inventories+=("$prover_dir/required-artifacts-$path.json")
+  done
   while IFS= read -r artifact; do
     if [[ ! -f "$source_circuits/$preset/minimum/$artifact" ]]; then
       echo "missing required integration circuit: $preset/minimum/$artifact" >&2
       exit 1
     fi
-  done <<<"$required_artifacts"
+  done < <(jq -er '.[]' "${inventories[@]}")
 done
 
 rm -rf "${INTEGRATION_NOIR}/circuits"
