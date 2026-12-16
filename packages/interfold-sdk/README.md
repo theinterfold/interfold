@@ -403,7 +403,13 @@ sdk.stopEventPolling();
 
 Committee public keys are emitted as `CommitteePublicKeyChunkPublished` events. Reassemble the
 canonical chunk sequence, check its Keccak hash, and validate the decoded key against the event's
-proven `pkCommitment` before using it for encryption:
+proven `pkCommitment` before using it for encryption.
+
+> **Security:** you MUST validate the assembled key. `CommitteePublicKeyAssembler.add` returns the
+> first candidate that completes. Its chunks match the candidate hash, but that hash comes from the
+> publisher, and any single committee member can publish a key of its own. Only
+> `sdk.validatePublicKeyCommitment(publicKey, pkCommitment)` proves that the key is the one the
+> committee generated. The assembler does not run this check. Never encrypt to a key that fails it.
 
 ```typescript
 import { hexToBytes } from 'viem'
