@@ -4,9 +4,36 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
+import { useEffect, useRef } from 'react'
 import { Link, useConfig } from 'nextra-theme-docs'
 import { useRouter } from 'next/router'
 import Footer from './components/Footer'
+
+function Announcement() {
+  const text = useRef(null)
+
+  // Nextra 2 assumes one line when positioning the sticky nav and mobile drawer.
+  useEffect(() => {
+    const bar = text.current?.closest('.nextra-banner-container')
+    if (!bar || typeof ResizeObserver === 'undefined') return
+    const layout = bar.parentElement
+    const resize = () => layout.style.setProperty('--if-bar-height', bar.offsetHeight + 'px')
+    const observer = new ResizeObserver(resize)
+    observer.observe(bar)
+    resize()
+    return () => {
+      observer.disconnect()
+      layout.style.removeProperty('--if-bar-height')
+    }
+  }, [])
+
+  return (
+    <span ref={text} className='if-news'>
+      <span className='if-session'>Session</span> is joining the Interfold ecosystem.{' '}
+      <a href='https://blog.theinterfold.com/interfold-expands-with-session'>Learn more.</a>
+    </span>
+  )
+}
 
 export default {
   logo: (
@@ -17,12 +44,8 @@ export default {
   logoLink: false,
 
   banner: {
-    key: 'enclave-rename',
-    text: (
-      <span>
-        Enclave is now <strong>The Interfold</strong>.
-      </span>
-    ),
+    key: 'interfold-session-2026',
+    text: <Announcement />,
   },
 
   project: {
