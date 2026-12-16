@@ -38,6 +38,7 @@ describe('callFheRunner', () => {
         encryptionSchemeId: `0x${'22'.repeat(32)}`,
         committeePublicKeyHash: `0x${'33'.repeat(32)}`,
       },
+      '0x0a0b',
       '0x0102',
       [['0x03', 0]],
     )
@@ -55,6 +56,7 @@ describe('callFheRunner', () => {
           interfold_address: '0x1111111111111111111111111111111111111111',
           encryption_scheme_id: `0x${'22'.repeat(32)}`,
           committee_public_key_hash: `0x${'33'.repeat(32)}`,
+          committee_public_key: '0x0a0b',
           params: '0x0102',
           ciphertext_inputs: [['0x03', 0]],
           callback_url: 'http://127.0.0.1:8080',
