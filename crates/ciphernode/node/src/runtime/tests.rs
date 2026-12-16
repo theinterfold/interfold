@@ -1663,6 +1663,63 @@ async fn a_decryption_send_that_never_finishes_ends_at_its_window() {
     assert_eq!(network.send_windows(), [Some(0)]);
 }
 
+/// Work a step ended stops before the step's new work starts, so no retry of it runs beside the
+/// new work: a send past its deadline has its window closed by the time the same dispatch starts
+/// another E3's fetch.
+#[tokio::test]
+async fn ended_work_stops_before_new_work_starts() {
+    use e3_protocol::{
+        node::{ChainFact, Fetch},
+        testing::*,
+        Machine,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = CountingBlobs::default();
+    let crypto = e3_jobs::crypto_configs();
+    let (settings, parts, _peers) =
+        parts_with(dir.path(), Chain::default(), blobs.clone(), crypto).await;
+    let network = Arc::new(Stalled::default());
+    let (mut effects, _done) = effects(settings, parts, network.clone(), NoAccount);
+    let deadline = now() + 2;
+    let mut node = decrypting(deadline);
+    let members = vec![address(1), address(2), address(ME)];
+    node.step(0, requested(14, e3(2)));
+    node.step(0, finalized(15, e3(2), members.clone()));
+    node.step(0, key_published(16, e3(2), members.clone(), members));
+    let ready = ChainFact::CiphertextReady {
+        e3: e3(2),
+        ciphertext: CIPHERTEXT_DATA,
+        commitment: CIPHERTEXT_COMMITMENT,
+        deadline: deadline + 600,
+    };
+    node.step(0, chain(17, ready));
+    let share = EffectKey { seq: 1, index: 0 };
+    let send = Pending {
+        key: share,
+        effect: gossip(decryption_shares(e3(1), ME, ME)),
+    };
+    assert!(effects.dispatch(&node, vec![send]).events.is_empty());
+    let sent = async {
+        while network.sends.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), sent)
+        .await
+        .expect("the send starts");
+    blobs.watch(network.sends.lock().unwrap()[0].clone());
+    wait_until(deadline).await;
+    let fetch = Pending {
+        key: EffectKey { seq: 2, index: 0 },
+        effect: Effect::Fetch(Fetch {
+            e3: e3(2),
+            data: CIPHERTEXT_DATA,
+        }),
+    };
+    assert_eq!(effects.dispatch(&node, vec![fetch]).ended, [share]);
+    assert_eq!(blobs.seen(), [Some(0)], "closed before the fetch started");
+}
+
 /// An account that keeps the window of each call it is asked to estimate, and never answers.
 #[derive(Clone, Default)]
 struct Recording(Arc<std::sync::Mutex<Vec<Option<u64>>>>);
@@ -1782,16 +1839,48 @@ async fn a_plaintext_call_carries_the_decryption_window() {
     assert_eq!(*account.0.lock().unwrap(), [Some(deadline)]);
 }
 
-/// A store that counts the reads of an E3's data: a job that starts reads what it works on.
-#[derive(Clone, Default)]
+/// A store that counts the reads of an E3's data: a job that starts reads what it works on. Each
+/// copy of it also reads the window it watches, as that stands at the copy: dispatch copies the
+/// store as it starts a fetch.
+#[derive(Default)]
 struct CountingBlobs {
     blobs: MemoryBlobs,
     reads: Arc<AtomicUsize>,
+    watched: Arc<std::sync::Mutex<Watched>>,
+}
+
+#[derive(Default)]
+struct Watched {
+    window: Option<Until>,
+    seen: Vec<Option<UnixSecs>>,
+}
+
+impl Clone for CountingBlobs {
+    fn clone(&self) -> Self {
+        let mut watched = self.watched.lock().unwrap();
+        if let Some(now) = watched.window.as_ref().map(|window| *window.borrow()) {
+            watched.seen.push(now);
+        }
+        Self {
+            blobs: self.blobs.clone(),
+            reads: self.reads.clone(),
+            watched: self.watched.clone(),
+        }
+    }
 }
 
 impl CountingBlobs {
     fn read(&self) {
         self.reads.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Reads `window` at each copy from now on.
+    fn watch(&self, window: Until) {
+        self.watched.lock().unwrap().window = Some(window);
+    }
+
+    fn seen(&self) -> Vec<Option<UnixSecs>> {
+        self.watched.lock().unwrap().seen.clone()
     }
 }
 
