@@ -148,7 +148,8 @@ impl Accusations {
     /// This node's check found that `proof`, which `accused` signed, fails. The node accuses the
     /// signer of each proof type once, in a window that starts now, while it is a member itself:
     /// the verdict stays either way, for the accusations of others. Another member that accused in
-    /// the same second opened the same window, and this node joins it.
+    /// the same second, under the same evidence hash, opened the same window, and this node joins
+    /// it.
     pub(crate) fn accuse(
         &mut self,
         now: UnixSecs,
@@ -331,8 +332,8 @@ impl Accusations {
                 vote,
             } => {
                 let ballot = Ballot::of(&vote.vote);
-                // Members that accuse in the same second share a window; the contract takes their
-                // votes together.
+                // Members that accuse in the same second under the same evidence hash share a
+                // window; the contract takes their votes together.
                 if !self.cases.contains_key(&ballot) {
                     self.opened.insert((sender, ballot.accusation_id));
                     let mut case = Case::new(accused, proof_type);

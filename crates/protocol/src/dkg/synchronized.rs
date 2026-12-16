@@ -9,7 +9,7 @@
 //! repeats. Each roster member consents to that setup. The key aggregator checks the roster
 //! members' recipient joins and consents, and publishes the key with them. Every member
 //! joins, so any member can aggregate. No step here accuses anyone: a sender whose input fails a
-//! check leaves its own slot empty.
+//! check counts as invalid, and cannot replace that message.
 
 use super::{
     Authorization, Consent, Dkg, DkgMessage, DkgSignature, DkgWork, KeyPublication, OwnSetup,

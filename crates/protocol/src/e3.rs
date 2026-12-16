@@ -353,7 +353,8 @@ impl E3 {
             .iter()
             .position(|member| *member == self.me)
             .map(|party| party as u64);
-        // A synchronized E3 accuses no one: a failed check only leaves the sender's slot empty.
+        // A synchronized E3 accuses no one: a failed check only counts the sender's message
+        // invalid.
         let accuses = self.params.protocol == Protocol::SecretShared;
         self.accusations = self.slashing.filter(|_| accuses).map(|slashing| {
             let members = members.clone();
