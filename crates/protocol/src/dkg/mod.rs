@@ -888,10 +888,11 @@ impl Dkg {
         self.listen_from(now);
     }
 
-    /// H members found `member` sending a failing proof: it takes no new aggregation turn, and the
-    /// next member takes over a phase it leads at the step's deadline pass.
+    /// H members found `member` sending a failing proof: it takes no new key aggregation turn, the
+    /// next member takes over a key aggregation it leads at the step's deadline pass, and no roster
+    /// this node chooses names it.
     pub(crate) fn convict(&mut self, member: Address) {
-        self.convict_roster_aggregator(member);
+        self.convict_roster_member(member);
         self.convict_key_aggregator(member);
     }
 

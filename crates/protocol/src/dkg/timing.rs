@@ -29,10 +29,14 @@ impl DkgTiming {
         self.at_basis_points(7_500)
     }
 
+    /// The start of the DKG window.
+    pub fn start(&self) -> UnixSecs {
+        self.deadline.saturating_sub(self.window)
+    }
+
     fn at_basis_points(&self, basis_points: u64) -> UnixSecs {
-        let start = self.deadline.saturating_sub(self.window);
         let offset = (self.window.saturating_mul(basis_points) / 10_000).max(1);
-        start.saturating_add(offset).min(self.deadline)
+        self.start().saturating_add(offset).min(self.deadline)
     }
 }
 

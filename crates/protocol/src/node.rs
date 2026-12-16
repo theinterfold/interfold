@@ -2915,7 +2915,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "8ce85991849a4db8eba7b2a651f2c905464437841016bd6c0827f49a28af58a6"
+                    "9686570a7cf15dc4a2da30b19acf9cea1e4cf80f17148b05d6d2155171052a93"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \
