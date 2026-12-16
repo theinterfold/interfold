@@ -27,15 +27,24 @@ export interface AssembledCommitteePublicKey {
   publicKey: Uint8Array
 }
 
+/** One distinct chunk value. Every assembly that received these exact bytes holds a reference to the same copy. */
+interface StoredChunk {
+  bytes: Uint8Array
+  references: number
+}
+
 interface Assembly {
   nodes: string[]
   pkCommitment: Hex
   candidateHash: Hex
   totalLength: number
-  chunks: Array<Uint8Array | undefined>
+  chunks: Array<StoredChunk | undefined>
+  /** The bytes of the chunks this assembly holds, shared or not. */
   receivedBytes: number
-  /** The order in which the assembler first stored a chunk for this candidate; lower is earlier. */
+  /** The order in which the assembler first saw this candidate from its publisher; lower is earlier. */
   sequence: number
+  /** The prefix of the keys of this assembly's chunks in the chunk store: E3, candidate hash and a chunk index follow. */
+  chunkKeyPrefix: string
 }
 
 /**
@@ -47,18 +56,35 @@ interface Assembly {
  * candidate per committee member: the assembler tracks at most `nodes.length`
  * candidates for an E3, the committee size that every chunk event carries.
  *
+ * Each publisher has its own assembly. Publishers of the same E3 that send the
+ * same bytes for a chunk of the same candidate share one stored copy, and the
+ * buffer limit counts each stored copy once. Honest publishers all stream the
+ * same key, so they cost one copy. A publisher that claims a candidate hash but
+ * sends other bytes gets its own copy, fails its own hash check, and does not
+ * change the assemblies of the other publishers.
+ *
+ * When the buffer is full, the assembler evicts other E3s first. Then it evicts
+ * assemblies of the same E3 that rank lower than the assembly that needs room.
+ * Support is the number of publishers that selected the same candidate hash.
+ * An assembly with less support ranks lower. Among equal support, an assembly
+ * with fewer bytes ranks lower, then one that started later. An evicted honest
+ * assembly can recover, because each later honest publisher streams the whole key.
+ *
  * SECURITY: `add` returns the first candidate that completes. The chunks match
  * the candidate hash, but that hash comes from the publisher. The key is NOT
  * authenticated: a single committee member can publish a key of its own, and
  * the assembler returns it if it completes first. The caller MUST check the
  * returned `publicKey` against the returned `pkCommitment` (the proven
  * on-chain commitment) with `InterfoldSDK.validatePublicKeyCommitment`, and
- * MUST NOT encrypt to a key that fails the check. The assembler does not
- * check this, because it has no BFV parameter preset.
+ * MUST NOT encrypt to a key that fails the check. When a key fails the check,
+ * keep calling `add`: another publisher can still complete the correct key.
+ * The assembler does not check this itself, because it has no BFV parameter preset.
  */
 export class CommitteePublicKeyAssembler {
   private readonly selectedCandidates = new Map<string, Hex>()
   private readonly assemblies = new Map<string, Assembly>()
+  /** The distinct chunk copies, by E3, candidate hash and chunk index. Their bytes are what the buffer limit counts. */
+  private readonly storedChunks = new Map<string, StoredChunk[]>()
   private readonly invalidAssemblies = new Set<string>()
   private readonly completedAssemblies = new Set<string>()
   private readonly trackedE3s = new Map<string, true>()
@@ -95,7 +121,8 @@ export class CommitteePublicKeyAssembler {
       this.selectedCandidates.set(publisherKey, metadata.candidateHash)
     }
 
-    const assemblyKey = `${publisherKey}:${metadata.candidateHash.toLowerCase()}`
+    const candidateKey = metadata.candidateHash.toLowerCase()
+    const assemblyKey = `${publisherKey}:${candidateKey}`
     if (this.completedAssemblies.has(assemblyKey)) return undefined
     if (this.invalidAssemblies.has(assemblyKey)) return undefined
     const assembly = this.assemblies.get(assemblyKey) ?? {
@@ -103,9 +130,10 @@ export class CommitteePublicKeyAssembler {
       pkCommitment: metadata.pkCommitment,
       candidateHash: metadata.candidateHash,
       totalLength: event.totalLength,
-      chunks: Array.from<Uint8Array | undefined>({ length: event.chunkCount }).fill(undefined),
+      chunks: Array.from<StoredChunk | undefined>({ length: event.chunkCount }).fill(undefined),
       receivedBytes: 0,
       sequence: this.nextSequence++,
+      chunkKeyPrefix: `${e3Key}:${candidateKey}:`,
     }
 
     if (!metadataMatches(assembly, event, metadata.pkCommitment)) {
@@ -114,16 +142,16 @@ export class CommitteePublicKeyAssembler {
     }
 
     const existing = assembly.chunks[event.chunkIndex]
-    if (existing && !bytesEqual(existing, metadata.chunk)) {
+    if (existing && !bytesEqual(existing.bytes, metadata.chunk)) {
       this.discardAssembly(assemblyKey, true)
       return undefined
     }
     if (!existing) {
       // A full buffer is a capacity condition, not evidence against this candidate: drop the chunk only.
-      if (!this.makeRoom(assemblyKey, e3Key, assembly, metadata.chunk.length)) return undefined
-      assembly.chunks[event.chunkIndex] = metadata.chunk
-      assembly.receivedBytes += metadata.chunk.length
-      this.bufferedBytes += metadata.chunk.length
+      const stored = this.acquireChunk(assemblyKey, e3Key, assembly, event.chunkIndex, metadata.chunk)
+      if (!stored) return undefined
+      assembly.chunks[event.chunkIndex] = stored
+      assembly.receivedBytes += stored.bytes.length
     }
     this.assemblies.set(assemblyKey, assembly)
 
@@ -131,9 +159,9 @@ export class CommitteePublicKeyAssembler {
 
     const publicKey = new Uint8Array(assembly.totalLength)
     let offset = 0
-    for (const chunk of assembly.chunks as Uint8Array[]) {
-      publicKey.set(chunk, offset)
-      offset += chunk.length
+    for (const chunk of assembly.chunks as StoredChunk[]) {
+      publicKey.set(chunk.bytes, offset)
+      offset += chunk.bytes.length
     }
     if (offset !== assembly.totalLength || keccak256(publicKey).toLowerCase() !== assembly.candidateHash.toLowerCase()) {
       this.discardAssembly(assemblyKey, true)
@@ -172,7 +200,7 @@ export class CommitteePublicKeyAssembler {
     }
   }
 
-  /** The number of chunk bytes retained in incomplete assemblies. */
+  /** The bytes of the distinct chunk copies retained in incomplete assemblies. A copy that many assemblies share counts once. */
   get bufferedByteLength(): number {
     return this.bufferedBytes
   }
@@ -205,35 +233,39 @@ export class CommitteePublicKeyAssembler {
   }
 
   /**
-   * Frees room for `bytes` more chunk bytes of `assembly`, or returns `false` and evicts nothing.
+   * Returns the stored copy of `bytes` for chunk `index` of `assembly`. An identical copy is shared. A new
+   * copy needs room: when none is possible, it returns `undefined` and stores nothing.
+   */
+  private acquireChunk(assemblyKey: string, e3Key: string, assembly: Assembly, index: number, bytes: Uint8Array): StoredChunk | undefined {
+    const storeKey = `${assembly.chunkKeyPrefix}${index}`
+    const shared = this.storedChunks.get(storeKey)?.find((stored) => bytesEqual(stored.bytes, bytes))
+    if (shared) {
+      shared.references += 1
+      return shared
+    }
+    if (!this.makeRoom(assemblyKey, e3Key, assembly, bytes.length)) return undefined
+
+    const stored: StoredChunk = { bytes, references: 1 }
+    const variants = this.storedChunks.get(storeKey)
+    if (variants) variants.push(stored)
+    else this.storedChunks.set(storeKey, [stored])
+    this.bufferedBytes += bytes.length
+    return stored
+  }
+
+  /**
+   * Frees room for `bytes` more stored bytes, or returns `false`.
    *
-   * It evicts the least recently used other E3s first. Then it evicts candidates of the same E3 that
-   * rank below `assembly` once it holds the chunk. A candidate with more bytes ranks higher; among equal
-   * candidates the one that stored its first chunk earlier ranks higher. The highest-ranked candidate
-   * is never evicted by another candidate and can always take its next chunk, because one key is at
-   * most `MAX_COMMITTEE_PUBLIC_KEY_BYTES` and the buffer holds at least that many bytes. So when several
-   * publishers stream the same envelope at once, at least one candidate completes.
+   * It evicts the least recently used other E3s first. Then it evicts assemblies of the same E3 that rank
+   * lower than `assembly`, the lowest first. The rank is the support of the candidate hash, then the bytes
+   * held, then an earlier start. An assembly never evicts one that ranks higher, so a publisher that
+   * streams fast cannot push out candidates that more publishers back. The highest-ranked assembly can
+   * evict all the others, and one key is at most `MAX_COMMITTEE_PUBLIC_KEY_BYTES`, which the buffer holds.
+   * So at least one candidate can always finish.
    */
   private makeRoom(assemblyKey: string, e3Key: string, assembly: Assembly, bytes: number): boolean {
     const limit = this.maxBufferedBytes - bytes
     if (this.bufferedBytes <= limit) return true
-
-    const prefix = `${e3Key}:`
-    const projected = assembly.receivedBytes + bytes
-    const lowerRanked = [...this.assemblies]
-      .filter(
-        ([key, other]) =>
-          key !== assemblyKey &&
-          key.startsWith(prefix) &&
-          (other.receivedBytes < projected || (other.receivedBytes === projected && other.sequence > assembly.sequence)),
-      )
-      .sort(([, left], [, right]) => left.receivedBytes - right.receivedBytes || right.sequence - left.sequence)
-
-    let reclaimable = lowerRanked.reduce((total, [, other]) => total + other.receivedBytes, 0)
-    for (const [key, other] of this.assemblies) {
-      if (!key.startsWith(prefix)) reclaimable += other.receivedBytes
-    }
-    if (this.bufferedBytes - reclaimable > limit) return false
 
     for (const other of [...this.trackedE3s.keys()]) {
       if (other === e3Key || !this.hasAssembly(other)) continue
@@ -241,6 +273,19 @@ export class CommitteePublicKeyAssembler {
       this.dropE3(other)
       if (this.bufferedBytes <= limit) return true
     }
+
+    const prefix = `${e3Key}:`
+    const support = new Map<string, number>()
+    for (const [key, candidateHash] of this.selectedCandidates) {
+      if (key.startsWith(prefix)) support.set(candidateHash.toLowerCase(), (support.get(candidateHash.toLowerCase()) ?? 0) + 1)
+    }
+    const compare = (left: Assembly, right: Assembly): number =>
+      (support.get(left.candidateHash.toLowerCase()) ?? 0) - (support.get(right.candidateHash.toLowerCase()) ?? 0) ||
+      left.receivedBytes - right.receivedBytes ||
+      right.sequence - left.sequence
+    const lowerRanked = [...this.assemblies]
+      .filter(([key, other]) => key !== assemblyKey && key.startsWith(prefix) && compare(other, assembly) < 0)
+      .sort(([, left], [, right]) => compare(left, right))
     for (const [key] of lowerRanked) {
       this.discardAssembly(key, false)
       if (this.bufferedBytes <= limit) return true
@@ -265,10 +310,20 @@ export class CommitteePublicKeyAssembler {
     return count
   }
 
+  /** Removes an assembly and releases its chunks. A stored copy is freed when no assembly refers to it. */
   private discardAssembly(assemblyKey: string, invalid: boolean): void {
     const assembly = this.assemblies.get(assemblyKey)
     if (assembly) {
-      this.bufferedBytes -= assembly.receivedBytes
+      assembly.chunks.forEach((chunk, index) => {
+        if (!chunk) return
+        chunk.references -= 1
+        if (chunk.references > 0) return
+        const storeKey = `${assembly.chunkKeyPrefix}${index}`
+        const variants = this.storedChunks.get(storeKey)?.filter((stored) => stored !== chunk) ?? []
+        if (variants.length > 0) this.storedChunks.set(storeKey, variants)
+        else this.storedChunks.delete(storeKey)
+        this.bufferedBytes -= chunk.bytes.length
+      })
       this.assemblies.delete(assemblyKey)
     }
     if (invalid) this.invalidAssemblies.add(assemblyKey)
