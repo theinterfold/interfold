@@ -26,7 +26,7 @@ impl ThresholdKeyshare {
         Ok(self
             .lbfv_generation
             .get()
-            .is_none_or(|state| state.is_ready()))
+            .is_none_or(|state| state.is_ready() || state.is_discarded()))
     }
 
     pub(in crate::actors::threshold_keyshare) fn start_lbfv_generation(
