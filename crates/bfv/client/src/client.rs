@@ -60,9 +60,12 @@ fn build_client_params(
 
 /// Encrypt some data using BFV homomorphic encryption
 ///
+/// This function does not authenticate `public_key`. Before you encrypt, validate the key
+/// against the on-chain commitment with `validate_pk_commitment`.
+///
 /// # Arguments
 /// * `data` - The value to encrypt (Generic type T)
-/// * `public_key` - Serialized BFV public key bytes
+/// * `public_key` - Serialized BFV public key bytes or l-BFV key envelope
 /// # `degree` - Polynomial degree for BFV parameters
 /// # `plaintext_modulus` - Plaintext modulus for BFV parameters
 /// * `moduli` - Vector of moduli for BFV parameters
@@ -111,9 +114,13 @@ pub struct VerifiableEncryptionResult {
 /// Verifiably encrypt some data using BFV homomorphic encryption and generate circuit inputs
 /// to pass into Greco to prove the validity of the ciphertext
 ///
+/// This function does not authenticate `public_key`. Before you encrypt, validate the key
+/// against the on-chain commitment with `validate_pk_commitment`. The key format selects the
+/// witness: a plain key gets the trBFV witness, an l-BFV key envelope gets the chunked witness.
+///
 /// # Arguments
 /// * `data` - The value to encrypt (Generic type T)
-/// * `public_key` - Serialized BFV public key bytes
+/// * `public_key` - Serialized BFV public key bytes or l-BFV key envelope
 /// # `degree` - Polynomial degree for BFV parameters
 /// # `plaintext_modulus` - Plaintext modulus for BFV parameters
 /// * `moduli` - Vector of moduli for BFV parameters
