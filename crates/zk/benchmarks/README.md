@@ -119,8 +119,10 @@ selection. `--committee minimum` runs the same scenario with three actors, two r
 two signed C6 contributions. `--mode sync-insecure-64` selects the same private scenario with the
 degree-64 x3 identity, key width and verifier pins. `--committee small` and `--committee medium` run
 it with 19 and 45 actors; their ten and 23 designated owners are a strict prefix of the 14- and
-34-member roster. Medium's DKG joins and publication proof take hours. The saved actor measurements
-are secure Minimum and Micro only. Select one committee per run with the pinned Nargo and bb:
+34-member roster. Medium's DKG joins and publication proof take hours. The
+[saved Minimum-to-Medium exports](../../../circuits/benchmarks/synchronized-decryption.md#x3-actor-requests-from-minimum-to-medium--2026-12-14-to-2026-12-15-2620)
+came from direct Cargo runs and lack runner metadata. Select one committee per run with the pinned
+Nargo and bb:
 
 ```bash
 size=minimum  # micro, small or medium
