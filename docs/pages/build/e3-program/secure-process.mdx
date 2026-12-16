@@ -239,8 +239,14 @@ indices, and the parameters.
 
 The output commitment accepts only a ciphertext with exactly two components
 (`bfv_ciphertext_to_greco` in `crates/zk/witness`). A ciphertext product in fhe.rs has three
-components. The Interfold does not publish a relinearization key, so the run then stops with
-`ComputeError::OutputCommitment`.
+components. The result depends on the parameter set:
+
+- Parameter sets `3` and `4` (trBFV): the committee does not publish a relinearization key, so a
+  ciphertext product stops the run with `ComputeError::OutputCommitment`.
+- Parameter sets `5` and `6` (l-BFV): the committee publishes a relinearization key. The compute
+  provider gives the proof-bound key to the processor in `FHEProcessorInput.relinearization_key`. A
+  product that the processor relinearizes with this key has two components, so it is a valid output.
+  A product that the processor does not relinearize stops the run in the same way as on trBFV.
 
 Other limits:
 
@@ -253,6 +259,9 @@ Other limits:
   for parameter set `5`, and 3 for parameter set `6`. With a larger sum, the smudging noise protects
   the secret key shares with less statistical security than the preset specifies. A product with a
   plaintext also increases the noise, and `z` does not count it.
+- For l-BFV (parameter sets `5` and `6`), the smudging noise fits a circuit of at most `z` fresh
+  ciphertexts added together, followed by at most 3 multiplication levels (`mult_depth`). A deeper
+  circuit gives less statistical security than the preset states.
 - The processor returns `Vec<u8>`, not a `Result`. An `unwrap` that fails panics. Inside the zkVM a
   panic stops the guest, and the E3 gets no output.
 - When `select` returns no inputs, `Ciphertext::zero` has no components. The output commitment then
