@@ -82,11 +82,14 @@ impl SecureProcess {
 
     /// Binds the committee key that the computation uses to the committee public key hash.
     ///
-    /// An l-BFV committee publishes its key as an envelope that carries the relinearization key.
-    /// When `committee_key` is such an envelope for an l-BFV preset, the envelope must match
+    /// The parameters decide whether the round needs a relinearization key. They are the E3's
+    /// parameters, which the journal binds through the parameter hash. When they belong to an
+    /// l-BFV preset, `committee_key` must be the l-BFV key envelope that matches
     /// `expected_commitment`, which is the committee public key hash the journal reveals. The
-    /// processor then receives the relinearization key from that envelope and no other. Any other
-    /// committee key leaves the processor without a relinearization key.
+    /// processor then receives the relinearization key from that envelope and no other. A missing
+    /// envelope, any other committee key and a missing commitment are errors, so the processor
+    /// never runs on an l-BFV round without the key. For any other parameters the processor
+    /// receives no relinearization key, and an l-BFV envelope is an error.
     pub fn bind_committee_key(
         &mut self,
         committee_key: &[u8],
@@ -97,12 +100,24 @@ impl SecureProcess {
             self.params.plaintext(),
             self.params.moduli(),
         )
-        .and_then(e3_fhe_params::BfvPreset::lbfv_label)
-        .filter(|_| e3_bfv_client::is_lbfv_key_envelope(committee_key));
+        .and_then(e3_fhe_params::BfvPreset::lbfv_label);
+        let is_envelope = e3_bfv_client::is_lbfv_key_envelope(committee_key);
         let Some(lbfv_preset) = lbfv_preset else {
+            if is_envelope {
+                return Err(ComputeError::CommitteeKey(
+                    "the parameters are not l-BFV parameters, but the committee key is an l-BFV key envelope"
+                        .to_string(),
+                ));
+            }
             self.relinearization_key = None;
             return Ok(());
         };
+        if !is_envelope {
+            return Err(ComputeError::CommitteeKey(
+                "l-BFV computation requires the l-BFV key envelope as the committee key"
+                    .to_string(),
+            ));
+        }
         let expected_commitment = expected_commitment.ok_or_else(|| {
             ComputeError::CommitteeKey(
                 "l-BFV computation requires a committee-key commitment".to_string(),
