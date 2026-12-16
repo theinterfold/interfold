@@ -1124,8 +1124,8 @@ async fn a_check_past_its_time_begins_only_once_a_step_moves_it() {
 
 /// A vote, an accusation's fetch and a slash carry their ballot's close to the network and the
 /// writer, after the E3 failed too: a live vote goes out until then, a vote whose window closed
-/// does not go out, and a slash, as a recovered outbox holds it, goes to the account with its
-/// ballot's close.
+/// by the clock does not go out though the machine still holds its case, and a slash, as a
+/// recovered outbox holds it, goes to the account with its ballot's close.
 #[tokio::test]
 async fn a_ballot_s_close_reaches_the_network_and_the_writer() {
     use e3_protocol::{
@@ -1175,6 +1175,10 @@ async fn a_ballot_s_close_reaches_the_network_and_the_writer() {
         .expect("the accusation's proof is fetched");
     // Another member's accusation of the same proof opens the window this node's vote is in.
     node.step(t, accusation(3, &proof, t, validity));
+    // An older window, open at the machine's last step, closes by the clock alone.
+    let older = t - validity;
+    node.step(t, accusation(2, &proof, older, validity));
+    wait_until(older + validity + 1).await;
     let (live, closed, slash, fetched) = (
         EffectKey { seq: 1, index: 0 },
         EffectKey { seq: 1, index: 1 },
@@ -1195,7 +1199,7 @@ async fn a_ballot_s_close_reaches_the_network_and_the_writer() {
         },
         Pending {
             key: closed,
-            effect: vote(t - validity - 1),
+            effect: vote(older),
         },
         Pending {
             key: slash,
