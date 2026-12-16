@@ -238,6 +238,8 @@ mod tests {
     use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
     use sha3::{Digest, Keccak256};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
 
     fn sum_processor(inputs: FHEProcessorInput<'_>) -> Vec<u8> {
         let mut sum = Ciphertext::zero(inputs.params);
@@ -266,7 +268,13 @@ mod tests {
         secret_key: Vec<u8>,
     }
 
-    fn secure_compute_fixture() -> Result<SecureComputeFixture, Box<dyn std::error::Error>> {
+    /// The fixture costs minutes in a debug build, so the tests that use it share one.
+    fn secure_compute_fixture() -> &'static SecureComputeFixture {
+        static FIXTURE: OnceLock<SecureComputeFixture> = OnceLock::new();
+        FIXTURE.get_or_init(|| build_secure_compute_fixture().expect("the secure fixture builds"))
+    }
+
+    fn build_secure_compute_fixture() -> Result<SecureComputeFixture, Box<dyn std::error::Error>> {
         let preset = BfvPreset::SecureThreshold16384;
         let (params, _) = build_pair_for_preset(preset)?;
         let crs = CommonRandomPolyVec::from_seed(
@@ -382,7 +390,7 @@ mod tests {
     #[test]
     fn secure_computation_uses_only_the_proof_bound_relinearization_key(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let fixture = secure_compute_fixture()?;
+        let fixture = secure_compute_fixture();
         let params = decode_bfv_params_arc(&fixture.input.fhe_inputs.params)?;
         let (_, output, _) = fixture.input.run_bound_selected(
             square_and_relinearize_processor,
@@ -396,8 +404,11 @@ mod tests {
         let decoded = Vec::<u64>::try_decode(&secret_key.try_decrypt(&square)?, Encoding::poly())?;
         assert_eq!(decoded.first(), Some(&9));
 
-        let mut substituted = fixture.input;
-        substituted.fhe_inputs.committee_key = fixture.substituted_rlk_envelope;
+        let mut substituted = ComputeInput {
+            fhe_inputs: fixture.input.fhe_inputs.clone(),
+            published: Vec::new(),
+        };
+        substituted.fhe_inputs.committee_key = fixture.substituted_rlk_envelope.clone();
         let (substituted_commitments, _, _) = e3_bfv_client::inspect_lbfv_key_envelope(
             &substituted.fhe_inputs.committee_key,
             BfvPreset::SecureThreshold16384,
@@ -413,6 +424,130 @@ mod tests {
             .expect_err("a substituted RLK must not reach the processor");
         assert!(matches!(error, ComputeError::CommitteeKey(_)));
         Ok(())
+    }
+
+    static REJECTED_LBFV_PROCESSOR_RAN: AtomicBool = AtomicBool::new(false);
+
+    fn rejected_lbfv_processor(inputs: FHEProcessorInput<'_>) -> Vec<u8> {
+        REJECTED_LBFV_PROCESSOR_RAN.store(true, Ordering::SeqCst);
+        square_and_relinearize_processor(inputs)
+    }
+
+    /// An l-BFV round needs the published relinearization key. Every way of not supplying that key
+    /// fails before the processor runs, whatever the processor would have done with it.
+    #[test]
+    fn an_lbfv_round_without_its_key_envelope_never_reaches_the_processor(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = secure_compute_fixture();
+        let run =
+            |committee_key: Vec<u8>, params: Option<Vec<u8>>, commitment: Option<[u8; 32]>| {
+                let mut round = ComputeInput {
+                    fhe_inputs: fixture.input.fhe_inputs.clone(),
+                    published: Vec::new(),
+                };
+                round.fhe_inputs.committee_key = committee_key;
+                if let Some(params) = params {
+                    round.fhe_inputs.params = params;
+                }
+                round.run_bound_selected(
+                    rejected_lbfv_processor,
+                    InputPolicy::default(),
+                    commitment,
+                    Batching::Sequential,
+                )
+            };
+        let envelope = fixture.input.fhe_inputs.committee_key.clone();
+
+        // No envelope, with and without a commitment.
+        for commitment in [Some(fixture.commitment), None] {
+            let error = run(Vec::new(), None, commitment).expect_err("a missing envelope");
+            assert!(matches!(error, ComputeError::CommitteeKey(_)), "{error}");
+        }
+        // A committee key that is not an l-BFV envelope.
+        let error = run(vec![1; 64], None, Some(fixture.commitment)).expect_err("not an envelope");
+        assert!(matches!(error, ComputeError::CommitteeKey(_)), "{error}");
+        // The envelope without the commitment that binds it.
+        let error = run(envelope.clone(), None, None).expect_err("an unbound envelope");
+        assert!(matches!(error, ComputeError::CommitteeKey(_)), "{error}");
+        // The plain entry point supplies no commitment, so it cannot run an l-BFV round either.
+        let error = fixture
+            .input
+            .process(rejected_lbfv_processor, InputPolicy::default())
+            .expect_err("`process` binds no commitment");
+        assert!(matches!(error, ComputeError::CommitteeKey(_)), "{error}");
+        // An l-BFV envelope under parameters that are not l-BFV parameters.
+        let (trbfv_params, _) = build_pair_for_preset(BfvPreset::InsecureThreshold64)?;
+        let error = run(
+            envelope,
+            Some(encode_bfv_params(&trbfv_params)),
+            Some(fixture.commitment),
+        )
+        .expect_err("an envelope under trBFV parameters");
+        assert!(matches!(error, ComputeError::CommitteeKey(_)), "{error}");
+
+        assert!(
+            !REJECTED_LBFV_PROCESSOR_RAN.load(Ordering::SeqCst),
+            "the processor ran on a round that lacked its key"
+        );
+        Ok(())
+    }
+
+    static TRBFV_PROCESSOR_RAN: AtomicBool = AtomicBool::new(false);
+
+    fn trbfv_processor(inputs: FHEProcessorInput<'_>) -> Vec<u8> {
+        assert!(
+            inputs.relinearization_key.is_none(),
+            "a trBFV round has no relinearization key"
+        );
+        TRBFV_PROCESSOR_RAN.store(true, Ordering::SeqCst);
+        sum_processor(inputs)
+    }
+
+    /// A trBFV program keeps working without any committee-key envelope, with or without the
+    /// committee public key hash.
+    #[test]
+    fn a_trbfv_round_runs_without_an_envelope_or_a_relinearization_key() {
+        let inputs = encrypted_inputs(&[1, 2, 3]);
+        let hash = [9; 32];
+
+        let (without_hash, _, _) = input(inputs.clone())
+            .run_bound_selected(
+                trbfv_processor,
+                InputPolicy::default(),
+                None,
+                Batching::Sequential,
+            )
+            .unwrap();
+        let (with_hash, _, _) = input(inputs.clone())
+            .run_bound_selected(
+                trbfv_processor,
+                InputPolicy::default(),
+                Some(hash),
+                Batching::Sequential,
+            )
+            .unwrap();
+        assert_eq!(without_hash.ciphertext_hash, with_hash.ciphertext_hash);
+
+        // A trBFV committee public key is not an envelope, and it changes nothing.
+        let mut with_public_key = inputs.clone();
+        with_public_key.committee_key = vec![7; 128];
+        let (result, _, _) = input(with_public_key)
+            .run_bound_selected(
+                trbfv_processor,
+                InputPolicy::default(),
+                Some(hash),
+                Batching::Sequential,
+            )
+            .unwrap();
+        assert_eq!(result.ciphertext_hash, with_hash.ciphertext_hash);
+        assert_eq!(
+            input(inputs)
+                .process_bound(trbfv_processor, InputPolicy::default(), hash)
+                .unwrap()
+                .ciphertext_hash,
+            with_hash.ciphertext_hash
+        );
+        assert!(TRBFV_PROCESSOR_RAN.load(Ordering::SeqCst));
     }
 
     /// The journal's input root must be a function of the ciphertexts consumed. Before this, the
