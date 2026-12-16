@@ -535,6 +535,27 @@ impl LbfvGenerationStateV1 {
         self.generation_response = None;
     }
 
+    /// Whether the record still holds publication documents or signed row proofs.
+    pub fn holds_payloads(&self) -> bool {
+        self.public_key_document.is_some()
+            || self.relinearization_key_document.is_some()
+            || self.signed_manifest.is_some()
+            || !self.signed_pk_row_proofs.is_empty()
+            || !self.signed_rlk_row_proofs.is_empty()
+    }
+
+    /// End the generation for good: record the failure, if none is set, and drop the
+    /// publication documents, the manifest and the signed row proofs. The context and committee
+    /// stay, so the record still loads.
+    pub fn discard_payloads(&mut self, reason: &str) {
+        self.record_failure(reason);
+        self.public_key_document = None;
+        self.relinearization_key_document = None;
+        self.signed_manifest = None;
+        self.signed_pk_row_proofs.clear();
+        self.signed_rlk_row_proofs.clear();
+    }
+
     fn pk_request(&self, row: u32) -> Result<LbfvPkGenerationProofRequest> {
         LbfvPkGenerationProofRequest::from_lbfv_key_shares(
             self.generation_request
@@ -971,6 +992,19 @@ mod tests {
         let restored: LbfvGenerationStateV1 = bincode::deserialize(&encoded).unwrap();
         restored.validate_loaded().unwrap();
         assert_eq!(restored, state);
+
+        // A completed E3 keeps no publication payload, and the record still loads.
+        assert!(state.holds_payloads());
+        let mut ended = state.clone();
+        ended.discard_payloads("E3 ended");
+        assert!(!ended.holds_payloads());
+        assert!(!ended.is_ready());
+        assert!(ended.public_key_document.is_none());
+        assert!(ended.relinearization_key_document.is_none());
+        assert!(ended.signed_manifest.is_none());
+        assert!(ended.signed_pk_row_proofs.is_empty());
+        assert!(ended.signed_rlk_row_proofs.is_empty());
+        ended.validate_loaded().unwrap();
     }
 
     #[test]

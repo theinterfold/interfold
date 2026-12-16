@@ -415,15 +415,23 @@ impl ThresholdKeyshare {
         self.publish_keyshare_created(ec)
     }
 
+    /// Drop the l-BFV generation secrets and, once the E3 ends or fails, the publication
+    /// documents and signed row proofs too. The peers hold the published copies, so this node
+    /// has no later use for its own.
     fn discard_pending_lbfv_generation(&mut self) -> Result<()> {
-        if !self.lbfv_generation.has() {
+        let Some(state) = self.lbfv_generation.get() else {
+            return Ok(());
+        };
+        if state.failure.is_some() && !state.holds_payloads() {
             return Ok(());
         }
         self.lbfv_generation
             .try_mutate_without_context(|mut state| {
-                if !state.is_ready() {
-                    state.record_failure("E3 ended before l-BFV generation completed");
-                }
+                state.discard_payloads(if state.is_ready() {
+                    "E3 ended after l-BFV generation completed"
+                } else {
+                    "E3 ended before l-BFV generation completed"
+                });
                 Ok(state)
             })
     }
