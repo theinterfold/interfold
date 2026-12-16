@@ -243,6 +243,30 @@ pub fn compute_pk_commitment(
     Ok(commitment)
 }
 
+/// Compute the commitment of the key that a user-data encryption proof encrypts under.
+///
+/// The proof outputs this value as its public-key commitment. For a plain BFV key it is
+/// [`compute_pk_commitment`]. For an l-BFV key envelope it commits to the component-0 encryption
+/// key, which is row 0 of the committee public key. [`compute_pk_commitment`] of an envelope is a
+/// different value: it commits to every row of the key and to the relinearization key.
+///
+/// A verifier that checks the proof for one E3 must first authenticate the envelope with
+/// [`validate_pk_commitment`], then compare this value with the proof's public-key commitment.
+pub fn compute_encryption_key_commitment(
+    public_key: Vec<u8>,
+    degree: usize,
+    plaintext_modulus: u64,
+    moduli: Vec<u64>,
+) -> Result<[u8; 32]> {
+    if crate::is_lbfv_key_envelope(&public_key) {
+        let preset = key_preset(&public_key, degree, plaintext_modulus, &moduli)
+            .ok_or_else(|| anyhow!("Unsupported BFV parameters for an l-BFV key envelope"))?;
+        let encryption_key = crate::lbfv_key_envelope_encryption_key(&public_key, preset)?;
+        return compute_pk_commitment(encryption_key, degree, plaintext_modulus, moduli);
+    }
+    compute_pk_commitment(public_key, degree, plaintext_modulus, moduli)
+}
+
 /// Validate client-consumed BFV public-key bytes against the on-chain
 /// commitment (C5-proven by the mandatory final DKG proof).
 ///
@@ -478,6 +502,86 @@ mod tests {
             moduli,
         )
         .is_err());
+        Ok(())
+    }
+
+    /// The commitment a verifier compares with a user-data proof is row 0 of the E3's own envelope.
+    /// It differs between two committees, and from the whole-envelope commitment that the registry
+    /// stores.
+    #[test]
+    fn encryption_key_commitment_is_the_proof_commitment_of_row_zero() -> Result<()> {
+        use e3_zk_config::threshold::user_data_encryption_chunked::Configs;
+        use e3_zk_witness::commitments::compute_pk_aggregation_commitment;
+
+        let parameters = BfvParamSet::from(BfvPreset::InsecureThreshold);
+        let moduli = parameters.moduli.to_vec();
+        let client_params = build_client_params(
+            parameters.degree,
+            parameters.plaintext_modulus,
+            &moduli,
+            parameters.error1_variance,
+        )?;
+        let config = Configs::new(&client_params)?;
+
+        // The public-key commitment that the chunked user-data proof outputs for an encryption.
+        let proof_commitment = |envelope: &[u8]| -> Result<[u8; 32]> {
+            let encryption_key = crate::lbfv_key_envelope_encryption_key(
+                envelope,
+                BfvPreset::InsecureThresholdLbfv,
+            )?;
+            let public_key = PublicKey::from_bytes(&encryption_key, &client_params)?;
+            let plaintext = Plaintext::try_encode(&[1_u64], Encoding::poly(), &client_params)?;
+            let (ciphertext, intermediates) =
+                public_key.try_encrypt_with_intermediates(&plaintext, &mut rng())?;
+            let inputs = ChunkedUserDataEncryptionInputs::compute(
+                &config,
+                &UserDataEncryptionCircuitData {
+                    public_key,
+                    plaintext,
+                },
+                &ciphertext,
+                &intermediates,
+            )?;
+            let bytes =
+                compute_pk_aggregation_commitment(&inputs.pk0is, &inputs.pk1is, config.bits.pk_bit)
+                    .to_bytes_be()
+                    .1;
+            let mut commitment = [0_u8; 32];
+            commitment[32 - bytes.len()..].copy_from_slice(&bytes);
+            Ok(commitment)
+        };
+        let row_zero = |envelope: &[u8]| {
+            compute_encryption_key_commitment(
+                envelope.to_vec(),
+                parameters.degree,
+                parameters.plaintext_modulus,
+                moduli.clone(),
+            )
+        };
+        let whole = |envelope: &[u8]| {
+            compute_pk_commitment(
+                envelope.to_vec(),
+                parameters.degree,
+                parameters.plaintext_modulus,
+                moduli.clone(),
+            )
+        };
+
+        let envelope_a = crate::lbfv_key_envelope::tests::envelope()?;
+        let envelope_b = crate::lbfv_key_envelope::tests::envelope()?;
+
+        assert_eq!(row_zero(&envelope_a)?, proof_commitment(&envelope_a)?);
+        assert_eq!(row_zero(&envelope_b)?, proof_commitment(&envelope_b)?);
+        assert_ne!(row_zero(&envelope_a)?, row_zero(&envelope_b)?);
+        assert_ne!(row_zero(&envelope_a)?, whole(&envelope_a)?);
+
+        // A plain key has no rows: both commitments are the same value.
+        let plain_key = generate_public_key(
+            parameters.degree,
+            parameters.plaintext_modulus,
+            moduli.clone(),
+        )?;
+        assert_eq!(row_zero(&plain_key)?, whole(&plain_key)?);
         Ok(())
     }
 
