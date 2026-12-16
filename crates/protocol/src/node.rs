@@ -310,7 +310,8 @@ pub enum Body {
     Accusation(AccusationMessage),
 }
 
-/// What a message is, whatever it holds.
+/// Which of its sender's fetch slots a message takes: what it is, and for an accusation, which
+/// one. An honest sender has one message for each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Kind {
     EncryptionKey,
@@ -323,7 +324,8 @@ pub enum Kind {
     Join,
     Setup,
     DecryptionShares,
-    Accusation,
+    /// An accusation, by its id.
+    Accusation(B256),
     Vote,
 }
 
@@ -340,7 +342,9 @@ impl Body {
             Body::Dkg(DkgMessage::Join(_)) => Kind::Join,
             Body::Dkg(DkgMessage::Setup(_)) => Kind::Setup,
             Body::Decryption(DecryptionMessage::Shares(_)) => Kind::DecryptionShares,
-            Body::Accusation(AccusationMessage::Accuse { .. }) => Kind::Accusation,
+            Body::Accusation(AccusationMessage::Accuse { vote, .. }) => {
+                Kind::Accusation(vote.vote.accusation_id)
+            }
             Body::Accusation(AccusationMessage::Vote(_)) => Kind::Vote,
         }
     }
@@ -2826,6 +2830,15 @@ mod tests {
         journal.extend(bincode::serialize(&aggregator).unwrap());
         journal.extend(bincode::serialize(&effects).unwrap());
         journal.extend(bincode::serialize(&roster_folded(e3(1), 1, 0xa1)).unwrap());
+        // A failed fetch of an accusation, whose slot is the accusation's.
+        let accusation = Input::FetchFailed(FetchFailed {
+            e3: e3(1),
+            sender: address(2),
+            kind: Kind::Accusation(B256::repeat_byte(0xac)),
+            id: B256::repeat_byte(0xad),
+            attempt: 0,
+        });
+        journal.extend(bincode::serialize(&accusation).unwrap());
         // A node bringing in a key's blobs, whose slot holds the message, and its restart.
         let mut fetching = Node::new(address(ME));
         fetching.step(30, requested(10, e3(1)));
@@ -2840,7 +2853,7 @@ mod tests {
             (
                 1,
                 alloy_primitives::b256!(
-                    "9e5a41f0e340b6390f85bb9133c25233bb967aa1e17254f258f39881a34ad087"
+                    "8ce85991849a4db8eba7b2a651f2c905464437841016bd6c0827f49a28af58a6"
                 )
             ),
             "the persisted encoding changed: update this fingerprint, and ENCODING_VERSION if a \

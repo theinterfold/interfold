@@ -60,9 +60,9 @@ pub struct E3 {
     end: Option<End>,
     /// How far this node got with each call it owes.
     calls: BTreeMap<Duty, Call>,
-    /// The message of each kind and sender whose blobs this node fetches. Another message of that
-    /// kind from that sender waits until this one is taken, so a member makes the node download
-    /// at most one message of each kind.
+    /// The message in each sender's slot whose blobs this node fetches. Another message for that
+    /// slot waits until this one is taken, so a member makes the node download at most one message
+    /// of each kind, and of each accusation.
     fetching: BTreeMap<(Address, Kind), Fetching>,
 }
 
@@ -567,7 +567,7 @@ impl E3 {
         let fetches = self
             .fetching
             .iter()
-            .filter(|((_, kind), _)| *kind == Kind::Accusation)
+            .filter(|((_, kind), _)| matches!(kind, Kind::Accusation(_)))
             .filter_map(|(_, fetching)| self.scope_until(fetching.message.body.scope()));
         checks.chain(fetches).max()
     }
@@ -725,9 +725,10 @@ impl E3 {
     }
 
     /// What to do with `message`, which has its handler here. Each sender fills its own slot per
-    /// kind, and an honest one has one message for it (work is committed before it is sent), so
-    /// the slot fetches only the first message it is offered, retrying it after a failure: what
-    /// one sender makes this node download stays one message's blobs.
+    /// kind, and per accusation, and an honest one has one message for each (work is committed
+    /// before it is sent), so a slot fetches only the first message it is offered, retrying it
+    /// after a failure: what one sender makes this node download stays one message's blobs per
+    /// slot, and a fetch that fails holds up no other.
     pub(crate) fn classify(&self, now: UnixSecs, message: &PeerMessage) -> Classified {
         if !self.admits(now, message) {
             return Classified::Drop;

@@ -1091,7 +1091,7 @@ mod cases {
         assert!(node.e3(&e3(1)).is_none());
     }
 
-    /// A fetch whose window closed frees its sender's slot: the sender's next accusation is
+    /// A fetch whose window closed frees its slot: the sender's accusation in a later window is
     /// fetched, and the old fetch's late answer counts for nothing.
     #[test]
     fn a_failed_fetch_frees_its_slot_when_its_window_closes() {
@@ -1107,25 +1107,7 @@ mod cases {
         };
         node.step(NOW, Input::FetchFailed(failed));
         assert_eq!(node.next_deadline(), Some(NOW + VALIDITY + 1));
-        let next = |at: u64| {
-            let vote = Vote {
-                e3: e3(1),
-                accusation_id: accusation_id(e3(1), address(3), ProofType::C0PkBfv),
-                voter: address(2),
-                data_hash: data_hash(3),
-                issued_at: at,
-                deadline: at + VALIDITY,
-            };
-            peer_message(from(
-                2,
-                AccusationMessage::Accuse {
-                    accused: address(3),
-                    proof_type: ProofType::C0PkBfv,
-                    proof: signed_key(3),
-                    vote: signed_vote(2, vote),
-                },
-            ))
-        };
+        let next = |at: u64| peer_message(accusation(2, at, 1));
         let open = NOW + VALIDITY;
         assert_eq!(node.classify(open, &next(open)), Classified::Drop);
         assert_eq!(node.classify(open, &first), Classified::Fetch);
@@ -1213,14 +1195,29 @@ mod cases {
         node.step(NOW, fetch_failed(&failed));
         let sender = fetch(&mut node, &accuse(4, 2));
         assert!(node.owes(&first) && node.owes(&failing) && node.owes(&sender));
-        assert_eq!(node.classify(NOW, &accuse(3, 2)), Classified::Drop);
 
         node.step(NOW + 1, expel(20, 1));
         assert!(node.owes(&first) && node.owes(&failing));
-        assert_eq!(node.classify(NOW + 1, &accuse(3, 2)), Classified::Drop);
         node.step(NOW + 1, expel(21, 4));
         assert!(!node.owes(&sender));
         assert_eq!(node.classify(NOW + 1, &accuse(4, 3)), Classified::Drop);
+    }
+
+    /// Each of a sender's accusations has a slot of its own: a failed fetch of one, which waits
+    /// for its re-send, holds up none of the sender's others, as an accusation of another member.
+    #[test]
+    fn a_failed_fetch_of_an_accusation_holds_up_none_of_its_sender_s_others() {
+        let mut node = member_of(ME, &[1, 2, 3, 4]);
+        let failed = accuse(3, 1);
+        fetch(&mut node, &failed);
+        node.step(NOW, fetch_failed(&failed));
+        let other = fetch(&mut node, &accuse(3, 2));
+        assert!(node.owes(&other));
+        assert_eq!(
+            node.classify(NOW, &failed),
+            Classified::Fetch,
+            "its re-send"
+        );
     }
 
     /// The chain expelling a member for one proof leaves the windows that accuse it of another:
@@ -1256,8 +1253,8 @@ mod cases {
     }
 
     /// A proof this node's check found to hold is no evidence: once the window it was for closes,
-    /// an accusation that carries it counts for nothing, so the slot of a failed fetch of one frees
-    /// for its sender's next accusation, and keeps no completed E3.
+    /// an accusation that carries it counts for nothing, so the slot of a failed fetch of one
+    /// frees, and keeps no completed E3.
     #[test]
     fn a_ruled_out_accusation_holds_no_fetch_slot() {
         let mut node = member_of(ME, &[1, 2, 3, 4]);
@@ -1269,12 +1266,10 @@ mod cases {
         fetch(&mut node, &brought);
         node.step(NOW, Input::Peer(brought));
         assert!(node.owes(&failing), "the window is open");
-        assert_eq!(node.classify(NOW, &accuse(3, 2)), Classified::Drop);
 
         node.step(NOW, checked(proof(1), false, data_hash(1)));
         assert!(!node.owes(&failing));
         assert_eq!(node.classify(NOW, &failed), Classified::Drop);
-        assert_eq!(node.classify(NOW, &accuse(3, 2)), Classified::Fetch);
         node.step(NOW + 1, completed(22));
         assert!(
             node.e3(&e3(1)).is_none(),
