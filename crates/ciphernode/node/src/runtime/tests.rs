@@ -1165,7 +1165,7 @@ async fn a_message_past_its_window_does_not_go_out() {
             effect: gossip(key_from(e3(2), ME)),
         },
     ];
-    let ended = effects.dispatch(&node, pending);
+    let ended = effects.dispatch(&node, pending).events;
     assert!(
         matches!(ended.as_slice(), [Event::Done(a), Event::Done(b)] if *a == share && *b == key)
     );
@@ -1285,6 +1285,17 @@ fn accusation(accuser: u64, proof: &SignedProof, at: UnixSecs, validity: u64) ->
     })
 }
 
+/// The work a dispatch with no new effects stops, as the next step's would.
+fn stopped<R, A, N, B>(effects: &mut Effects<R, A, N, B>, machine: &Node) -> Vec<EffectKey>
+where
+    R: Rpc + Send + Sync + 'static,
+    A: Account + Send + Sync + 'static,
+    N: Network,
+    B: BlobStore,
+{
+    effects.dispatch(machine, Vec::new()).ended
+}
+
 /// Waits for the wall clock to reach `at`.
 async fn wait_until(at: UnixSecs) {
     while now() < at {
@@ -1336,9 +1347,9 @@ async fn a_check_past_its_time_begins_only_once_a_step_moves_it() {
         let places = effects.hold_job_places().await;
         let key = EffectKey { seq: 1, index: 0 };
         let pending = vec![Pending { key, effect: check }];
-        assert!(effects.dispatch(&node, pending).is_empty());
+        assert!(effects.dispatch(&node, pending).events.is_empty());
         if moved == Moved::Before {
-            assert!(effects.stop_ended(&later).is_empty());
+            assert!(stopped(&mut effects, &later).is_empty());
         }
         wait_until(first_closes).await;
         drop(places);
@@ -1350,8 +1361,8 @@ async fn a_check_past_its_time_begins_only_once_a_step_moves_it() {
             assert!(done.try_recv().is_err());
         }
         match moved {
-            Moved::Never => assert_eq!(effects.stop_ended(&node), [key]),
-            Moved::After => assert!(effects.stop_ended(&later).is_empty()),
+            Moved::Never => assert_eq!(stopped(&mut effects, &node), [key]),
+            Moved::After => assert!(stopped(&mut effects, &later).is_empty()),
             Moved::Before => {}
         }
         if moved != Moved::Never {
@@ -1455,7 +1466,7 @@ async fn a_ballot_s_close_reaches_the_network_and_the_writer() {
             effect: fetch,
         },
     ];
-    let ended = effects.dispatch(&node, pending);
+    let ended = effects.dispatch(&node, pending).events;
     assert!(matches!(ended.as_slice(), [Event::Done(done)] if *done == closed));
     let closes = t + validity + 1;
     let asked = async {
@@ -1495,16 +1506,16 @@ async fn a_task_past_its_time_stops_before_the_step_that_ends_its_work() {
         .find(|effect| matches!(effect, Effect::FetchBlobs(_)))
         .expect("the share's blobs are fetched");
     let pending = vec![Pending { key: fetch, effect }];
-    assert!(effects.dispatch(&node, pending).is_empty());
+    assert!(effects.dispatch(&node, pending).events.is_empty());
     assert!(
-        effects.stop_ended(&node).is_empty(),
+        stopped(&mut effects, &node).is_empty(),
         "owed until the window ends"
     );
     while now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(node.owes(&Owing::new(e3(1), Scope::Decryption)));
-    assert_eq!(effects.stop_ended(&node), [fetch]);
+    assert_eq!(stopped(&mut effects, &node), [fetch]);
 }
 
 /// A network that never finishes a send or a fetch, and keeps the window each was given.
@@ -1576,6 +1587,7 @@ async fn an_early_fetch_takes_the_end_its_ciphertext_brings() {
         let key = EffectKey { seq: 1, index: 0 };
         assert!(effects
             .dispatch(&node, vec![Pending { key, effect }])
+            .events
             .is_empty());
         let asked = async {
             while network.fetches.lock().unwrap().is_empty() {
@@ -1602,11 +1614,11 @@ async fn an_early_fetch_takes_the_end_its_ciphertext_brings() {
         assert!(window.is_some());
         match passed {
             false => {
-                assert!(effects.stop_ended(&node).is_empty());
+                assert!(stopped(&mut effects, &node).is_empty());
                 assert_eq!(network.fetch_windows(), [window]);
             }
             true => {
-                assert_eq!(effects.stop_ended(&node), [key]);
+                assert_eq!(stopped(&mut effects, &node), [key]);
                 assert_eq!(network.fetch_windows(), [Some(0)]);
             }
         }
@@ -1630,7 +1642,7 @@ async fn a_decryption_send_that_never_finishes_ends_at_its_window() {
         key: share,
         effect: gossip(decryption_shares(e3(1), ME, ME)),
     }];
-    assert!(effects.dispatch(&node, pending).is_empty());
+    assert!(effects.dispatch(&node, pending).events.is_empty());
     let sent = async {
         while network.sends.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1641,13 +1653,13 @@ async fn a_decryption_send_that_never_finishes_ends_at_its_window() {
         .expect("the send starts");
     assert_eq!(network.send_windows(), [Some(deadline)]);
     assert!(
-        effects.stop_ended(&node).is_empty(),
+        stopped(&mut effects, &node).is_empty(),
         "owed until the deadline"
     );
     while now() < deadline {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert_eq!(effects.stop_ended(&node), [share]);
+    assert_eq!(stopped(&mut effects, &node), [share]);
     assert_eq!(network.send_windows(), [Some(0)]);
 }
 
@@ -1708,7 +1720,9 @@ async fn dispatch_starts_only_owed_work_and_records_every_note() {
             effect: note,
         },
     ];
-    let done = effects.dispatch(&Node::new(Address::repeat_byte(1)), pending);
+    let done = effects
+        .dispatch(&Node::new(Address::repeat_byte(1)), pending)
+        .events;
     assert!(
         matches!(done[..], [Event::Done(_), Event::Done(_)]),
         "neither left a task"
@@ -1753,7 +1767,7 @@ async fn a_plaintext_call_carries_the_decryption_window() {
         key: EffectKey { seq: 1, index: 0 },
         effect: Effect::Submit(submission),
     }];
-    assert!(effects.dispatch(&node, pending).is_empty());
+    assert!(effects.dispatch(&node, pending).events.is_empty());
     let asked = async {
         while account.0.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(10)).await;

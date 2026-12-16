@@ -5,7 +5,7 @@
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
 use crate::{
-    effects::{self, EffectParts, Effects},
+    effects::{self, Dispatched, EffectParts, Effects},
     heartbeat::Heartbeat,
     notes::NoteFeed,
     status::{self, Board},
@@ -258,7 +258,7 @@ where
         for key in start.judge(engine.machine()) {
             engine.acknowledge(key)?;
         }
-        queue.extend(effects.dispatch(engine.machine(), recovered));
+        queue.extend(dispatch(&mut engine, &mut effects, recovered)?);
         let mut drained = false;
         loop {
             let machine = engine.machine();
@@ -359,7 +359,7 @@ where
                         engine.acknowledge(key)?;
                     }
                     let (publications, results) = start.finish();
-                    queue.extend(effects.dispatch(engine.machine(), publications));
+                    queue.extend(dispatch(&mut engine, &mut effects, publications)?);
                     queue.extend(results);
                     if !drain && engine.machine().draining() {
                         queue.push_back(Event::Input(Input::Drain(false)));
@@ -557,12 +557,7 @@ where
         effects.network.admit(admission.clone());
         *admitted = admission;
     }
-    // Work the step ended stops before the step's new work starts, so no retry of it runs beside
-    // the work that replaced it.
-    for key in effects.stop_ended(engine.machine()) {
-        engine.acknowledge(key)?;
-    }
-    let events = effects.dispatch(engine.machine(), pending);
+    let events = dispatch(engine, effects, pending)?;
     let still = working_e3s(engine.machine());
     for e3 in working.difference(&still) {
         if let Err(error) = effects.blobs.close(*e3) {
@@ -571,6 +566,26 @@ where
         if let Err(error) = effects.jobs.close(*e3) {
             warn!(%e3, %error, "deleting the proving files of ended work failed");
         }
+    }
+    Ok(events)
+}
+
+/// Starts `pending` and journals the work it stopped as done. Returns the events of the effects
+/// that finished at once.
+fn dispatch<R, A, N, B>(
+    engine: &mut Engine<Node, Journal>,
+    effects: &mut Effects<R, A, N, B>,
+    pending: Vec<Pending<Effect>>,
+) -> Result<Vec<Event>, NodeError>
+where
+    R: Rpc + Send + Sync + 'static,
+    A: Account + Send + Sync + 'static,
+    N: Network,
+    B: BlobStore,
+{
+    let Dispatched { ended, events } = effects.dispatch(engine.machine(), pending);
+    for key in ended {
+        engine.acknowledge(key)?;
     }
     Ok(events)
 }

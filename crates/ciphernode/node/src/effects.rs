@@ -158,6 +158,14 @@ pub(crate) struct Effects<R, A, N, B> {
     tasks: BTreeMap<E3Id, Vec<Task>>,
 }
 
+/// What a dispatch did at once.
+pub(crate) struct Dispatched {
+    /// The effects of the work it stopped, which are done.
+    pub(crate) ended: Vec<EffectKey>,
+    /// The events of the effects that finished at once, or that the machine no longer owed.
+    pub(crate) events: Vec<Event>,
+}
+
 /// What `Effects` is made of.
 pub(crate) struct EffectParts<R, A, N, B> {
     pub(crate) rpc: Arc<R>,
@@ -207,8 +215,10 @@ where
         }
     }
 
-    /// Starts each effect; returns the events of the effects that finish at once.
-    pub(crate) fn dispatch(&mut self, machine: &Node, pending: Vec<Pending<Effect>>) -> Vec<Event> {
+    /// Stops the work the machine no longer owes, then starts each effect. Stopping comes first, so
+    /// no retry of ended work runs beside the work that replaced it.
+    pub(crate) fn dispatch(&mut self, machine: &Node, pending: Vec<Pending<Effect>>) -> Dispatched {
+        let ended = self.stop_ended(machine);
         let mut now = Vec::new();
         for Pending { key, effect } in pending {
             debug!(effect = %crate::runtime::brief(&effect), "dispatching");
@@ -250,13 +260,13 @@ where
                 cancel,
             });
         }
-        now
+        Dispatched { ended, events: now }
     }
 
     /// Stops the tasks the machine no longer owes, also those whose time passed before the step
     /// that ends them. Their effects are done. A task still owed learns its time as a step moves
     /// it: a job not yet at work, and a fetch between its reads.
-    pub(crate) fn stop_ended(&mut self, machine: &Node) -> Vec<EffectKey> {
+    fn stop_ended(&mut self, machine: &Node) -> Vec<EffectKey> {
         let (mut ended, now) = (Vec::new(), now());
         self.tasks.retain(|_, tasks| {
             tasks.retain(|task| {
