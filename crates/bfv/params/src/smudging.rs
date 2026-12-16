@@ -17,12 +17,14 @@ use std::sync::Arc;
 
 /// The fresh-encryption noise model the preset's smudging bound is sized for.
 ///
-/// Inputs encrypted under an l-BFV public key carry a larger fresh-noise term than a BFV public
-/// key's, so fhe.rs requires [`FreshNoiseModel::LbfvPublicKey`] for them. Every preset whose
-/// circuits are the l-BFV circuits uses it: the l-BFV presets, and `InsecureThreshold`, which
-/// shares their parameters and generates the `insecure_lbfv` circuit configuration. All other
-/// presets, trBFV included, keep [`FreshNoiseModel::BfvPublicKey`]. A DKG preset follows its
-/// threshold counterpart.
+/// Clients encrypt with the envelope's component-0 BFV key (ternary `u`,
+/// `USER_DATA_ENCRYPTION_U_BOUND` = 1), so the fresh noise of a user ciphertext is the BFV
+/// public-key noise. [`FreshNoiseModel::LbfvPublicKey`] bounds a larger fresh-noise term, so it
+/// is a conservative over-estimate (about 2^-41 relative), not a requirement of the client
+/// path. Every preset whose circuits are the l-BFV circuits uses it: the l-BFV presets, and
+/// `InsecureThreshold`, which shares their parameters and generates the `insecure_lbfv` circuit
+/// configuration. All other presets, trBFV included, keep [`FreshNoiseModel::BfvPublicKey`]. A
+/// DKG preset follows its threshold counterpart.
 pub fn fresh_noise_model(preset: BfvPreset) -> FreshNoiseModel {
     let threshold = preset.threshold_counterpart().unwrap_or(preset);
     if threshold.lbfv_label().is_some() {
