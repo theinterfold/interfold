@@ -21,6 +21,57 @@ impl AccusationVoting {
         accuser == accused || self.committee_party_ids.get(&accuser) == Some(&accused_party_id)
     }
 
+    /// Row-independent proof instance. A multirow proof whose row index is missing or out of
+    /// range has no row to name, so it is accused under this instance.
+    pub(super) const ROW_INDEPENDENT_INSTANCE: u32 = 0;
+
+    /// The identity under which a failed proof is accused. A multirow proof whose signed row index
+    /// is invalid is still signed invalid data, so it falls to the row-independent instance
+    /// instead of escaping accusation. `None` only when the circuit does not match the proof type.
+    pub(crate) fn accusation_identity(
+        &self,
+        proof_type: ProofType,
+        proof: &e3_events::Proof,
+    ) -> Option<ProofIdentity> {
+        let row_count = e3_fhe_params::lbfv_row_count(self.params_profile.threshold_preset());
+        match proof_type.identity(proof, row_count) {
+            Ok(identity) => Some(identity),
+            Err(error) => {
+                if !proof_type.circuit_names().contains(&proof.circuit) || !proof_type.is_multirow()
+                {
+                    return None;
+                }
+                warn!(%error, "Accusing {proof_type:?} proof under the row-independent instance");
+                Some(ProofIdentity {
+                    proof_type,
+                    instance: Self::ROW_INDEPENDENT_INSTANCE,
+                })
+            }
+        }
+    }
+
+    /// The identity of a local commitment violation. An instance outside the proof type's range
+    /// cannot name a row, so the violation falls to the row-independent instance.
+    fn violation_identity(&self, proof_type: ProofType, instance: u32) -> ProofIdentity {
+        let row_count = e3_fhe_params::lbfv_row_count(self.params_profile.threshold_preset())
+            .unwrap_or(0) as u64;
+        let limit = match proof_type {
+            ProofType::RlkAggregation => 2 * row_count,
+            _ if proof_type.is_multirow() => row_count,
+            _ => 1,
+        };
+        let instance = if u64::from(instance) < limit {
+            instance
+        } else {
+            warn!("Accusing {proof_type:?} violation under the row-independent instance");
+            Self::ROW_INDEPENDENT_INSTANCE
+        };
+        ProofIdentity {
+            proof_type,
+            instance,
+        }
+    }
+
     /// Called when the local node detects a proof failure.
     pub(crate) fn on_local_proof_failure(
         &mut self,
@@ -36,11 +87,10 @@ impl AccusationVoting {
         };
         let accused_address = event.accused_address;
 
-        let Ok(identity) = event.proof_type.identity(
-            &event.signed_payload.payload.proof,
-            e3_fhe_params::lbfv_row_count(self.params_profile.threshold_preset()),
-        ) else {
-            warn!("Ignoring proof failure with an invalid proof instance");
+        let Some(identity) =
+            self.accusation_identity(event.proof_type, &event.signed_payload.payload.proof)
+        else {
+            warn!("Ignoring proof failure whose circuit does not match its proof type");
             return Vec::new();
         };
 
@@ -91,13 +141,10 @@ impl AccusationVoting {
             }
         };
 
-        if !data.proof_type.is_multirow() && data.proof_instance != 0 {
-            warn!("Ignoring commitment violation with an invalid proof instance");
-            return Vec::new();
-        }
-        let identity = ProofIdentity {
-            proof_type: data.proof_type,
-            instance: data.proof_instance,
+        let identity = self.violation_identity(data.proof_type, data.proof_instance);
+        let data = LbfvCommitmentConsistencyViolation {
+            proof_instance: identity.instance,
+            ..data
         };
 
         self.received_data.insert(
