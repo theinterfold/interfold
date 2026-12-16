@@ -23,6 +23,13 @@ impl AccusationVoting {
 
     /// Row-independent proof instance. A multirow proof whose row index is missing or out of
     /// range has no row to name, so it is accused under this instance.
+    ///
+    /// Row 0 uses the same instance, so the two accusations of one party and proof type share an
+    /// accusation ID and a local `received_data` slot. A distinct instance does not exist while
+    /// `SlashingEvidenceLib` accepts only the instances `0..MAX_ROWS` (`0..2 * MAX_ROWS` for RLK
+    /// aggregation): on secure-16384 every one of them is a real row. A voter that holds a passing
+    /// row-0 proof of the accused abstains, so the accusation still needs `H` voters that failed
+    /// the same proof bytes (the vote carries the `data_hash`).
     pub(super) const ROW_INDEPENDENT_INSTANCE: u32 = 0;
 
     /// The identity under which a failed proof is accused. A multirow proof whose signed row index
