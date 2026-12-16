@@ -438,4 +438,26 @@ mod tests {
             }
         }
     }
+
+    /// Stores and events encode a profile with bincode, which writes the variant index. The x3
+    /// profiles keep indexes 4 and 5 and l-BFV profiles follow them, so a record written before
+    /// l-BFV still decodes as the same x3 profile.
+    #[test]
+    fn x3_profiles_keep_their_encoded_variant_index() {
+        let encoded = |profile: BfvProfile| bincode::serialize(&profile).unwrap();
+        assert_eq!(encoded(BfvProfile::SyncDecX3Secure8192), [4, 0, 0, 0]);
+        assert_eq!(encoded(BfvProfile::SyncDecX3Insecure64), [5, 0, 0, 0]);
+        assert_eq!(encoded(BfvProfile::SsInsecureLbfv), [6, 0, 0, 0]);
+        assert_eq!(encoded(BfvProfile::SsSecure16384), [7, 0, 0, 0]);
+
+        assert_eq!(
+            bincode::deserialize::<BfvProfile>(&[4, 0, 0, 0]).unwrap(),
+            BfvProfile::SyncDecX3Secure8192
+        );
+        assert_eq!(
+            bincode::deserialize::<BfvProfile>(&[5, 0, 0, 0]).unwrap(),
+            BfvProfile::SyncDecX3Insecure64
+        );
+        assert!(bincode::deserialize::<BfvProfile>(&[8, 0, 0, 0]).is_err());
+    }
 }
