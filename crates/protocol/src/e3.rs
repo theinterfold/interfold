@@ -15,7 +15,7 @@ use crate::{
     dkg::{AttestationContext, Dkg, DkgTiming, DkgWorkResult, KeyAnchors},
     node::{
         BlobFetch, Body, Check, Classified, CommitteeRequest, CommitteeSeed, CryptoParams, DataRef,
-        Effect, FetchFailed, Kind, Note, Noted, Owing, PeerMessage, Protocol, Purpose, Scope,
+        Duty, Effect, FetchFailed, Kind, Note, Noted, Owing, PeerMessage, Protocol, Purpose, Scope,
         Serves, Stage, Submission, Transaction, WorkResult,
     },
     resend::Resend,
@@ -144,26 +144,6 @@ pub(crate) struct Ticket {
     number: u64,
     rank: usize,
     deadline: UnixSecs,
-}
-
-/// A call that several nodes can make.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-enum Duty {
-    Finalize,
-    MarkFailed,
-    Settle,
-}
-
-impl Duty {
-    const ALL: [Duty; 3] = [Duty::Finalize, Duty::MarkFailed, Duty::Settle];
-
-    fn transaction(self) -> Transaction {
-        match self {
-            Duty::Finalize => Transaction::FinalizeCommittee,
-            Duty::MarkFailed => Transaction::MarkFailed,
-            Duty::Settle => Transaction::SettleFailure,
-        }
-    }
 }
 
 /// What this node did at a duty so far.
@@ -645,6 +625,7 @@ impl E3 {
                     .accusations
                     .as_ref()
                     .is_some_and(|cases| cases.own_vote_counts(ballot)),
+                Some(Serves::Duty(duty)) => self.open(*duty).is_some(),
             }
     }
 
@@ -652,7 +633,10 @@ impl E3 {
     pub(crate) fn owed_until(&self, owing: &Owing) -> Option<UnixSecs> {
         let check = match &owing.serves {
             Some(Serves::Check(check)) => self.check_until(check),
-            Some(Serves::Fetch { .. } | Serves::Slash { .. } | Serves::Vote(_)) | None => None,
+            Some(
+                Serves::Fetch { .. } | Serves::Slash { .. } | Serves::Vote(_) | Serves::Duty(_),
+            )
+            | None => None,
         };
         self.scope_until(owing.scope).into_iter().chain(check).min()
     }
@@ -1027,10 +1011,10 @@ impl E3 {
         Some((self.stage, *deadline))
     }
 
-    /// The call this node owes at `duty`: the stage and deadline it is owed for, and the node's
-    /// place among those that can make it.
-    fn owed(&self, duty: Duty) -> Option<(Stage, UnixSecs, u64)> {
-        let (stage, deadline, place) = match duty {
+    /// The call the chain waits for at `duty` that this node can make: the stage and deadline it
+    /// is for, and the node's place among those that can make it.
+    fn open(&self, duty: Duty) -> Option<(Stage, UnixSecs, u64)> {
+        Some(match duty {
             Duty::Finalize => match self.selection {
                 Selection::Ticketed(ticket) if self.stage == Stage::Requested => {
                     (Stage::Requested, ticket.deadline, ticket.rank as u64)
@@ -1047,7 +1031,13 @@ impl E3 {
                 }
                 _ => return None,
             },
-        };
+        })
+    }
+
+    /// The call this node owes at `duty`: an open one it has not made yet for its stage and
+    /// deadline.
+    fn owed(&self, duty: Duty) -> Option<(Stage, UnixSecs, u64)> {
+        let (stage, deadline, place) = self.open(duty)?;
         let made = self.calls.get(&duty).and_then(|call| call.made);
         (made != Some((stage, deadline))).then_some((stage, deadline, place))
     }

@@ -669,6 +669,33 @@ pub enum Transaction {
     },
 }
 
+/// A call several nodes can make, each in its turn once it is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Duty {
+    Finalize,
+    MarkFailed,
+    Settle,
+}
+
+impl Duty {
+    pub(crate) const ALL: [Duty; 3] = [Duty::Finalize, Duty::MarkFailed, Duty::Settle];
+
+    pub(crate) fn transaction(self) -> Transaction {
+        match self {
+            Duty::Finalize => Transaction::FinalizeCommittee,
+            Duty::MarkFailed => Transaction::MarkFailed,
+            Duty::Settle => Transaction::SettleFailure,
+        }
+    }
+
+    /// The duty `transaction` makes the call for, if any.
+    fn of(transaction: &Transaction) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|duty| duty.transaction() == *transaction)
+    }
+}
+
 /// What an operator would want to read about a step the node took. Only steps the node admitted
 /// make notes, so a flood of refused messages writes nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -814,6 +841,7 @@ impl Effect {
             }) => Some(Serves::Slash {
                 voters: votes.iter().map(|vote| vote.vote.voter).collect(),
             }),
+            Effect::Submit(submission) => Duty::of(&submission.transaction).map(Serves::Duty),
             // This node signs and sends only its own votes.
             Effect::Sign(Signing {
                 purpose: Purpose::Accusation(ballot),
@@ -914,6 +942,9 @@ pub enum Serves {
     Slash { voters: Vec<Address> },
     /// This node's vote in a window, while it can still count there.
     Vote(Ballot),
+    /// A call at a duty, while the chain still waits for it: once another node's call did what it
+    /// asks, it reverts or does nothing.
+    Duty(Duty),
 }
 
 /// How long an effect is owed.
@@ -2014,7 +2045,13 @@ mod tests {
         registered(&mut node, &[1, 2, ME], 10);
         node.step(1, requested(1, e3(1)));
         node.step(5, seed_ready(5, e3(1), 42, 100));
+        let finalize = Effect::Submit(Submission {
+            e3: e3(1),
+            transaction: Transaction::FinalizeCommittee,
+        });
+        assert!(owes(&node, &finalize));
         node.step(100, finalized(6, e3(1), members([1, 2])));
+        assert!(!owes(&node, &finalize), "another node's call finalized it");
         assert!(submissions(&node.step(10_000, Input::Tick)).is_empty());
     }
 
@@ -3130,7 +3167,7 @@ mod tests {
     }
 
     /// After the chain fails an E3, a restart or a running task still serves its accusations and
-    /// settlement, but no longer its DKG.
+    /// settlement, but no longer its DKG. A call at a duty is owed while the chain waits for it.
     #[test]
     fn a_failed_e3_needs_its_accusation_and_settlement_effects_only() {
         let mut node = node();
@@ -3158,17 +3195,24 @@ mod tests {
             })
         };
         let (make_key, settle) = (Effect::Run(make_key), submit(Transaction::SettleFailure));
-        assert!(owes(&node, &make_key) && owes(&node, &settle));
+        let mark_failed = submit(Transaction::MarkFailed);
+        assert!(owes(&node, &make_key) && owes(&node, &mark_failed));
+        assert!(!owes(&node, &settle), "nothing to settle yet");
 
         node.step(100, failure(20, e3(1), FailureReason::DkgInvalidShares));
         assert!(!owes(&node, &make_key));
         assert!(!owes(&node, &submit(Transaction::FinalizeCommittee)));
+        assert!(!owes(&node, &mark_failed), "the chain failed it");
         assert!(owes(&node, &settle) && owes(&node, &check));
         let elsewhere = Effect::Submit(Submission {
             e3: e3(2),
             transaction: Transaction::SettleFailure,
         });
         assert!(!owes(&node, &elsewhere));
+
+        node.step(100, chain(30, ChainFact::FailureSettled { e3: e3(1) }));
+        assert!(node.e3(&e3(1)).is_some());
+        assert!(!owes(&node, &settle), "another member's call settled it");
     }
 
     #[test]
