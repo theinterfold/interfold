@@ -1275,6 +1275,38 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn repeated_unavailable_fetches_never_exclude_the_party() {
+        let fixture = fixture();
+        let mut state = fixture.state.clone();
+        let (_, _, manifest) = bundle(&fixture, 0);
+        state.admit_manifest(&manifest).unwrap();
+        // A copy with a wrong hash is reported as `Unavailable`; it must never blame the owner.
+        for attempt in 1..=5 {
+            let unavailable = failure(
+                &state,
+                0,
+                LbfvKeyShareDocumentRole::PublicKey,
+                attempt,
+                LbfvKeyShareDocumentFetchFailureClass::Unavailable,
+                Some(100 + u64::from(attempt)),
+            );
+            assert!(state.record_fetch_failure(&unavailable).unwrap());
+        }
+        assert!(!state.parties[&0].excluded);
+        assert_ne!(
+            state.parties[&0].status,
+            LbfvPartyContributionStatusV1::InvalidData
+        );
+        assert!(
+            !state.parties[&0]
+                .public_key_fetch
+                .as_ref()
+                .unwrap()
+                .permanent_invalid_data
+        );
+    }
+
+    #[test]
     fn invalid_data_permanently_excludes_the_party() {
         let fixture = fixture();
         let mut state = fixture.state.clone();
