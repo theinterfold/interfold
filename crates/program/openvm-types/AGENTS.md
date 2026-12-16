@@ -4,6 +4,9 @@ This crate owns the shared guest stream and public journal format, not backend e
 
 - Preserve header fixed-integer bincode options, complete-consumption checks, and bounded item
   framing. A length prefix must be rejected before allocating beyond the guest's per-item limit.
+- A round without a committee key must keep the header bytes that earlier guests decode. New fields
+  follow the old ones and appear only when needed, or the guest identity must select the format.
+  The compatibility test decodes a trBFV header with the pre-change layout.
 - Journal word order, byte order, and address padding must match Solidity receipt decoding. Do not
   serialize the Rust struct generically as a substitute for its explicit ABI bytes.
 - Every computation-domain field is part of receipt identity; removing one weakens replay binding
