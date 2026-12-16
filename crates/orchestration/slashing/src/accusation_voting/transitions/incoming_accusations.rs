@@ -106,6 +106,16 @@ impl AccusationVoting {
                 );
                 return;
             }
+            let forwarded_instance = self
+                .accusation_identity(accusation.proof_type, &forwarded.payload.proof)
+                .map(|identity| identity.instance);
+            if forwarded_instance != Some(accusation.proof_instance) {
+                warn!(
+                    "Forwarded C3a/C3b proof instance {:?} != accusation proof_instance {} — cannot verify",
+                    forwarded_instance, accusation.proof_instance
+                );
+                return;
+            }
             let computed_hash = Self::compute_payload_hash(forwarded);
             if computed_hash != accusation.data_hash {
                 warn!(
