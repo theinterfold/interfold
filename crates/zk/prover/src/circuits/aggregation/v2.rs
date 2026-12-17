@@ -116,14 +116,9 @@ fn prove_bin<W: Serialize>(
         .join(format!("{}.json", circuit.as_str()));
     let compiled = CompiledCircuit::from_file(&path)?;
     let witness = WitnessGenerator::new().generate_witness(&compiled, input_map)?;
-    let proof = prover.generate_recursive_aggregation_bin_proof(
-        circuit,
-        &witness,
-        job_id,
-        artifacts_dir,
-    )?;
-    let _ = prover.cleanup(job_id);
-    Ok(proof)
+    // The prover owns a per-attempt work directory and removes it on every exit. Removing the
+    // shared `job_id` parent here would delete a concurrent attempt's files.
+    prover.generate_recursive_aggregation_bin_proof(circuit, &witness, job_id, artifacts_dir)
 }
 
 #[derive(Serialize)]
