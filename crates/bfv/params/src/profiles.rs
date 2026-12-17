@@ -44,6 +44,10 @@ pub enum BfvProfile {
     SyncDecX3Secure8192,
     #[serde(rename = "sync-x3-insecure-64")]
     SyncDecX3Insecure64,
+    #[serde(rename = "ss-insecure-lbfv")]
+    SsInsecureLbfv,
+    #[serde(rename = "ss-secure-16384")]
+    SsSecure16384,
 }
 
 #[derive(Debug, Error)]
@@ -79,13 +83,15 @@ impl BfvProfile {
     }
 
     /// Definition order is also the deterministic metadata export order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::SsInsecure64,
         Self::SsSecure8192,
         Self::SyncDecInsecure64,
         Self::SyncDecSecure8192,
         Self::SyncDecX3Secure8192,
         Self::SyncDecX3Insecure64,
+        Self::SsInsecureLbfv,
+        Self::SsSecure16384,
     ];
 
     pub fn is_sync_x3(self) -> bool {
@@ -100,12 +106,17 @@ impl BfvProfile {
             Self::SyncDecSecure8192 => "sync-secure-8192",
             Self::SyncDecX3Secure8192 => "sync-x3-secure-8192",
             Self::SyncDecX3Insecure64 => "sync-x3-insecure-64",
+            Self::SsInsecureLbfv => "ss-insecure-lbfv",
+            Self::SsSecure16384 => "ss-secure-16384",
         }
     }
 
     pub fn protocol(self) -> BfvDecryptionProtocol {
         match self {
-            Self::SsInsecure64 | Self::SsSecure8192 => BfvDecryptionProtocol::SecretShared,
+            Self::SsInsecure64
+            | Self::SsSecure8192
+            | Self::SsInsecureLbfv
+            | Self::SsSecure16384 => BfvDecryptionProtocol::SecretShared,
             Self::SyncDecInsecure64
             | Self::SyncDecSecure8192
             | Self::SyncDecX3Secure8192
@@ -121,6 +132,8 @@ impl BfvProfile {
             Self::SsSecure8192 | Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
                 BfvPreset::SecureThreshold8192
             }
+            Self::SsInsecureLbfv => BfvPreset::InsecureThresholdLbfv,
+            Self::SsSecure16384 => BfvPreset::SecureThreshold16384,
         }
     }
 
@@ -141,6 +154,8 @@ impl BfvProfile {
             Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
                 BfvPreset::SecureSyncDkg8192.name()
             }
+            Self::SsInsecureLbfv => BfvPreset::InsecureDkgLbfv.name(),
+            Self::SsSecure16384 => BfvPreset::SecureDkg16384.name(),
         }
     }
 
@@ -154,13 +169,18 @@ impl BfvProfile {
             Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => {
                 BfvPreset::SecureSyncDkg8192.into()
             }
+            Self::SsInsecureLbfv => BfvPreset::InsecureDkgLbfv.into(),
+            Self::SsSecure16384 => BfvPreset::SecureDkg16384.into(),
         }
     }
 
     /// Transport parameters are selected by protocol, not by the shared threshold tuple.
     pub fn dkg_preset(self) -> Result<BfvPreset, BfvProfileError> {
         match self {
-            Self::SsInsecure64 | Self::SsSecure8192 => self
+            Self::SsInsecure64
+            | Self::SsSecure8192
+            | Self::SsInsecureLbfv
+            | Self::SsSecure16384 => self
                 .threshold_preset()
                 .dkg_counterpart()
                 .ok_or(BfvProfileError::UnsupportedDkgPreset(self.name())),
@@ -191,7 +211,10 @@ impl BfvProfile {
                 Some(insecure_64::DEGREE.min(256))
             }
             Self::SyncDecSecure8192 | Self::SyncDecX3Secure8192 => Some(256),
-            Self::SsInsecure64 | Self::SsSecure8192 => None,
+            Self::SsInsecure64
+            | Self::SsSecure8192
+            | Self::SsInsecureLbfv
+            | Self::SsSecure16384 => None,
         }
     }
 
@@ -216,6 +239,11 @@ impl BfvProfile {
                     | CiphernodesCommitteeSize::Micro
                     | CiphernodesCommitteeSize::Small
                     | CiphernodesCommitteeSize::Medium
+            ) | (
+                Self::SsInsecureLbfv | Self::SsSecure16384,
+                CiphernodesCommitteeSize::Minimum
+                    | CiphernodesCommitteeSize::Micro
+                    | CiphernodesCommitteeSize::Small
             ) | (
                 Self::SyncDecInsecure64 | Self::SyncDecSecure8192,
                 CiphernodesCommitteeSize::Minimum
@@ -245,7 +273,10 @@ impl BfvProfile {
     /// wait until its E3s end, and only then disable it here. See "Retiring a BFV profile" in
     /// `docs/architecture/upgrades.md`.
     pub fn admission_enabled(self) -> bool {
-        matches!(self, Self::SsInsecure64 | Self::SsSecure8192)
+        matches!(
+            self,
+            Self::SsInsecure64 | Self::SsSecure8192 | Self::SsInsecureLbfv | Self::SsSecure16384
+        )
     }
 
     pub fn ensure_admission_enabled(self) -> Result<(), BfvProfileError> {
@@ -260,6 +291,8 @@ impl BfvProfile {
         match self {
             Self::SsInsecure64 => "insecure-64",
             Self::SsSecure8192 => "secure-8192",
+            Self::SsInsecureLbfv => "insecure-lbfv",
+            Self::SsSecure16384 => "secure-16384",
             profile => profile.name(),
         }
     }
@@ -404,5 +437,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Stores and events encode a profile with bincode, which writes the variant index. The x3
+    /// profiles keep indexes 4 and 5 and l-BFV profiles follow them, so a record written before
+    /// l-BFV still decodes as the same x3 profile.
+    #[test]
+    fn x3_profiles_keep_their_encoded_variant_index() {
+        let encoded = |profile: BfvProfile| bincode::serialize(&profile).unwrap();
+        assert_eq!(encoded(BfvProfile::SyncDecX3Secure8192), [4, 0, 0, 0]);
+        assert_eq!(encoded(BfvProfile::SyncDecX3Insecure64), [5, 0, 0, 0]);
+        assert_eq!(encoded(BfvProfile::SsInsecureLbfv), [6, 0, 0, 0]);
+        assert_eq!(encoded(BfvProfile::SsSecure16384), [7, 0, 0, 0]);
+
+        assert_eq!(
+            bincode::deserialize::<BfvProfile>(&[4, 0, 0, 0]).unwrap(),
+            BfvProfile::SyncDecX3Secure8192
+        );
+        assert_eq!(
+            bincode::deserialize::<BfvProfile>(&[5, 0, 0, 0]).unwrap(),
+            BfvProfile::SyncDecX3Insecure64
+        );
+        assert!(bincode::deserialize::<BfvProfile>(&[8, 0, 0, 0]).is_err());
     }
 }

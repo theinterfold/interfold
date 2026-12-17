@@ -8,7 +8,7 @@
 
 use e3_committee::CiphernodesCommitteeSize::{self, Medium, Micro, Minimum, Small};
 use e3_fhe_params::{
-    utils::{compute_modulus_bit, compute_native_crt_coeff_bit},
+    utils::{compute_exact_modulus_bit, compute_native_crt_coeff_bit},
     BfvPreset,
 };
 use fhe::{
@@ -115,7 +115,7 @@ fn main() -> Result<()> {
              [dependencies]\nlib = {{ path = {lib:?} }}\n"
         ),
     )?;
-    let bit = compute_modulus_bit(&params);
+    let bit = compute_exact_modulus_bit(&params);
     let min_bits = compute_native_crt_coeff_bit(&[*qis.iter().min().ok_or("no CRT moduli")?]);
     let max_bits = compute_native_crt_coeff_bit(qis);
     let check = format!(
