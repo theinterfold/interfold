@@ -58,6 +58,20 @@ fn store_cached_proof(proof: &Proof, label: &str) {
         .expect("cached public signals");
 }
 
+/// Stores two proofs so an interrupted run never leaves a reusable half: both entries are removed
+/// first, so a partial write leaves at least one missing and the next run regenerates the pair.
+fn store_cached_pair(first: &Proof, first_label: &str, second: &Proof, second_label: &str) {
+    if let Some(directory) = secure_lbfv_cache_dir(PROOF_CACHE_ENV) {
+        for label in [first_label, second_label] {
+            for extension in ["proof", "public"] {
+                let _ = fs::remove_file(directory.join(format!("{label}.{extension}")));
+            }
+        }
+    }
+    store_cached_proof(first, first_label);
+    store_cached_proof(second, second_label);
+}
+
 fn print_measurement(label: &str, proof: &Proof) {
     println!(
         "{label}: proof_bytes={}, public_signal_bytes={}, public_fields={}",
@@ -143,20 +157,26 @@ async fn secure_generation_fold_kernel_proves_and_verifies() {
         )
         .expect("matching RLK row");
 
-    let pk_vk = load_vk_artifacts(
-        &prover.circuits_dir(CircuitVariant::Recursive, &artifacts_dir),
-        CircuitName::LbfvPkGeneration,
-    )
-    .expect("public-key row VK");
-    let pk_cache_label = format!(
-        "lbfv_pk_generation_row_{}",
-        pk_vk.key_hash.trim_start_matches("0x")
+    let recursive_dir = prover.circuits_dir(CircuitVariant::Recursive, &artifacts_dir);
+    let pk_vk = load_vk_artifacts(&recursive_dir, CircuitName::LbfvPkGeneration)
+        .expect("public-key row VK");
+    let rlk_vk = load_vk_artifacts(&recursive_dir, CircuitName::RlkGeneration).expect("RLK row VK");
+    // The fold requires both rows to commit to the same secret key, so the two proofs are one
+    // cache entry: either both come from the cache or both are generated from this key.
+    let pair_label = format!(
+        "generation_row_pair_{}_{}",
+        pk_vk.key_hash.trim_start_matches("0x"),
+        rlk_vk.key_hash.trim_start_matches("0x")
     );
-    let pk_proof =
-        if let Some(cached) = load_cached_proof(CircuitName::LbfvPkGeneration, &pk_cache_label) {
-            cached
-        } else {
-            let proof = prove_lbfv_pk_generation_row(
+    let pk_cache_label = format!("{pair_label}_pk");
+    let rlk_cache_label = format!("{pair_label}_rlk");
+    let (pk_proof, rlk_proof) = match (
+        load_cached_proof(CircuitName::LbfvPkGeneration, &pk_cache_label),
+        load_cached_proof(CircuitName::RlkGeneration, &rlk_cache_label),
+    ) {
+        (Some(pk_proof), Some(rlk_proof)) => (pk_proof, rlk_proof),
+        _ => {
+            let pk_proof = prove_lbfv_pk_generation_row(
                 &prover,
                 &pk_config,
                 &pk_data,
@@ -164,9 +184,18 @@ async fn secure_generation_fold_kernel_proves_and_verifies() {
                 &artifacts_dir,
             )
             .expect("PK generation proof");
-            store_cached_proof(&proof, &pk_cache_label);
-            proof
-        };
+            let rlk_proof = prove_rlk_generation_row(
+                &prover,
+                &rlk_config,
+                &rlk_data,
+                "secure-v2-generation-fold",
+                &artifacts_dir,
+            )
+            .expect("RLK generation row proof");
+            store_cached_pair(&pk_proof, &pk_cache_label, &rlk_proof, &rlk_cache_label);
+            (pk_proof, rlk_proof)
+        }
+    };
     print_measurement("lbfv_pk_generation", &pk_proof);
     assert!(prover
         .verify_proof_with_variant(
@@ -177,31 +206,6 @@ async fn secure_generation_fold_kernel_proves_and_verifies() {
             &artifacts_dir,
         )
         .expect("PK generation verification"));
-
-    let rlk_vk = load_vk_artifacts(
-        &prover.circuits_dir(CircuitVariant::Recursive, &artifacts_dir),
-        CircuitName::RlkGeneration,
-    )
-    .expect("RLK row VK");
-    let rlk_cache_label = format!(
-        "rlk_generation_row_{}",
-        rlk_vk.key_hash.trim_start_matches("0x")
-    );
-    let rlk_proof =
-        if let Some(cached) = load_cached_proof(CircuitName::RlkGeneration, &rlk_cache_label) {
-            cached
-        } else {
-            let proof = prove_rlk_generation_row(
-                &prover,
-                &rlk_config,
-                &rlk_data,
-                "secure-v2-generation-fold",
-                &artifacts_dir,
-            )
-            .expect("RLK generation row proof");
-            store_cached_proof(&proof, &rlk_cache_label);
-            proof
-        };
     print_measurement("rlk_generation", &rlk_proof);
     assert!(prover
         .verify_proof_with_variant(
@@ -266,8 +270,20 @@ async fn secure_generation_fold_kernel_proves_and_verifies() {
         )
         .expect("RLK aggregation row");
 
+    // A rebuilt aggregation circuit has a new VK; its proofs start a new cache entry and leave the
+    // earlier campaign's proofs in place.
+    let pk_aggregation_vk = load_vk_artifacts(&recursive_dir, CircuitName::LbfvPkAggregation)
+        .expect("PK aggregation VK");
+    let rlk_aggregation_vk =
+        load_vk_artifacts(&recursive_dir, CircuitName::RlkAggregation).expect("RLK aggregation VK");
+    let aggregation_namespace = format!(
+        "{}_{}",
+        pk_aggregation_vk.key_hash.trim_start_matches("0x"),
+        rlk_aggregation_vk.key_hash.trim_start_matches("0x")
+    );
+    let pk_aggregation_label = format!("lbfv_pk_aggregation_{aggregation_namespace}");
     let pk_aggregation_proof = if let Some(cached) =
-        load_cached_proof(CircuitName::LbfvPkAggregation, "lbfv_pk_aggregation")
+        load_cached_proof(CircuitName::LbfvPkAggregation, &pk_aggregation_label)
     {
         cached
     } else {
@@ -281,7 +297,7 @@ async fn secure_generation_fold_kernel_proves_and_verifies() {
                 &artifacts_dir,
             )
             .expect("PK aggregation proof");
-        store_cached_proof(&proof, "lbfv_pk_aggregation");
+        store_cached_proof(&proof, &pk_aggregation_label);
         proof
     };
     print_measurement("lbfv_pk_aggregation", &pk_aggregation_proof);
@@ -300,7 +316,7 @@ async fn secure_generation_fold_kernel_proves_and_verifies() {
     let mut rlk_aggregation_proofs = Vec::new();
     for component in RlkAggregationComponent::ALL {
         rlk_aggregation_data.component = component;
-        let name = format!("rlk_aggregation_{component:?}").to_lowercase();
+        let name = format!("rlk_aggregation_{aggregation_namespace}_{component:?}").to_lowercase();
         let proof = if let Some(cached) = load_cached_proof(CircuitName::RlkAggregation, &name) {
             cached
         } else {
