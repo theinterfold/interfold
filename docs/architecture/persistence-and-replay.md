@@ -348,10 +348,12 @@ the encrypted seed and completed publication bundle; `//publickey_lbfv_collectio
 manifests, content-addressed documents, attempts, absolute retries, candidate IDs and sealed
 commitments; `//publickey_lbfv_aggregation/v1/` retains accepted contribution documents and both
 operational keys before final-proof dispatch; `//publickey_lbfv_publication/v1/` retains the local
-publication intent before emission. Publication schema 2 rejects pending version-2 key envelopes.
-Persist one immutable aggregation failure before publishing it; recovery of that failure must not
-resume rows, folds, final proofs, or publication. Terminal cleanup does not erase old secret-bearing
-protocol-event records from historical logs.
+publication intent before emission. The collection, aggregation and publication sidecars each accept
+only persisted schema 1. The publication sidecar also rejects a pending version-2 key envelope. The
+envelope version is separate from the schema version. Persist one immutable aggregation failure
+before publishing it; recovery of that failure must not resume rows, folds, final proofs, or
+publication. Terminal cleanup does not erase old secret-bearing protocol-event records from
+historical logs.
 
 Persisted snapshots/events are positional bincode; gossip embeds bincode in a versioned envelope.
 Only some types have per-type versions (for example BondOwnerState). Until a tested per-type
