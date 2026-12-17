@@ -91,9 +91,10 @@ body:not(.nextra-banner-hidden) .nextra-banner-container:has(.if-news) ~ .nextra
   top: var(--if-banner-offset);
 }
 
-/* Nextra already reserves the navbar height for in-page links. */
-.nextra-content .subheading-anchor {
-  scroll-margin-top: var(--if-banner-offset, 0px);
+/* Nextra reserves space for the navbar. Add the banner and a small gap
+   because the inline anchor starts slightly below the top of its heading. */
+body:not(.nextra-banner-hidden) .nextra-banner-container:has(.if-news) ~ div .subheading-anchor {
+  scroll-margin-top: calc(var(--if-banner-offset) + 0.75rem);
 }
 
 @media (min-width: 768px) {
