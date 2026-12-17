@@ -8,10 +8,17 @@ Converting the resulting witness to a JSON value took another **93 ms** in a sep
 The [40 raw records](native.jsonl) come from isolated builds of [V1 `f9651a2`][v1] with its
 [original lockfile][lock] and [fhe.rs `e454a38`][fork]. The current
 [Rust benchmark](../../../crates/zk/benchmarks/README.md#threshold-bfv-host-work) uses the same
-public fixture and checks its fingerprints. It links the development benchmark crate, so its build
-graph, binary size and memory footprint can differ. `exact`, internal traces and commitment reuse
-below describe separate experiments on disposable builds. The branch leaves production witness code
-unchanged.
+public fixture and checks its fingerprints. Linking the development benchmark crate changes the
+dependency graph and can affect binary size, allocation sizes and timings. `exact`, internal
+traces and commitment reuse below describe separate experiments on disposable builds.
+
+The original driver, collector and independent arithmetic checks are in a local archive,
+`plico-6-original.patch` (SHA-256
+`447cffffe124840880662a163f2157ecac6bacca7b87d3fbfdd086fe69399eb6`), based on Plico
+`2103926e46b3112058607940992cfc6b040903b0d51dc78253f1b3d6cbf13c11`. Reproducing the internal
+traces, reuse experiments and process RSS measurements requires that archive. The Cargo benchmark
+checks the pinned digests in memory and prints text. It does not regenerate the JSONL or rerun
+the original export mutation tests.
 
 ## Original build record
 
@@ -138,7 +145,7 @@ commitments and cleanup. Credit that algorithm change once.
 
 The combined rows have their own timers. `encrypt_row` alone (1.62 ms serial) encodes the source,
 encrypts and copies the key and coins into circuit data. `partial` alone (1.37 ms) copies synthetic
-noise, transforms the key and computes the partial. `convert_c6` (0.40 ms) clones the ciphertext and
+noise, transforms the key and computes the partial. `convert_c6` (0.39 ms) clones the ciphertext and
 converts three native inputs to CRT polynomials. Both witness rows include the host's remaining
 conversions and checks. `to_json` builds the prover's input value; it excludes text output, backend
 ABI encoding and proving.

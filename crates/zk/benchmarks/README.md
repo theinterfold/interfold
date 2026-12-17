@@ -43,14 +43,15 @@ name. Historical result directories and that config stay under `circuits/benchma
 ## Threshold BFV host work
 
 Run the [Rust benchmark](benches/threshold/main.rs) on the fixed, public secure-16384 / Small
-fixture. It needs no generated proofs or local circuit builds. Only use its synthetic keys, shares
-and coins.
+fixture. Only use its synthetic keys, shares and coins. Keep the environment variable on each
+command: it tells the prover dependency to skip rebuilding circuit fixtures. Without it, a host
+with Nargo installed can overwrite the tracked `dummy.json` and start a circuit build.
 
 ```bash
-cargo bench --locked -p e3-zk-benchmarks --bench threshold -- suite 1
-cargo bench --locked -p e3-zk-benchmarks --bench threshold -- roots 4
-cargo bench --locked -p e3-zk-benchmarks --bench threshold -- dealer 4
-cargo bench --locked -p e3-zk-benchmarks --bench threshold --features threshold-heap -- suite 1
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo bench --locked -p e3-zk-benchmarks --bench threshold -- suite 1
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo bench --locked -p e3-zk-benchmarks --bench threshold -- roots 4
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo bench --locked -p e3-zk-benchmarks --bench threshold -- dealer 4
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo bench --locked -p e3-zk-benchmarks --bench threshold --features threshold-heap -- suite 1
 ```
 
 `suite` measures arithmetic, sharing, encryption, multiplication, relinearization, C3 and C6 witness
@@ -69,10 +70,13 @@ The [historical run](../../../circuits/benchmarks/results_threshold_secure_small
 measured the existing exact transform. To repeat that comparison in a disposable checkout, in
 [`product_for_fold`](../witness/src/negacyclic.rs#L122) replace `let product = lhs.mul(rhs);` with
 `let product = ntt_negacyclic_mul(lhs, rhs, n).expect("NTT fallback");` and run the same commands.
-This change is only for the fixed fixture. The historical internal timings and commitment reuse
-experiments required additional instrumentation and are archived separately.
+This change is only for the fixed fixture. The report identifies the archived driver used for
+internal timings and commitment reuse. The Cargo benchmark prints timings or heap counters as text.
 
 ## Measurement rules
+
+These rules apply to `pnpm bench:circuits`. The Rust host benchmark above has its own timers and
+repetition counts.
 
 - Each selected case runs once. The command uses an optimized Cargo profile; run metadata records
   the profile, and a debug-profile run is labeled non-performance data.
@@ -222,9 +226,14 @@ failover and reopen. Standalone verifier estimates replay the mined calls after 
 ## Focused checks
 
 ```bash
-pnpm test:circuit-bench
-cargo check -p e3-zk-benchmarks
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 pnpm test:circuit-bench
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo check --locked -p e3-zk-benchmarks
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo check --locked -p e3-zk-benchmarks --bench threshold
+E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1 cargo check --locked -p e3-zk-benchmarks --bench threshold --features threshold-heap
 ```
+
+The last two commands compile the timing and allocation variants. `pnpm test:circuit-bench` does
+not build either one.
 
 The tests cover selection, ABI projection, nullable outcomes, artifact identity, and
 external-command failures. They do not claim to verify mocked cryptographic proofs. The retained
