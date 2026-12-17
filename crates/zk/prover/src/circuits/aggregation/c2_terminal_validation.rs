@@ -17,6 +17,7 @@
 use crate::circuits::vk;
 use crate::error::ZkError;
 use crate::prover::ZkProver;
+use ark_ff::{BigInteger, PrimeField};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_events::{CircuitName, CircuitVariant, Proof, ProofType};
 use e3_fhe_params::BfvPreset;
@@ -40,6 +41,27 @@ pub struct C2TerminalAnchors {
     pub chunk_vk_hash: BigUint,
     /// Hash of the canonical `C2ChunkBatch` VK.
     pub batch_vk_hash: BigUint,
+}
+
+/// A `.vk_hash` sidecar must be Barretenberg's Poseidon2 hash of its `.vk` fields. An inconsistent
+/// pair is a damaged local artifact; trusting it would anchor a signed proof to a hash that no key
+/// has.
+fn check_vk_pair(vk: &vk::VkArtifacts, circuit: CircuitName) -> Result<(), ZkError> {
+    let fields: Vec<ark_bn254::Fr> = vk
+        .verification_key_bytes
+        .chunks(32)
+        .map(ark_bn254::Fr::from_be_bytes_mod_order)
+        .collect();
+    let computed = e3_safe::bb_poseidon2_hash(&fields)
+        .into_bigint()
+        .to_bytes_be();
+    if computed.as_slice() != vk.key_hash_bytes.as_slice() {
+        return Err(ZkError::InvalidInput(format!(
+            "{} .vk_hash does not match its .vk",
+            circuit.as_str()
+        )));
+    }
+    Ok(())
 }
 
 /// A `.vk_hash` file holds one field element; anything at or above `r` is a damaged artifact.
@@ -75,6 +97,8 @@ impl C2TerminalAnchors {
         let default_dir = prover.circuits_dir(CircuitVariant::Default, artifacts_dir);
         let chunk_vk = vk::load_vk_artifacts(&recursive_dir, chunk_circuit)?;
         let batch_vk = vk::load_vk_artifacts(&default_dir, CircuitName::C2ChunkBatch)?;
+        check_vk_pair(&chunk_vk, chunk_circuit)?;
+        check_vk_pair(&batch_vk, CircuitName::C2ChunkBatch)?;
         Ok(Self {
             chunk_vk_hash: canonical_anchor(chunk_vk.key_hash_bytes, chunk_circuit)?,
             batch_vk_hash: canonical_anchor(batch_vk.key_hash_bytes, CircuitName::C2ChunkBatch)?,
@@ -171,8 +195,8 @@ pub fn validate_c2_terminal_proof(
 #[cfg(test)]
 mod tests {
     use super::{
-        expected_public_field_count, scalar_field_modulus, validate_c2_terminal_proof,
-        C2TerminalAnchors,
+        check_vk_pair, expected_public_field_count, scalar_field_modulus,
+        validate_c2_terminal_proof, C2TerminalAnchors,
     };
     use crate::error::ZkError;
     use e3_committee::CiphernodesCommitteeSize;
@@ -211,6 +235,33 @@ mod tests {
         fields.extend(std::iter::repeat_with(|| BigUint::from(7u8)).take(MINIMUM_FIELDS - 3));
         fields.push(batch_hash.clone());
         fields
+    }
+
+    #[test]
+    fn vk_pair_rejects_a_sidecar_that_is_not_the_key_hash() {
+        use ark_ff::{BigInteger, PrimeField};
+        let bytes = [[1u8; 32], [2u8; 32]].concat();
+        let fields: Vec<ark_bn254::Fr> = bytes
+            .chunks(32)
+            .map(ark_bn254::Fr::from_be_bytes_mod_order)
+            .collect();
+        let hash: [u8; 32] = e3_safe::bb_poseidon2_hash(&fields)
+            .into_bigint()
+            .to_bytes_be()
+            .try_into()
+            .unwrap();
+        let mut vk = crate::circuits::vk::VkArtifacts {
+            verification_key: Vec::new(),
+            key_hash: String::new(),
+            verification_key_bytes: bytes,
+            key_hash_bytes: hash,
+        };
+        assert!(check_vk_pair(&vk, CircuitName::C2ChunkBatch).is_ok());
+        vk.key_hash_bytes[31] ^= 1;
+        assert!(matches!(
+            check_vk_pair(&vk, CircuitName::C2ChunkBatch),
+            Err(ZkError::InvalidInput(_))
+        ));
     }
 
     fn anchors(chunk: u8, batch: u8) -> C2TerminalAnchors {
