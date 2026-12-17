@@ -16,7 +16,9 @@ use alloy::primitives::Address;
 use common::{find_bb, secure_lbfv_cache_dir, secure_lbfv_committee};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_events::{CircuitName, CircuitVariant, Proof};
-use e3_fhe_params::{build_pair_for_preset, lbfv_crs_seed, lbfv_urs_seed, BfvPreset};
+use e3_fhe_params::{
+    build_pair_for_preset, lbfv_crs_seed, lbfv_row_count, lbfv_urs_seed, BfvPreset,
+};
 use e3_utils::utility_types::ArcBytes;
 use e3_zk_config::DkgInputType;
 use e3_zk_prover::BBPath;
@@ -53,7 +55,11 @@ use rand::rng;
 const RUN_ENV: &str = "INTERFOLD_RUN_V2_FINAL_PROOF";
 const ARTIFACT_ROOT_ENV: &str = "INTERFOLD_SECURE_16384_ARTIFACTS";
 const FINAL_CACHE_ENV: &str = "INTERFOLD_V2_FINAL_PROOF_CACHE";
-const LBFV_ROWS: u32 = 5;
+const VERIFY_CACHE_ENV: &str = "INTERFOLD_VERIFY_V2_FINAL_PROOF_CACHE";
+
+fn lbfv_rows(preset: BfvPreset) -> u32 {
+    lbfv_row_count(preset).expect("l-BFV preset") as u32
+}
 
 struct NodeInputs {
     party_id: u64,
@@ -260,7 +266,7 @@ fn prove_generation_fold(
     let rlk_adapter = RlkGenerationAdapter::from_config(&rlk_config).expect("RLK adapter");
 
     let mut accumulator = None;
-    for row in 0..LBFV_ROWS {
+    for row in 0..lbfv_rows(preset) {
         report_phase(&format!("{label} generation row {row} start"));
         let pk_data = generation_adapter
             .row_data(
@@ -458,16 +464,20 @@ fn build_node(
 
 #[tokio::test]
 async fn secure_dkg_aggregator_v2_proves_and_verifies_evm() {
-    if env::var_os(RUN_ENV).is_none() {
-        println!("skipping: {RUN_ENV} is not set");
+    // `RUN_ENV` proves the whole chain and ignores any cached proof. `VERIFY_CACHE_ENV` only
+    // verifies the proof a previous full run saved.
+    let run_chain = env::var_os(RUN_ENV).is_some();
+    let verify_cache = !run_chain && env::var_os(VERIFY_CACHE_ENV).is_some();
+    if !run_chain && !verify_cache {
+        println!("skipping: neither {RUN_ENV} nor {VERIFY_CACHE_ENV} is set");
         return;
     }
 
     let Some(artifact_root) = env::var_os(ARTIFACT_ROOT_ENV).map(PathBuf::from) else {
-        panic!("{ARTIFACT_ROOT_ENV} is required when {RUN_ENV} is set");
+        panic!("{ARTIFACT_ROOT_ENV} is required");
     };
     let Some(bb) = find_bb().await else {
-        panic!("bb is required when {RUN_ENV} is set");
+        panic!("bb is required");
     };
     let preset = BfvPreset::SecureThreshold16384;
     let committee_size = secure_lbfv_committee();
@@ -486,7 +496,8 @@ async fn secure_dkg_aggregator_v2_proves_and_verifies_evm() {
     let backend = ZkBackend::new(BBPath::Default(bb), artifact_root, work.path().join("work"));
     let prover = ZkProver::new(&backend);
 
-    if let Some(cached) = load_final_cache() {
+    if verify_cache {
+        let cached = load_final_cache().expect("cached final proof to verify");
         print_measurement("dkg_aggregator_v2.cached", &cached);
         assert!(prover
             .verify_proof_with_variant(
@@ -678,7 +689,7 @@ async fn secure_dkg_aggregator_v2_proves_and_verifies_evm() {
         )
         .unwrap();
     let mut aggregation_fold = None;
-    for row in 0..LBFV_ROWS {
+    for row in 0..lbfv_rows(preset) {
         report_phase(&format!("aggregation row {row} start"));
         let pk_data = LbfvPkAggregationCircuitData {
             committee: committee.clone(),
