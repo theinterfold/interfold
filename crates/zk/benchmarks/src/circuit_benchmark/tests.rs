@@ -1171,3 +1171,61 @@ fn integration_child_uses_validated_bb_even_when_path_selects_another_binary() {
         .env("PATH", &bin);
     assert!(run_logged(&mut without_forwarding, &root.join("negative-control.log")).is_err());
 }
+
+#[test]
+fn l_bfv_artifacts_load_from_the_flat_published_directory() {
+    use e3_zk_config::{CircuitName, CircuitVariant};
+    let temp = tempfile::tempdir().unwrap();
+    let dist = temp.path().join("dist/circuits");
+    let pair = dist.join("insecure-lbfv/minimum");
+    fs::create_dir_all(&pair).unwrap();
+    write_json(
+        &pair.join(".build-stamp.json"),
+        &serde_json::json!({"preset":"insecure-lbfv","committee":"minimum","sourceHash":"published"}),
+    )
+    .unwrap();
+    let compiled = include_str!("../../../../../crates/zk/prover/tests/fixtures/dummy.json");
+    let document: serde_json::Value = serde_json::from_str(compiled).unwrap();
+    let noir = document["noir_version"]
+        .as_str()
+        .unwrap()
+        .split('+')
+        .next()
+        .unwrap();
+    let circuit = CircuitName::RlkGeneration;
+    // The builder publishes `{variant}/{group}/{name}`, without the `lbfv/` package prefix.
+    assert_eq!(circuit.package_path(), "lbfv/threshold/rlk_generation");
+    let mut files = serde_json::Map::new();
+    for extension in ["json", "vk"] {
+        let relative = format!(
+            "insecure-lbfv/minimum/recursive/{}/{}.{extension}",
+            circuit.dir_path(),
+            circuit.as_str()
+        );
+        let path = dist.join(&relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, if extension == "json" { compiled } else { "key" }).unwrap();
+        files.insert(relative, artifacts::digest(&path).unwrap().into());
+    }
+    write_json(
+        &dist.join("checksums.json"),
+        &serde_json::json!({"algorithm":"sha256","files":files}),
+    )
+    .unwrap();
+    let backend = e3_zk_prover::ZkBackend::new(
+        e3_zk_prover::BBPath::Custom(temp.path().join("bb")),
+        dist,
+        temp.path().join("work"),
+    );
+    let prover = e3_zk_prover::ZkProver::new(&backend);
+    artifacts::load(
+        temp.path(),
+        &prover,
+        "insecure-lbfv/minimum",
+        Case::Named(circuit),
+        CircuitVariant::Recursive,
+        noir,
+        true,
+    )
+    .unwrap();
+}

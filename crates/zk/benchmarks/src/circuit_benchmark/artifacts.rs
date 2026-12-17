@@ -213,7 +213,9 @@ pub(crate) fn load(
         let variant_root = prover.circuits_dir(variant, "");
         let (preset, committee) = pair.split_once('/').context("Artifact pair identity")?;
         (
-            prover.circuits_dir(variant, pair).join(case.path()),
+            prover
+                .circuits_dir(variant, pair)
+                .join(case.artifact_path()),
             validate_pair(
                 variant_root.parent().context("Artifact root")?,
                 preset,
