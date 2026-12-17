@@ -286,7 +286,8 @@ await sdk.onInterfoldEvent(
   `publicKey`) when a candidate is complete and its Keccak-256 hash matches. Otherwise it returns
   `undefined`.
 - It accepts only the first candidate from each publisher.
-- It rejects keys larger than `MAX_COMMITTEE_PUBLIC_KEY_BYTES` (16 MiB). Each chunk is at most
+- It rejects keys larger than `MAX_COMMITTEE_PUBLIC_KEY_BYTES` (16 MiB, the l-BFV limit; the
+  contracts accept at most 512 KiB for other parameter sets). Each chunk is at most
   `MAX_COMMITTEE_PUBLIC_KEY_CHUNK_BYTES` (90 KiB).
 - It tracks 128 E3s by default (`DEFAULT_MAX_TRACKED_COMMITTEE_KEYS`) and evicts the least recently
   used E3 first. `clear(e3Id)` removes the state for one E3 and makes the assembler ignore its later
