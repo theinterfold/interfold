@@ -45,11 +45,10 @@ import {
 } from "./utils";
 
 /**
- * Default timeout configuration (in seconds). The DKG window is 21,600 s, the floor InterfoldPricing
- * sets for secure-16384; trBFV rounds get the same longer window, and their quotes are billed for it.
+ * Default timeout configuration (in seconds)
  */
 const DEFAULT_TIMEOUT_CONFIG = {
-  dkgWindow: 21_600,
+  dkgWindow: 7200,
   computeWindow: 86400,
   decryptionWindow: 3600,
 };
