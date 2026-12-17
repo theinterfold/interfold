@@ -642,7 +642,7 @@ fn replay_identifies_historical_medium_by_its_full_shape() {
     let mut doc = serde_json::json!({"benchmark_config": {
         "mode": "secure", "committee": "large", "committee_n": 45, "committee_h": 34, "committee_t": 22
     }});
-    let select = |doc: &serde_json::Value, name| protocol::configuration(doc, None, name, 1);
+    let select = |doc: &serde_json::Value, name| protocol::configuration(doc, None, None, name, 1);
     assert_eq!(
         select(&doc, Some("medium")).unwrap().committee,
         CiphernodesCommitteeSize::Medium
@@ -660,7 +660,7 @@ fn replay_identifies_historical_medium_by_its_full_shape() {
 #[test]
 fn an_insecure_64_export_replays_on_the_insecure_64_pair() {
     let doc = serde_json::json!({"benchmark_config":{"mode":"insecure","bfv_preset_subdir":"insecure-64","committee_n":3,"committee_h":2,"committee_t":1}});
-    let cfg = protocol::configuration(&doc, None, None, 1).unwrap();
+    let cfg = protocol::configuration(&doc, None, None, None, 1).unwrap();
     assert_eq!(cfg.preset, "insecure-64");
 }
 
@@ -671,16 +671,16 @@ fn an_l_bfv_export_replays_on_its_own_archive() {
         ("secure-16384", "secure-16384", "secure"),
     ] {
         let doc = serde_json::json!({"benchmark_config":{"mode":mode,"bfv_preset_subdir":archive,"committee_n":3,"committee_h":2,"committee_t":1}});
-        let cfg = protocol::configuration(&doc, None, None, 1).unwrap();
+        let cfg = protocol::configuration(&doc, None, None, None, 1).unwrap();
         assert_eq!(
             (cfg.mode.as_str(), cfg.preset.as_str()),
             (replay_mode, archive)
         );
     }
     let doc = serde_json::json!({"benchmark_config":{"mode":"insecure","bfv_preset_subdir":"insecure-lbfv","committee_n":3,"committee_h":2,"committee_t":1}});
-    assert!(protocol::configuration(&doc, None, None, 1).is_err());
+    assert!(protocol::configuration(&doc, None, None, None, 1).is_err());
     let doc = serde_json::json!({"benchmark_config":{"mode":"insecure","bfv_preset_subdir":"insecure","committee_n":3,"committee_h":2,"committee_t":1}});
-    assert!(protocol::configuration(&doc, None, None, 1).is_err());
+    assert!(protocol::configuration(&doc, None, None, None, 1).is_err());
 }
 
 #[test]
@@ -711,11 +711,11 @@ fn the_integration_scenario_is_named_by_the_l_bfv_archive() {
 #[test]
 fn replay_rejects_bad_proofs_and_wrong_configuration_before_evm_execution() {
     let doc = serde_json::json!({"benchmark_config":{"mode":"insecure","bfv_preset_subdir":"insecure-64","committee_n":3,"committee_h":2,"committee_t":1},"folded_artifacts":{"dkg_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"},"decryption_aggregator":{"proof_hex":"0x01","public_inputs_hex":"0x00"}}});
-    assert!(protocol::configuration(&doc, Some("secure"), None, 1).is_err());
-    assert!(protocol::configuration(&doc, None, Some("micro"), 1).is_err());
+    assert!(protocol::configuration(&doc, Some("secure"), None, None, 1).is_err());
+    assert!(protocol::configuration(&doc, None, None, Some("micro"), 1).is_err());
     // The standalone folded file carries its pair at the top level, outside the summary.
     let x3 = serde_json::json!({"preset": "sync-x3-secure-8192", "committee": "micro"});
-    assert!(protocol::configuration(&x3, Some("secure"), Some("micro"), 1).is_err());
+    assert!(protocol::configuration(&x3, Some("secure"), None, Some("micro"), 1).is_err());
     assert!(protocol::folded(&doc).is_err());
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("summary.json");
@@ -726,6 +726,7 @@ fn replay_rejects_bad_proofs_and_wrong_configuration_before_evm_execution() {
         &temp.path().join("absent-repository"),
         &output,
         &input,
+        None,
         None,
         None
     )
@@ -806,7 +807,7 @@ fn replay_records_dkg_and_decryption_verifier_gas_from_the_evm_replay() {
     stub_hardhat(root, serde_json::json!({"dkg":100,"dec":200}));
     let output = root.join("replayed");
     fs::create_dir_all(&output).unwrap();
-    protocol::replay(root, &output, &saved_proof_input(root), None, None).unwrap();
+    protocol::replay(root, &output, &saved_proof_input(root), None, None, None).unwrap();
     let result = protocol::read_json(&output.join("protocol_results.json")).unwrap();
     assert_eq!(result["complete"], true);
     assert_eq!(result["verify_gas"]["dkg"], 100);
@@ -822,7 +823,8 @@ fn replay_rejects_an_evm_replay_that_omits_decryption_verifier_gas() {
     stub_hardhat(root, serde_json::json!({"dkg":100}));
     let output = root.join("replayed");
     fs::create_dir_all(&output).unwrap();
-    let error = protocol::replay(root, &output, &saved_proof_input(root), None, None).unwrap_err();
+    let error =
+        protocol::replay(root, &output, &saved_proof_input(root), None, None, None).unwrap_err();
     assert!(format!("{error:#}").contains("omitted DKG or decryption verifier gas"));
     let result = protocol::read_json(&output.join("protocol_results.json")).unwrap();
     assert_eq!(result["complete"], false);
@@ -1228,4 +1230,44 @@ fn l_bfv_artifacts_load_from_the_flat_published_directory() {
         true,
     )
     .unwrap();
+}
+
+#[test]
+fn replay_rejects_a_preset_that_disagrees_with_the_saved_export() {
+    let export = |archive: &str| serde_json::json!({"benchmark_config":{"mode":"insecure","bfv_preset_subdir":archive,"committee_n":3,"committee_h":2,"committee_t":1}});
+    let saved = export("insecure-64");
+    let error = protocol::configuration(&saved, None, Some("insecure-lbfv"), None, 1).unwrap_err();
+    assert!(
+        error.to_string().contains("disagrees with exported preset"),
+        "{error:#}"
+    );
+    assert!(protocol::configuration(&saved, None, Some("secure-8192"), None, 1).is_err());
+    assert!(protocol::configuration(&saved, None, Some("insecure"), None, 1).is_err());
+    let cfg = protocol::configuration(&saved, None, Some("insecure-64"), None, 1).unwrap();
+    assert_eq!(cfg.preset, "insecure-64");
+    // Without an explicit preset the export's own metadata selects the archive.
+    let cfg = protocol::configuration(&export("insecure-64"), None, None, None, 1).unwrap();
+    assert_eq!(cfg.preset, "insecure-64");
+
+    // The command line refuses the disagreement before any tool runs.
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("summary.json");
+    let output = temp.path().join("replay");
+    write_json(&input, &saved).unwrap();
+    let options = Options::parse_from([
+        "bench",
+        "replay",
+        "--input",
+        input.to_str().unwrap(),
+        "--output",
+        output.to_str().unwrap(),
+        "--preset",
+        "insecure-lbfv",
+    ]);
+    let error = execute(temp.path(), &options).unwrap_err();
+    assert!(
+        error.to_string().contains("Replay preset insecure-lbfv"),
+        "{error:#}"
+    );
+    assert!(!output.join("evm-replay.log").exists());
 }
