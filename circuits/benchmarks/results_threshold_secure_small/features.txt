@@ -1,0 +1,458 @@
+e3-zk-witness v0.20.0 (crates/zk/witness) []
+├── alloy-primitives v1.4.1 [rlp,serde,std]
+│   ├── alloy-rlp v0.3.13 [std]
+│   │   └── bytes v1.11.1 [serde,std]
+│   │       └── serde v1.0.228 [alloc,default,derive,serde_derive,std]
+│   │           ├── serde_core v1.0.228 [alloc,result,std]
+│   │           └── serde_derive v1.0.228 (proc-macro) [default]
+│   │               ├── proc-macro2 v1.0.106 [default,proc-macro]
+│   │               │   └── unicode-ident v1.0.22 []
+│   │               ├── quote v1.0.45 [default,proc-macro]
+│   │               │   └── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │               └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut]
+│   │                   ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │                   ├── quote v1.0.45 [default,proc-macro] (*)
+│   │                   └── unicode-ident v1.0.22 []
+│   ├── bytes v1.11.1 [serde,std] (*)
+│   ├── cfg-if v1.0.4 []
+│   ├── const-hex v1.17.0 [alloc,core-error,serde,std]
+│   │   ├── cfg-if v1.0.4 []
+│   │   └── serde_core v1.0.228 [alloc,result,std]
+│   ├── derive_more v2.1.1 [add,add_assign,as_ref,deref,deref_mut,display,from,from_str,index,index_mut,into,into_iterator,not]
+│   │   └── derive_more-impl v2.1.1 (proc-macro) [add,add_assign,as_ref,default,deref,deref_mut,display,from,from_str,index,index_mut,into,into_iterator,not]
+│   │       ├── convert_case v0.10.0 []
+│   │       │   └── unicode-segmentation v1.12.0 []
+│   │       ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │       ├── quote v1.0.45 [default,proc-macro] (*)
+│   │       ├── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │       └── unicode-xid v0.2.6 [default]
+│   │       [build-dependencies]
+│   │       └── rustc_version v0.4.1 []
+│   │           └── semver v1.0.27 [default,std]
+│   ├── itoa v1.0.17 []
+│   ├── paste v1.0.15 (proc-macro) []
+│   ├── ruint v1.17.2 [alloc,alloy-rlp,serde,std]
+│   │   ├── alloy-rlp v0.3.13 [std] (*)
+│   │   ├── ruint-macro v1.2.1 (proc-macro) []
+│   │   └── serde_core v1.0.228 [alloc,result,std]
+│   ├── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   └── tiny-keccak v2.0.2 [keccak]
+│       └── crunchy v0.2.4 [default,limit_128]
+├── anyhow v1.0.98 [default,std]
+├── ark-bn254 v0.5.0 [curve,default,scalar_field]
+│   ├── ark-ec v0.5.0 []
+│   │   ├── ahash v0.8.12 []
+│   │   │   ├── cfg-if v1.0.4 []
+│   │   │   ├── once_cell v1.21.3 [alloc,default,race,std]
+│   │   │   └── zerocopy v0.8.37 [simd]
+│   │   │   [build-dependencies]
+│   │   │   └── version_check v0.9.5 []
+│   │   ├── ark-ff v0.5.0 [default]
+│   │   │   ├── ark-ff-asm v0.5.0 (proc-macro) []
+│   │   │   │   ├── quote v1.0.45 [default,proc-macro] (*)
+│   │   │   │   └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │   │   ├── ark-ff-macros v0.5.0 (proc-macro) []
+│   │   │   │   ├── num-bigint v0.4.6 []
+│   │   │   │   │   ├── num-integer v0.1.46 [i128]
+│   │   │   │   │   │   └── num-traits v0.2.19 [i128]
+│   │   │   │   │   │       [build-dependencies]
+│   │   │   │   │   │       └── autocfg v1.5.0 []
+│   │   │   │   │   └── num-traits v0.2.19 [i128] (*)
+│   │   │   │   ├── num-traits v0.2.19 [i128] (*)
+│   │   │   │   ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │   │   │   ├── quote v1.0.45 [default,proc-macro] (*)
+│   │   │   │   └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │   │   ├── ark-serialize v0.5.0 [ark-serialize-derive,derive]
+│   │   │   │   ├── ark-serialize-derive v0.5.0 (proc-macro) []
+│   │   │   │   │   ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │   │   │   │   ├── quote v1.0.45 [default,proc-macro] (*)
+│   │   │   │   │   └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │   │   │   ├── ark-std v0.5.0 [default,getrandom,std]
+│   │   │   │   │   ├── num-traits v0.2.19 [default,i128,libm,std]
+│   │   │   │   │   │   └── libm v0.2.16 [arch,default]
+│   │   │   │   │   │   [build-dependencies]
+│   │   │   │   │   │   └── autocfg v1.5.0 []
+│   │   │   │   │   └── rand v0.8.5 [alloc,default,getrandom,libc,rand_chacha,std,std_rng]
+│   │   │   │   │       ├── libc v0.2.180 []
+│   │   │   │   │       ├── rand_chacha v0.3.1 [std]
+│   │   │   │   │       │   ├── ppv-lite86 v0.2.21 [simd,std]
+│   │   │   │   │       │   │   └── zerocopy v0.8.37 [simd]
+│   │   │   │   │       │   └── rand_core v0.6.4 [alloc,getrandom,std]
+│   │   │   │   │       │       └── getrandom v0.2.17 [std]
+│   │   │   │   │       │           ├── cfg-if v1.0.4 []
+│   │   │   │   │       │           └── libc v0.2.180 []
+│   │   │   │   │       └── rand_core v0.6.4 [alloc,getrandom,std] (*)
+│   │   │   │   ├── arrayvec v0.7.6 []
+│   │   │   │   ├── digest v0.10.7 [alloc,block-buffer,core-api,default,std]
+│   │   │   │   │   ├── block-buffer v0.10.4 []
+│   │   │   │   │   │   └── generic-array v0.14.7 [more_lengths]
+│   │   │   │   │   │       └── typenum v1.20.1 []
+│   │   │   │   │   │       [build-dependencies]
+│   │   │   │   │   │       └── version_check v0.9.5 []
+│   │   │   │   │   └── crypto-common v0.1.7 [std]
+│   │   │   │   │       ├── generic-array v0.14.7 [more_lengths] (*)
+│   │   │   │   │       └── typenum v1.20.1 []
+│   │   │   │   └── num-bigint v0.4.6 [default,std]
+│   │   │   │       ├── num-integer v0.1.46 [default,i128,std]
+│   │   │   │       │   └── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   │       └── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   ├── ark-std v0.5.0 [default,getrandom,std] (*)
+│   │   │   ├── arrayvec v0.7.6 []
+│   │   │   ├── digest v0.10.7 [alloc,block-buffer,core-api,default,std] (*)
+│   │   │   ├── educe v0.6.0 (proc-macro) [Clone,Copy,Debug,Default,Deref,DerefMut,Eq,Hash,Into,Ord,PartialEq,PartialOrd,default]
+│   │   │   │   ├── enum-ordinalize v4.3.2 [derive]
+│   │   │   │   │   └── enum-ordinalize-derive v4.3.2 (proc-macro) []
+│   │   │   │   │       ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │   │   │   │       ├── quote v1.0.45 [default,proc-macro] (*)
+│   │   │   │   │       └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │   │   │   ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │   │   │   ├── quote v1.0.45 [default,proc-macro] (*)
+│   │   │   │   └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │   │   ├── itertools v0.13.0 []
+│   │   │   │   └── either v1.15.0 [std,use_std]
+│   │   │   ├── num-bigint v0.4.6 [default,std] (*)
+│   │   │   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   ├── paste v1.0.15 (proc-macro) []
+│   │   │   └── zeroize v1.9.0 [alloc,default,zeroize_derive]
+│   │   │       └── zeroize_derive v1.5.0 (proc-macro) []
+│   │   │           ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │   │           ├── quote v1.0.45 [default,proc-macro] (*)
+│   │   │           └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │   ├── ark-poly v0.5.0 []
+│   │   │   ├── ahash v0.8.12 [] (*)
+│   │   │   ├── ark-ff v0.5.0 [default] (*)
+│   │   │   ├── ark-serialize v0.5.0 [ark-serialize-derive,derive] (*)
+│   │   │   ├── ark-std v0.5.0 [default,getrandom,std] (*)
+│   │   │   ├── educe v0.6.0 (proc-macro) [Clone,Copy,Debug,Default,Deref,DerefMut,Eq,Hash,Into,Ord,PartialEq,PartialOrd,default] (*)
+│   │   │   └── hashbrown v0.15.5 [allocator-api2,inline-more]
+│   │   │       └── allocator-api2 v0.2.21 [alloc]
+│   │   ├── ark-serialize v0.5.0 [ark-serialize-derive,derive] (*)
+│   │   ├── ark-std v0.5.0 [default,getrandom,std] (*)
+│   │   ├── educe v0.6.0 (proc-macro) [Clone,Copy,Debug,Default,Deref,DerefMut,Eq,Hash,Into,Ord,PartialEq,PartialOrd,default] (*)
+│   │   ├── hashbrown v0.15.5 [allocator-api2,inline-more] (*)
+│   │   ├── itertools v0.13.0 [] (*)
+│   │   ├── num-bigint v0.4.6 [default,std] (*)
+│   │   ├── num-integer v0.1.46 [default,i128,std] (*)
+│   │   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   └── zeroize v1.9.0 [alloc,default,zeroize_derive] (*)
+│   ├── ark-ff v0.5.0 [default] (*)
+│   └── ark-std v0.5.0 [default,getrandom,std] (*)
+├── ark-ff v0.5.0 [default] (*)
+├── e3-committee v0.20.0 (crates/committee) []
+│   ├── anyhow v1.0.98 [default,std]
+│   └── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+├── e3-committee-hash v0.20.0 (crates/committee/hash) []
+│   ├── alloy-primitives v1.4.1 [rlp,serde,std] (*)
+│   ├── alloy-sol-types v1.4.1 [default,std]
+│   │   ├── alloy-primitives v1.4.1 [rlp,serde,std] (*)
+│   │   └── alloy-sol-macro v1.4.1 (proc-macro) []
+│   │       ├── alloy-sol-macro-expander v1.4.1 []
+│   │       │   ├── alloy-sol-macro-input v1.4.1 []
+│   │       │   │   ├── const-hex v1.17.0 [alloc,core-error]
+│   │       │   │   │   └── cfg-if v1.0.4 []
+│   │       │   │   ├── dunce v1.0.5 []
+│   │       │   │   ├── heck v0.5.0 []
+│   │       │   │   ├── macro-string v0.1.4 []
+│   │       │   │   │   ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │       │   │   │   ├── quote v1.0.45 [default,proc-macro] (*)
+│   │       │   │   │   └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │       │   │   ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │       │   │   ├── quote v1.0.45 [default,proc-macro] (*)
+│   │       │   │   ├── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │       │   │   └── syn-solidity v1.5.4 [visit,visit-mut]
+│   │       │   │       ├── paste v1.0.15 (proc-macro) []
+│   │       │   │       ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │       │   │       ├── quote v1.0.45 [default,proc-macro] (*)
+│   │       │   │       └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │       │   ├── const-hex v1.17.0 [alloc,core-error] (*)
+│   │       │   ├── heck v0.5.0 []
+│   │       │   ├── indexmap v2.14.0 [default,std]
+│   │       │   │   ├── equivalent v1.0.2 []
+│   │       │   │   └── hashbrown v0.17.1 []
+│   │       │   ├── proc-macro-error2 v2.0.1 [default,syn-error]
+│   │       │   │   ├── proc-macro-error-attr2 v2.0.0 (proc-macro) []
+│   │       │   │   │   ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │       │   │   │   └── quote v1.0.45 [default,proc-macro] (*)
+│   │       │   │   ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │       │   │   ├── quote v1.0.45 [default,proc-macro] (*)
+│   │       │   │   └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │       │   ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │       │   ├── quote v1.0.45 [default,proc-macro] (*)
+│   │       │   ├── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │       │   ├── syn-solidity v1.5.4 [visit,visit-mut] (*)
+│   │       │   └── tiny-keccak v2.0.2 [keccak]
+│   │       │       └── crunchy v0.2.4 [default,limit_128]
+│   │       ├── alloy-sol-macro-input v1.4.1 [] (*)
+│   │       ├── proc-macro-error2 v2.0.1 [default,syn-error] (*)
+│   │       ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │       ├── quote v1.0.45 [default,proc-macro] (*)
+│   │       └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   ├── hex v0.4.3 [alloc,default,std]
+│   └── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+├── e3-fhe-params v0.20.0 (crates/bfv/params) [abi-encoding,default]
+│   ├── alloy-dyn-abi v1.4.1 [default,std]
+│   │   ├── alloy-json-abi v1.4.1 [std]
+│   │   │   ├── alloy-primitives v1.4.1 [rlp,serde,std] (*)
+│   │   │   ├── alloy-sol-type-parser v1.5.4 [serde,std]
+│   │   │   │   ├── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   │   │   │   └── winnow v0.7.14 [alloc,std]
+│   │   │   └── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   │   ├── alloy-primitives v1.4.1 [rlp,serde,std] (*)
+│   │   ├── alloy-sol-type-parser v1.5.4 [serde,std] (*)
+│   │   ├── alloy-sol-types v1.4.1 [default,std] (*)
+│   │   ├── itoa v1.0.17 []
+│   │   └── winnow v0.7.14 [alloc,std]
+│   ├── alloy-primitives v1.4.1 [rlp,serde,std] (*)
+│   ├── anyhow v1.0.98 [default,std]
+│   ├── clap v4.6.0 [color,default,derive,error-context,help,std,suggestions,usage]
+│   │   ├── clap_builder v4.6.0 [color,error-context,help,std,suggestions,usage]
+│   │   │   ├── anstream v1.0.0 [auto,default,wincon]
+│   │   │   │   ├── anstyle v1.0.13 [default,std]
+│   │   │   │   ├── anstyle-parse v1.0.0 [default,utf8]
+│   │   │   │   │   └── utf8parse v0.2.2 [default]
+│   │   │   │   ├── anstyle-query v1.1.5 []
+│   │   │   │   ├── colorchoice v1.0.4 []
+│   │   │   │   ├── is_terminal_polyfill v1.70.2 [default]
+│   │   │   │   └── utf8parse v0.2.2 [default]
+│   │   │   ├── anstyle v1.0.13 [default,std]
+│   │   │   ├── clap_lex v1.1.0 []
+│   │   │   └── strsim v0.11.1 []
+│   │   └── clap_derive v4.6.0 (proc-macro) [default]
+│   │       ├── heck v0.5.0 []
+│   │       ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │       ├── quote v1.0.45 [default,proc-macro] (*)
+│   │       └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   ├── e3-committee v0.20.0 (crates/committee) [] (*)
+│   ├── fhe v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) [experimental-mbfv]
+│   │   ├── bincode v1.3.3 []
+│   │   │   └── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   │   ├── doc-comment v0.3.4 []
+│   │   ├── fhe-math v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) []
+│   │   │   ├── ethnum v1.5.3 []
+│   │   │   ├── fhe-traits v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) []
+│   │   │   │   └── rand v0.9.5 [alloc,default,os_rng,small_rng,std,std_rng,thread_rng]
+│   │   │   │       ├── rand_chacha v0.9.0 [default,std]
+│   │   │   │       │   ├── ppv-lite86 v0.2.21 [simd,std] (*)
+│   │   │   │       │   └── rand_core v0.9.5 [os_rng,std]
+│   │   │   │       │       └── getrandom v0.3.4 [std]
+│   │   │   │       │           ├── cfg-if v1.0.4 []
+│   │   │   │       │           └── libc v0.2.180 []
+│   │   │   │       └── rand_core v0.9.5 [os_rng,std] (*)
+│   │   │   ├── fhe-util v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) []
+│   │   │   │   ├── num-bigint-dig v0.9.1 [default,prime,rand,serde,std,u64_digit]
+│   │   │   │   │   ├── libm v0.2.16 [arch,default]
+│   │   │   │   │   ├── num-integer v0.1.46 [default,i128,std] (*)
+│   │   │   │   │   ├── num-iter v0.1.45 [i128,std]
+│   │   │   │   │   │   ├── num-integer v0.1.46 [default,i128,std] (*)
+│   │   │   │   │   │   └── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   │   │   │   [build-dependencies]
+│   │   │   │   │   │   └── autocfg v1.5.0 []
+│   │   │   │   │   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   │   │   ├── once_cell v1.21.3 [alloc,default,race,std]
+│   │   │   │   │   ├── rand v0.9.5 [alloc,default,os_rng,small_rng,std,std_rng,thread_rng] (*)
+│   │   │   │   │   ├── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   │   │   │   │   └── smallvec v1.15.1 [write]
+│   │   │   │   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   │   ├── prime_factorization v1.0.5 []
+│   │   │   │   │   ├── itertools v0.10.5 [default,use_alloc,use_std]
+│   │   │   │   │   │   └── either v1.15.0 [std,use_std]
+│   │   │   │   │   ├── num v0.4.3 [default,num-bigint,std]
+│   │   │   │   │   │   ├── num-bigint v0.4.6 [default,std] (*)
+│   │   │   │   │   │   ├── num-complex v0.4.6 [bytemuck,std]
+│   │   │   │   │   │   │   ├── bytemuck v1.25.0 [aarch64_simd,wasm_simd]
+│   │   │   │   │   │   │   └── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   │   │   │   ├── num-integer v0.1.46 [default,i128,std] (*)
+│   │   │   │   │   │   ├── num-iter v0.1.45 [i128,std] (*)
+│   │   │   │   │   │   ├── num-rational v0.4.2 [num-bigint,num-bigint-std,std]
+│   │   │   │   │   │   │   ├── num-bigint v0.4.6 [default,std] (*)
+│   │   │   │   │   │   │   ├── num-integer v0.1.46 [default,i128,std] (*)
+│   │   │   │   │   │   │   └── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   │   │   │   └── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   │   │   └── rand v0.8.5 [alloc,default,getrandom,libc,rand_chacha,std,std_rng] (*)
+│   │   │   │   ├── rand v0.9.5 [alloc,default,os_rng,small_rng,std,std_rng,thread_rng] (*)
+│   │   │   │   ├── rand_distr v0.5.1 [alloc,default,std]
+│   │   │   │   │   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   │   │   └── rand v0.9.5 [alloc,default,os_rng,small_rng,std,std_rng,thread_rng] (*)
+│   │   │   │   └── rayon v1.10.0 []
+│   │   │   │       ├── either v1.15.0 [std,use_std]
+│   │   │   │       └── rayon-core v1.13.0 []
+│   │   │   │           ├── crossbeam-deque v0.8.6 [default,std]
+│   │   │   │           │   ├── crossbeam-epoch v0.9.20 [alloc,std]
+│   │   │   │           │   │   └── crossbeam-utils v0.8.21 [default,std]
+│   │   │   │           │   └── crossbeam-utils v0.8.21 [default,std]
+│   │   │   │           └── crossbeam-utils v0.8.21 [default,std]
+│   │   │   ├── itertools v0.15.0 [default,use_alloc,use_std]
+│   │   │   │   └── either v1.15.0 [std,use_std]
+│   │   │   ├── ndarray v0.17.2 [default,serde,std]
+│   │   │   │   ├── matrixmultiply v0.3.10 [cgemm,std]
+│   │   │   │   │   └── rawpointer v0.2.1 []
+│   │   │   │   │   [build-dependencies]
+│   │   │   │   │   └── autocfg v1.5.0 []
+│   │   │   │   ├── num-complex v0.4.6 [bytemuck,std] (*)
+│   │   │   │   ├── num-integer v0.1.46 [default,i128,std] (*)
+│   │   │   │   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   │   ├── rawpointer v0.2.1 []
+│   │   │   │   └── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   │   │   ├── num-bigint v0.5.1 [default,rand_0_9,rand_core_0_9,serde,std]
+│   │   │   │   ├── num-integer v0.1.46 [default,i128,std] (*)
+│   │   │   │   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   │   ├── rand v0.9.5 [alloc,default,os_rng,small_rng,std,std_rng,thread_rng] (*)
+│   │   │   │   ├── rand_core v0.9.5 [os_rng,std] (*)
+│   │   │   │   └── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   │   │   ├── num-bigint-dig v0.9.1 [default,prime,rand,serde,std,u64_digit] (*)
+│   │   │   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   │   ├── prost v0.14.4 [default,derive,std]
+│   │   │   │   ├── bytes v1.11.1 [serde,std] (*)
+│   │   │   │   └── prost-derive v0.14.4 (proc-macro) []
+│   │   │   │       ├── anyhow v1.0.98 [default,std]
+│   │   │   │       ├── itertools v0.14.0 [default,use_alloc,use_std]
+│   │   │   │       │   └── either v1.15.0 [std,use_std]
+│   │   │   │       ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │   │   │       ├── quote v1.0.45 [default,proc-macro] (*)
+│   │   │   │       └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │   │   ├── pulp v0.22.3 [default,relaxed-simd,std,x86-v3]
+│   │   │   │   ├── bytemuck v1.25.0 [aarch64_simd,wasm_simd]
+│   │   │   │   ├── cfg-if v1.0.4 []
+│   │   │   │   ├── libm v0.2.16 [arch,default]
+│   │   │   │   ├── num-complex v0.4.6 [bytemuck,std] (*)
+│   │   │   │   ├── paste v1.0.15 (proc-macro) []
+│   │   │   │   ├── pulp-wasm-simd-flag v0.1.1 [relaxed-simd]
+│   │   │   │   └── reborrow v0.5.5 [default]
+│   │   │   │   [build-dependencies]
+│   │   │   │   └── version_check v0.9.5 []
+│   │   │   ├── rand v0.9.5 [alloc,default,os_rng,small_rng,std,std_rng,thread_rng] (*)
+│   │   │   ├── rand_chacha v0.9.0 [default,std] (*)
+│   │   │   ├── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   │   │   ├── sha2 v0.10.9 [default,std]
+│   │   │   │   ├── cfg-if v1.0.4 []
+│   │   │   │   ├── cpufeatures v0.2.17 []
+│   │   │   │   │   └── libc v0.2.180 []
+│   │   │   │   └── digest v0.10.7 [alloc,block-buffer,core-api,default,std] (*)
+│   │   │   ├── thiserror v2.0.20 [default,std]
+│   │   │   │   └── thiserror-impl v2.0.20 (proc-macro) []
+│   │   │   │       ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │   │   │       ├── quote v1.0.45 [default,proc-macro] (*)
+│   │   │   │       └── syn v3.0.3 [clone-impls,default,derive,parsing,printing,proc-macro]
+│   │   │   │           ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │   │   │           ├── quote v1.0.45 [default,proc-macro] (*)
+│   │   │   │           └── unicode-ident v1.0.22 []
+│   │   │   └── zeroize v1.9.0 [alloc,default,zeroize_derive] (*)
+│   │   │   [build-dependencies]
+│   │   │   └── prost-build v0.14.4 [default,format]
+│   │   │       ├── heck v0.5.0 []
+│   │   │       ├── itertools v0.14.0 [default,use_alloc,use_std] (*)
+│   │   │       ├── log v0.4.29 []
+│   │   │       ├── multimap v0.10.1 []
+│   │   │       ├── petgraph v0.8.3 [std]
+│   │   │       │   ├── fixedbitset v0.5.7 []
+│   │   │       │   ├── hashbrown v0.15.5 [default-hasher,inline-more]
+│   │   │       │   │   └── foldhash v0.1.5 []
+│   │   │       │   └── indexmap v2.14.0 [default,std] (*)
+│   │   │       ├── prettyplease v0.2.37 []
+│   │   │       │   ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│   │   │       │   └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │   │       ├── prost v0.14.4 [derive]
+│   │   │       │   ├── bytes v1.11.1 []
+│   │   │       │   └── prost-derive v0.14.4 (proc-macro) [] (*)
+│   │   │       ├── prost-types v0.14.4 []
+│   │   │       │   └── prost v0.14.4 [derive] (*)
+│   │   │       ├── regex v1.11.1 [std,unicode-bool]
+│   │   │       │   ├── regex-automata v0.4.13 [alloc,meta,nfa-pikevm,nfa-thompson,std,syntax,unicode-bool]
+│   │   │       │   │   └── regex-syntax v0.8.8 [std,unicode-bool]
+│   │   │       │   └── regex-syntax v0.8.8 [std,unicode-bool]
+│   │   │       ├── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+│   │   │       └── tempfile v3.20.0 []
+│   │   │           ├── fastrand v2.3.0 [alloc,default,std]
+│   │   │           ├── once_cell v1.21.3 [alloc,race,std]
+│   │   │           └── rustix v1.1.3 [alloc,default,fs,std]
+│   │   │               ├── bitflags v2.10.0 [std]
+│   │   │               ├── errno v0.3.14 [std]
+│   │   │               │   └── libc v0.2.180 [std]
+│   │   │               └── libc v0.2.180 [std]
+│   │   ├── fhe-traits v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) [] (*)
+│   │   ├── fhe-util v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) [] (*)
+│   │   ├── itertools v0.15.0 [default,use_alloc,use_std] (*)
+│   │   ├── ndarray v0.17.2 [default,serde,std] (*)
+│   │   ├── num-bigint v0.5.1 [default,rand_0_9,rand_core_0_9,serde,std] (*)
+│   │   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   │   ├── prost v0.14.4 [default,derive,std] (*)
+│   │   ├── rand v0.9.5 [alloc,default,os_rng,small_rng,std,std_rng,thread_rng] (*)
+│   │   ├── rand_chacha v0.9.0 [default,std] (*)
+│   │   ├── rand_distr v0.5.1 [alloc,default,std] (*)
+│   │   ├── rayon v1.10.0 [] (*)
+│   │   ├── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   │   ├── thiserror v2.0.20 [default,std] (*)
+│   │   ├── zeroize v1.9.0 [alloc,default,zeroize_derive] (*)
+│   │   └── zeroize_derive v1.5.0 (proc-macro) [] (*)
+│   │   [build-dependencies]
+│   │   └── prost-build v0.14.4 [default,format] (*)
+│   ├── fhe-math v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) [] (*)
+│   ├── num-bigint v0.5.1 [default,rand_0_9,rand_core_0_9,serde,std] (*)
+│   ├── num-integer v0.1.46 [default,i128,std] (*)
+│   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   ├── rand v0.9.5 [alloc,default,os_rng,small_rng,std,std_rng,thread_rng] (*)
+│   ├── rand_chacha v0.9.0 [default,std] (*)
+│   ├── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   └── thiserror v1.0.69 []
+│       └── thiserror-impl v1.0.69 (proc-macro) []
+│           ├── proc-macro2 v1.0.106 [default,proc-macro] (*)
+│           ├── quote v1.0.45 [default,proc-macro] (*)
+│           └── syn v2.0.117 [clone-impls,default,derive,extra-traits,full,parsing,printing,proc-macro,visit,visit-mut] (*)
+├── e3-polynomial v0.20.0 (crates/polynomial) [default,serde]
+│   ├── num-bigint v0.5.1 [default,rand_0_9,rand_core_0_9,serde,std] (*)
+│   ├── num-integer v0.1.46 [default,i128,std] (*)
+│   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   ├── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   └── thiserror v1.0.69 [] (*)
+├── e3-polynomial-fhe v0.20.0 (crates/polynomial/fhe-adapter) []
+│   ├── e3-polynomial v0.20.0 (crates/polynomial) [default,serde] (*)
+│   ├── fhe-math v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) [] (*)
+│   └── num-bigint v0.5.1 [default,rand_0_9,rand_core_0_9,serde,std] (*)
+├── e3-safe v0.20.0 (crates/safe) []
+│   ├── ark-bn254 v0.5.0 [curve,default,scalar_field] (*)
+│   ├── ark-ff v0.5.0 [default] (*)
+│   ├── hex v0.4.3 [alloc,default,std]
+│   ├── sha3 v0.10.8 [default,std]
+│   │   ├── digest v0.10.7 [alloc,block-buffer,core-api,default,std] (*)
+│   │   └── keccak v0.1.5 []
+│   │       └── cpufeatures v0.2.17 [] (*)
+│   └── taceo-poseidon2 v0.2.1 [bn254,default,full,t12,t16,t2,t3,t4,t8]
+│       ├── ark-bn254 v0.5.0 [curve,default,scalar_field] (*)
+│       ├── ark-ff v0.5.0 [default] (*)
+│       ├── ark-std v0.5.0 [default,getrandom,std] (*)
+│       ├── num-bigint v0.4.6 [default,std] (*)
+│       └── num-traits v0.2.19 [default,i128,libm,std] (*)
+├── e3-zk-config v0.20.0 (crates/zk/config) []
+│   ├── anyhow v1.0.98 [default,std]
+│   ├── ark-bn254 v0.5.0 [curve,default,scalar_field] (*)
+│   ├── ark-ff v0.5.0 [default] (*)
+│   ├── e3-committee v0.20.0 (crates/committee) [] (*)
+│   ├── e3-fhe-params v0.20.0 (crates/bfv/params) [abi-encoding,default] (*)
+│   ├── e3-polynomial v0.20.0 (crates/polynomial) [default,serde] (*)
+│   ├── e3-polynomial-fhe v0.20.0 (crates/polynomial/fhe-adapter) [] (*)
+│   ├── fhe v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) [experimental-mbfv] (*)
+│   ├── num-bigint v0.5.1 [default,rand_0_9,rand_core_0_9,serde,std] (*)
+│   ├── num-integer v0.1.46 [default,i128,std] (*)
+│   ├── num-traits v0.2.19 [default,i128,libm,std] (*)
+│   ├── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+│   └── thiserror v1.0.69 [] (*)
+├── fhe v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) [experimental-mbfv] (*)
+├── fhe-math v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) [] (*)
+├── fhe-traits v0.8.0 (https://github.com/gnosisguild/fhe.rs?tag=v0.8.0#e454a38f) [] (*)
+├── hex v0.4.3 [alloc,default,std]
+├── itertools v0.14.0 [default,use_alloc,use_std]
+│   └── either v1.15.0 [std,use_std]
+├── ndarray v0.17.2 [default,serde,std] (*)
+├── num-bigint v0.5.1 [default,rand_0_9,rand_core_0_9,serde,std] (*)
+├── num-integer v0.1.46 [default,i128,std] (*)
+├── num-traits v0.2.19 [default,i128,libm,std] (*)
+├── rand v0.9.5 [alloc,default,os_rng,small_rng,std,std_rng,thread_rng] (*)
+├── rayon v1.10.0 [] (*)
+├── serde v1.0.228 [alloc,default,derive,serde_derive,std] (*)
+├── serde_json v1.0.145 [default,std]
+│   ├── itoa v1.0.17 []
+│   ├── memchr v2.7.6 [alloc,std]
+│   ├── ryu v1.0.22 []
+│   └── serde_core v1.0.228 [alloc,result,std]
+├── thiserror v1.0.69 [] (*)
+└── zeroize v1.9.0 [alloc,default,zeroize_derive] (*)

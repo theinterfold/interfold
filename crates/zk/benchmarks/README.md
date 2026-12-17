@@ -40,6 +40,38 @@ or restricted selections fail. `--preset` names the protocol preset and its arti
 default) or `secure-16384` (l-BFV). `protocol` and `gas` run the integration scenario of the same
 name. Historical result directories and that config stay under `circuits/benchmarks/`.
 
+## Threshold BFV host work
+
+Run the [Rust benchmark](benches/threshold/main.rs) on the fixed, public secure-16384 / Small
+fixture. It needs no generated proofs or local circuit builds. Only use its synthetic keys, shares
+and coins.
+
+```bash
+cargo bench --locked -p e3-zk-benchmarks --bench threshold -- suite 1
+cargo bench --locked -p e3-zk-benchmarks --bench threshold -- roots 4
+cargo bench --locked -p e3-zk-benchmarks --bench threshold -- dealer 4
+cargo bench --locked -p e3-zk-benchmarks --bench threshold --features threshold-heap -- suite 1
+```
+
+`suite` measures arithmetic, sharing, encryption, multiplication, relinearization, C3 and C6 witness
+preparation, JSON construction and recovery from ten shares. `roots` computes the commitments from
+the original keys and rows. `dealer` splits one secret and smudging noise, then encrypts and
+prepares 216 witnesses. It excludes proofs and publication. Allow several minutes for the dealer.
+Both modes check the same ordered commitment pairs.
+
+Choose one or four workers. Append `check` to run once without warm repetitions. Keep results only
+when the final fixture check passes. The first call retains its output for checks. Warm times
+include dropping outputs; the benchmark prints their median and individual nanoseconds (three
+repetitions, one for `dealer`). `threshold-heap` measures allocations on the first call instead of
+timing. Peak live bytes include earlier results still in memory.
+
+The [historical run](../../../circuits/benchmarks/results_threshold_secure_small/report.md) also
+measured the existing exact transform. To repeat that comparison in a disposable checkout, in
+[`product_for_fold`](../witness/src/negacyclic.rs#L122) replace `let product = lhs.mul(rhs);` with
+`let product = ntt_negacyclic_mul(lhs, rhs, n).expect("NTT fallback");` and run the same commands.
+This change is only for the fixed fixture. The historical internal timings and commitment reuse
+experiments required additional instrumentation and are archived separately.
+
 ## Measurement rules
 
 - Each selected case runs once. The command uses an optimized Cargo profile; run metadata records

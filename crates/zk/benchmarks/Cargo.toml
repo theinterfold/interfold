@@ -28,3 +28,20 @@ serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 toml.workspace = true
+
+[[bench]]
+name = "threshold"
+harness = false
+
+[features]
+threshold-heap = []
+
+[dev-dependencies]
+e3-polynomial.workspace = true
+e3-polynomial-fhe.workspace = true
+fhe-math.workspace = true
+fhe-traits.workspace = true
+ndarray.workspace = true
+num-bigint.workspace = true
+rand.workspace = true
+rayon.workspace = true
