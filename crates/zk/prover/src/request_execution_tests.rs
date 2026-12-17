@@ -773,16 +773,27 @@ async fn lbfv_c2_anchor_load_failure_is_a_request_error_and_mismatch_a_rejection
     let e3_id = E3id::new("7", 31_337);
     let directory = "secure-16384/minimum";
 
-    // One child VK hash (1), the secret chunk root, 3 * 6 commitments, and the batch VK hash (2).
+    // Anchors are loaded only when each `.vk_hash` is the Poseidon2 hash of its `.vk`, so every
+    // test key is `[seed; 32]` and the proof names the hashes of those keys.
     let field = |value: u8| {
         let mut bytes = [0u8; 32];
         bytes[31] = value;
         bytes
     };
-    let mut signals = field(1).to_vec();
+    let vk_hash = |seed: u8| -> [u8; 32] {
+        use ark_ff::{BigInteger, PrimeField};
+        e3_safe::bb_poseidon2_hash(&[ark_bn254::Fr::from_be_bytes_mod_order(&[seed; 32])])
+            .into_bigint()
+            .to_bytes_be()
+            .try_into()
+            .unwrap()
+    };
+    // The child VK hash (key 1), the secret chunk root, 3 * 6 commitments, and the batch VK hash
+    // (key 2).
+    let mut signals = vk_hash(1).to_vec();
     signals.extend(field(5));
     (0..3 * 6).for_each(|_| signals.extend(field(7)));
-    signals.extend(field(2));
+    signals.extend(vk_hash(2));
     let signed = SignedProofPayload {
         payload: ProofPayload {
             e3_id: e3_id.clone(),
@@ -820,15 +831,15 @@ async fn lbfv_c2_anchor_load_failure_is_a_request_error_and_mismatch_a_rejection
                 && message.contains(directory))
     );
 
-    let write_anchor = |variant, circuit: CircuitName, hash: u8| {
+    let write_anchor = |variant, circuit: CircuitName, seed: u8| {
         let dir = prover
             .circuits_dir(variant, directory)
             .join(circuit.dir_path());
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(format!("{}.vk", circuit.as_str())), [0u8; 32]).unwrap();
+        std::fs::write(dir.join(format!("{}.vk", circuit.as_str())), [seed; 32]).unwrap();
         std::fs::write(
             dir.join(format!("{}.vk_hash", circuit.as_str())),
-            field(hash),
+            vk_hash(seed),
         )
         .unwrap();
     };
