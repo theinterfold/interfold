@@ -248,12 +248,21 @@ pnpm test:integration --no-prebuild
 				</a>
 			</td>
 			<td align="center">
+				<a href="https://github.com/snstiago">
+					<img src="https://avatars.githubusercontent.com/u/118941787?v=4" width="100;" alt="snstiago"/>
+					<br />
+					<sub><b>snstiago</b></sub>
+				</a>
+			</td>
+			<td align="center">
 				<a href="https://github.com/leonschh">
 					<img src="https://avatars.githubusercontent.com/u/312806154?v=4" width="100;" alt="leonschh"/>
 					<br />
 					<sub><b>Ethan</b></sub>
 				</a>
 			</td>
+		</tr>
+		<tr>
 			<td align="center">
 				<a href="https://github.com/hcastc00">
 					<img src="https://avatars.githubusercontent.com/u/47385090?v=4" width="100;" alt="hcastc00"/>
@@ -261,8 +270,6 @@ pnpm test:integration --no-prebuild
 					<sub><b>Héctor</b></sub>
 				</a>
 			</td>
-		</tr>
-		<tr>
 			<td align="center">
 				<a href="https://github.com/jfschwarz">
 					<img src="https://avatars.githubusercontent.com/u/524089?v=4" width="100;" alt="jfschwarz"/>
@@ -282,13 +289,6 @@ pnpm test:integration --no-prebuild
 					<img src="https://avatars.githubusercontent.com/u/102138190?v=4" width="100;" alt="CryptAm"/>
 					<br />
 					<sub><b>cryptam</b></sub>
-				</a>
-			</td>
-			<td align="center">
-				<a href="https://github.com/snstiago">
-					<img src="https://avatars.githubusercontent.com/u/118941787?v=4" width="100;" alt="snstiago"/>
-					<br />
-					<sub><b>snstiago</b></sub>
 				</a>
 			</td>
 			<td align="center">
