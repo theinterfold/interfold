@@ -372,16 +372,18 @@ are for `insecure-64` with `minimum`. Every other pair has its own directory,
 ```bash
 pnpm store:circuits pull       # a complete dist/circuits matrix, for generate:verifiers
 pnpm generate:verifiers        # rewrite every supported pair's committed verifiers
-pnpm check:verifiers           # compare them with the current keys (--on-chain --check), write nothing
+pnpm generate:verifiers --check # compare every supported pair with the current keys, write nothing
 ```
 
 `pnpm generate:verifiers` with no arguments rewrites every supported pair from a complete
-`dist/circuits` matrix. `pnpm check:verifiers` and the one-pair forms (`--preset`, `--committee`,
-`--circuits`, `--on-chain`) compile each circuit if needed, run `bb write_vk -t evm` and
-`bb write_solidity_verifier`, and rename the contract from `HonkVerifier` to a name such as
-`DkgAggregatorVerifier`. They refuse to run when the build stamp in `dist/circuits` or
-`circuits/bin/.active-preset.json` does not match the requested pair. For one pair, add
-`--preset <name> --committee <name>`.
+`dist/circuits` matrix. With `--check`, it compares every supported pair from `dist/circuits` and
+writes nothing. It does not need `circuits/bin/.active-preset.json`. `pnpm check:verifiers` checks
+only the `insecure-64` pair with `minimum` (`--on-chain --check`). That command and the one-pair
+forms (`--preset`, `--committee`, `--circuits`, `--on-chain`) compile each circuit if needed, run
+`bb write_vk -t evm` and `bb write_solidity_verifier`, and rename the contract from `HonkVerifier`
+to a name such as `DkgAggregatorVerifier`. They refuse to run when the build stamp in
+`dist/circuits` or `circuits/bin/.active-preset.json` does not match the requested pair. For one
+pair, add `--preset <name> --committee <name>`.
 
 Each generated verifier has this function, the same as `ICircuitVerifier`
 (`contracts/interfaces/ICircuitVerifier.sol`):
