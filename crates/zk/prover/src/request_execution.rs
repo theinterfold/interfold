@@ -151,8 +151,14 @@ pub fn execute_zk_request(
         ZkRequest::ShareEncryption(req) => {
             handle_share_encryption_proof(prover, cipher, req, request)
         }
-        // The trBFV circuit does not read the recipient.
+        // The trBFV circuit does not read the recipient; l-BFV C4 needs the explicit one.
         ZkRequest::DkgShareDecryption(req) => {
+            if e3_fhe_params::is_lbfv_path(req.params_profile.threshold_preset()) {
+                return Err(make_zk_error(
+                    &request,
+                    "l-BFV C4 requires LbfvDkgShareDecryption with a recipient".into(),
+                ));
+            }
             handle_dkg_share_decryption_proof(prover, cipher, req, 0, request)
         }
         ZkRequest::LbfvDkgShareDecryption(req) => handle_dkg_share_decryption_proof(
