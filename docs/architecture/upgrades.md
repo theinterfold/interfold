@@ -333,9 +333,11 @@ reinterpreted. They are routed on Sepolia and local chains only, for the Minimum
 committees; Mainnet routes are unchanged. A fresh deployment registers them through
 `registerActiveBfvParamSet`; an upgrade registers each with `setParamSet` and checks that
 `keccak256(paramSetRegistry(5))` is `BfvProtocol.SECURE_16384_PARAM_SET_HASH` and
-`keccak256(paramSetRegistry(6))` is `BfvProtocol.INSECURE_LBFV_PARAM_SET_HASH`. The secure-16384 DKG
-window must be at least 21,600 seconds, which `InterfoldPricing` and the protocol configuration
-loader (`scripts/protocol/values.ts`) enforce.
+`keccak256(paramSetRegistry(6))` is `BfvProtocol.INSECURE_LBFV_PARAM_SET_HASH`. `InterfoldPricing`
+rejects a secure-16384 request while the DKG window is below 21,600 seconds. The timeout
+configuration is global, so the default windows do not change for this release. To serve
+secure-16384 on a chain, the owner sets `dkgWindow` to at least 21,600 seconds with
+`setTimeoutConfig`. That window then applies to every new E3 on the chain.
 
 Each BFV verifier router record holds the verifier, its public-input length and nodes-fold key hash,
 and the `expectedParamSet` it serves. The router is built with the `CiphernodeRegistry`, so it reads
@@ -355,13 +357,13 @@ hold about 299 MiB of publications, so the publication outbox and its recovery l
 Sepolia, `upgrade:v19` deploys both routes and adds `setCommitteeThresholds(3, [34, 45])` from the
 configuration. The call follows the upgrade in the batch, because the earlier implementation reverts
 on size 3; `prepare` reads that revert as an unset threshold only for Medium, the size this release
-adds. `upgrade:v19` does not change timeout windows. Live Sepolia holds `dkgWindow` 1800 s, below
-the 21,600 s floor that the configuration loader requires where secure-16384 is supported, so a
-Sepolia batch must add `setTimeoutConfig` with the configured windows, which raise `dkgWindow` to
-21600 s for every Sepolia committee size; node checkpoints scale with it. A fresh deployment sets
-them from the configuration. `upgrade:v19:validate`, which `upgrade:v19:resume` runs first, compares
-`getTimeoutConfig()` with the configured windows and refuses while they differ. An owner that
-unpauses directly bypasses that check.
+adds. `upgrade:v19` does not change timeout windows. Live Sepolia holds `dkgWindow` 1800 s, and one
+Medium node measured 1,213 s of DKG on 16 cores / 32 threads, so a Sepolia batch must add
+`setTimeoutConfig` with the configured windows, which raise `dkgWindow` to 7200 s for every Sepolia
+committee size; node checkpoints scale with it. A fresh deployment sets them from the configuration.
+`upgrade:v19:validate`, which `upgrade:v19:resume` runs first, compares `getTimeoutConfig()` with
+the configured windows and refuses while they differ. An owner that unpauses directly bypasses that
+check.
 
 Sepolia is normally redeployed for a release rather than upgraded in place; the in-place steps above
 apply only if it is upgraded instead. Either way, Medium needs a CRISP program built against this
@@ -395,8 +397,7 @@ The l-BFV release is the next release after v0.20.0, which shipped protocol 10. 
 (v0.20.0) and older nodes, and the batches that deploy its verifiers raise the required release the
 same way.
 
-The 21600 s window is the secure-16384 floor, not a Medium measurement: one Medium node measured
-1,213 s of DKG on 16 cores / 32 threads, and the window does not qualify Medium end to end. The
+The 7200 s window rests on one node's DKG measurement; it does not qualify Medium end to end. The
 nodes-fold step and the 23-leaf C6 Chonk stack are not measured at N = 45. The count budgets in
 `crates/net/src/ingress_limits.rs` and `crates/state/request/src/routing/event_buffer.rs` are now
 sized for four concurrent N = 45 E3s, but no capacity test exercises that load, and their byte
