@@ -714,12 +714,13 @@ does not replace the [parameter-set re-index](#bfv-profile-cutover) cutover proc
 
 ### Identity and active-state guards
 
-The l-BFV contribution-document cutoff (collection schema 3) uses typed fhe.rs `LBFVPublicKeyShare`
-and `LBFVRelinKeyShare` envelopes, not older bare contribution bytes. Version-3 PK documents carry
-signed PK row proofs without C1 and reject versions 1/2. Drain active work before a coordinated
-development-data cutoff and rebuild matching artifacts/consumers; do not reinterpret retained opaque
-payloads. This is separate from the insecure preset reset and is not authorization to erase operator
-identities or active keyshares.
+The l-BFV contribution-document cutoff (contribution-document version 3; the collection sidecar
+accepts only persisted schema 1) uses typed fhe.rs `LBFVPublicKeyShare` and `LBFVRelinKeyShare`
+envelopes, not older bare contribution bytes. Version-3 PK documents carry signed PK row proofs
+without C1 and reject versions 1/2. Drain active work before a coordinated development-data cutoff
+and rebuild matching artifacts/consumers; do not reinterpret retained opaque payloads. This is
+separate from the insecure preset reset and is not authorization to erase operator identities or
+active keyshares.
 
 Operator/libp2p keys are in the same store under `//eth_private_key` and `//libp2p/keypair`;
 deleting a data directory destroys bonded identity. `nodes purge` also deletes cipher-key
