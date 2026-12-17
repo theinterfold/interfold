@@ -364,18 +364,20 @@ additional circuit bindings merely because the interface accepts them.
 The proven commitment is authority; shared
 [chunk mechanics](../../crates/data-availability/README.md) only validate transport. Request-time
 members, including retained expelled members, can publish canonical 90 KiB chunks of a candidate up
-to 16 MiB while `KeyPublished`. Each consumer admits at most the first candidate per publisher and
-groups chunks by E3, publisher, and candidate hash. Require a complete sequence, Keccak candidate
-hash, valid BFV decode with request-time parameters, and recomputed C5 commitment equality before
-producing runtime `CommitteePublished` or storing a client key. An invalid candidate cannot consume
-another member's candidate. Terminal stages reject chunks and cannot recreate cleaned-up assemblies.
-`KeyPublished` alone does not mean clients have usable key bytes.
+to 16 MiB for an l-BFV parameter set, or 512 KiB for any other, while `KeyPublished`. Each consumer
+admits at most the first candidate per publisher and groups chunks by E3, publisher, and candidate
+hash. Require a complete sequence, Keccak candidate hash, valid BFV decode with request-time
+parameters, and recomputed C5 commitment equality before producing runtime `CommitteePublished` or
+storing a client key. An invalid candidate cannot consume another member's candidate. Terminal
+stages reject chunks and cannot recreate cleaned-up assemblies. `KeyPublished` alone does not mean
+clients have usable key bytes.
 
 **Accepted processing cost (ZEN2-17):** publication accepts dynamic proof/data without wrapper-level
-caps. Canonical chunk shape/16 MiB candidate limits bound retained assembly, not total emitted logs:
-members may repeat valid chunks while KeyPublished because contracts do not track emitted indices.
-Senders pay gas; observers pay processing. Verification failure still reverts atomically. The
-transport caps do not establish a bound on every publication's observer cost.
+caps. Canonical chunk shape and candidate limits (16 MiB for l-BFV, 512 KiB otherwise) bound
+retained assembly, not total emitted logs: members may repeat valid chunks while KeyPublished
+because contracts do not track emitted indices. Senders pay gas; observers pay processing.
+Verification failure still reverts atomically. The transport caps do not establish a bound on every
+publication's observer cost.
 
 The local writer coalesces publication intents until effects resume and uses chain preflight reads.
 An equal commitment published by another aggregator completes that step; a different one is an
