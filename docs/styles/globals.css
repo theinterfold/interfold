@@ -63,6 +63,8 @@ img {
 
 /* Allow the message to wrap and keep the native close button touch-sized. */
 .nextra-banner-container:has(.if-news) {
+  position: sticky;
+  top: 0;
   padding-inline: 48px 4px;
 }
 
@@ -78,13 +80,37 @@ img {
   height: 44px;
 }
 
+/* Keep the navbar below the banner, including when its text wraps.
+   The ResizeObserver on Announcement replaces these initial heights. */
+body:not(.nextra-banner-hidden) .nextra-banner-container:has(.if-news) ~ div {
+  --if-banner-offset: var(--if-bar-height, 44px);
+  --if-header-height: calc(var(--nextra-navbar-height) + var(--if-banner-offset));
+}
+
+body:not(.nextra-banner-hidden) .nextra-banner-container:has(.if-news) ~ .nextra-nav-container {
+  top: var(--if-banner-offset);
+}
+
+/* Nextra already reserves the navbar height for in-page links. */
+.nextra-content .subheading-anchor {
+  scroll-margin-top: var(--if-banner-offset, 0px);
+}
+
+@media (min-width: 768px) {
+  /* Let Nextra subtract the combined height from both scrollable side panels. */
+  body:not(.nextra-banner-hidden) .nextra-banner-container:has(.if-news) ~ div :is(.nextra-sidebar-container, .nextra-toc > .nx-sticky) {
+    --nextra-navbar-height: var(--if-header-height);
+    top: var(--if-header-height);
+  }
+}
+
 @media (max-width: 767px) {
-  body:not(.nextra-banner-hidden) .nextra-banner-container:has(.if-news) ~ .nextra-nav-container {
-    top: var(--if-bar-height, 64px);
+  body:not(.nextra-banner-hidden) .nextra-banner-container:has(.if-news) ~ div {
+    --if-banner-offset: var(--if-bar-height, 64px);
   }
 
   body:not(.nextra-banner-hidden) .nextra-banner-container:has(.if-news) ~ div .nextra-sidebar-container {
-    padding-top: calc(var(--nextra-navbar-height, 4rem) + var(--if-bar-height, 64px));
+    padding-top: var(--if-header-height);
   }
 }
 
