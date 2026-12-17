@@ -253,6 +253,9 @@ impl LbfvContributionRepositoryFactory for Repositories {
         let preset = state.params_preset;
         let validation = tokio::task::spawn_blocking(move || {
             manifest.validate_documents_for_preset(&public_key, &rlk, preset)?;
+            // Ingress accepts the wire format of either l-BFV preset; the E3 accepts only its own.
+            public_key.validate_share_codec_for_preset(preset)?;
+            rlk.validate_share_codec_for_preset(preset)?;
             e3_zk_prover::validate_lbfv_key_share_document_commitments(preset, &public_key, &rlk)
         })
         .await
