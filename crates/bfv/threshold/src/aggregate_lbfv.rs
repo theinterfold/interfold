@@ -24,25 +24,47 @@ pub struct LbfvOperationalKeys {
     pub relinearization_key: ArcBytes,
 }
 
-/// Validate one public-key contribution against a supported l-BFV preset.
+/// Validate one public-key contribution against any supported l-BFV preset.
+///
+/// This is the check for network ingress, which does not know the E3's preset. Every consumer that
+/// knows it calls [`validate_lbfv_public_key_share_bytes_for_preset`].
 pub fn validate_lbfv_public_key_share_bytes(bytes: &[u8]) -> Result<()> {
-    validate_share_bytes(bytes, true)
+    validate_share_bytes(bytes, true, None)
 }
 
-/// Validate one relinearization-key contribution against a supported l-BFV preset.
+/// Validate one relinearization-key contribution against any supported l-BFV preset.
+///
+/// See [`validate_lbfv_public_key_share_bytes`] for the ingress use.
 pub fn validate_lbfv_relinearization_key_share_bytes(bytes: &[u8]) -> Result<()> {
-    validate_share_bytes(bytes, false)
+    validate_share_bytes(bytes, false, None)
+}
+
+/// Validate one public-key contribution against the parameters of one l-BFV preset.
+pub fn validate_lbfv_public_key_share_bytes_for_preset(
+    bytes: &[u8],
+    preset: BfvPreset,
+) -> Result<()> {
+    validate_share_bytes(bytes, true, Some(preset))
+}
+
+/// Validate one relinearization-key contribution against the parameters of one l-BFV preset.
+pub fn validate_lbfv_relinearization_key_share_bytes_for_preset(
+    bytes: &[u8],
+    preset: BfvPreset,
+) -> Result<()> {
+    validate_share_bytes(bytes, false, Some(preset))
 }
 
 /// Threshold parameters of both l-BFV presets, built once because network ingress validates every
 /// document.
-fn lbfv_share_params() -> Result<&'static [Arc<BfvParameters>; 2]> {
-    static PARAMS: OnceLock<std::result::Result<[Arc<BfvParameters>; 2], String>> = OnceLock::new();
+fn lbfv_share_params() -> Result<&'static [(BfvPreset, Arc<BfvParameters>); 2]> {
+    static PARAMS: OnceLock<std::result::Result<[(BfvPreset, Arc<BfvParameters>); 2], String>> =
+        OnceLock::new();
     PARAMS
         .get_or_init(|| {
             let build = |preset| {
                 build_pair_for_preset(preset)
-                    .map(|(params, _)| params)
+                    .map(|(params, _)| (preset, params))
                     .map_err(|error| error.to_string())
             };
             Ok([
@@ -54,9 +76,17 @@ fn lbfv_share_params() -> Result<&'static [Arc<BfvParameters>; 2]> {
         .map_err(|error| anyhow!("{error}"))
 }
 
-fn validate_share_bytes(bytes: &[u8], public_key: bool) -> Result<()> {
+/// Parse the share under every l-BFV preset, or only under `preset` when one is given.
+fn validate_share_bytes(bytes: &[u8], public_key: bool, preset: Option<BfvPreset>) -> Result<()> {
+    let candidates = lbfv_share_params()?
+        .iter()
+        .filter(|(candidate, _)| preset.is_none_or(|preset| preset == *candidate))
+        .collect::<Vec<_>>();
+    if let (Some(preset), true) = (preset, candidates.is_empty()) {
+        anyhow::bail!("preset {} does not support l-BFV", preset.name());
+    }
     let mut errors = Vec::new();
-    for params in lbfv_share_params()? {
+    for (_, params) in candidates {
         let result = if public_key {
             PublicKeyShare::from_bytes(bytes, params).map(|_| ())
         } else {
@@ -72,8 +102,12 @@ fn validate_share_bytes(bytes: &[u8], public_key: bool) -> Result<()> {
     } else {
         "relinearization-key"
     };
-    Err(anyhow::anyhow!(
-        "l-BFV {kind} contribution does not use a supported fhe.rs wire format: {}",
+    let scope = preset.map_or_else(
+        || "a supported".to_string(),
+        |preset| format!("the {} preset", preset.name()),
+    );
+    Err(anyhow!(
+        "l-BFV {kind} contribution does not use {scope} fhe.rs wire format: {}",
         errors.join("; ")
     ))
 }
@@ -111,4 +145,63 @@ pub fn aggregate_lbfv_keys(
         public_key: ArcBytes::from_bytes(&public_key.to_bytes()),
         relinearization_key: ArcBytes::from_bytes(&operational.to_bytes()),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fhe::bfv::{CommonRandomPolyVec, SecretKey};
+
+    const PRESETS: [BfvPreset; 2] = [
+        BfvPreset::InsecureThresholdLbfv,
+        BfvPreset::SecureThreshold16384,
+    ];
+
+    /// Real contribution bytes of one preset: `(public-key share, RLK share)`.
+    fn shares(preset: BfvPreset) -> (Vec<u8>, Vec<u8>) {
+        let (params, _) = build_pair_for_preset(preset).unwrap();
+        let crs = CommonRandomPolyVec::from_seed(&params, lbfv_crs_seed(preset).unwrap()).unwrap();
+        let urs = CommonRandomPolyVec::from_seed(&params, lbfv_urs_seed(preset).unwrap()).unwrap();
+        let mut rng = rand::rng();
+        let secret_key = SecretKey::random(&params, &mut rng);
+        let public_key = PublicKeyShare::contribute_with_crp(&secret_key, &crs, &mut rng).unwrap();
+        let (rlk, _) =
+            RelinKeyShare::contribute_with_crp_and_witness(&secret_key, &urs, &crs, 0, 0, &mut rng)
+                .unwrap();
+        (public_key.to_bytes(), rlk.to_bytes())
+    }
+
+    #[test]
+    fn a_share_is_valid_only_under_the_preset_that_produced_it() {
+        for preset in PRESETS {
+            let other = PRESETS.into_iter().find(|other| *other != preset).unwrap();
+            let (public_key, rlk) = shares(preset);
+
+            validate_lbfv_public_key_share_bytes(&public_key).unwrap();
+            validate_lbfv_relinearization_key_share_bytes(&rlk).unwrap();
+            validate_lbfv_public_key_share_bytes_for_preset(&public_key, preset).unwrap();
+            validate_lbfv_relinearization_key_share_bytes_for_preset(&rlk, preset).unwrap();
+
+            // Ingress accepts either preset's bytes, but an E3 bound to `other` does not.
+            let error = validate_lbfv_public_key_share_bytes_for_preset(&public_key, other)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(other.name()), "{error}");
+            let error = validate_lbfv_relinearization_key_share_bytes_for_preset(&rlk, other)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(other.name()), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_preset_without_l_bfv_constants_has_no_share_codec() {
+        let error = validate_lbfv_public_key_share_bytes_for_preset(
+            &[1, 2, 3],
+            BfvPreset::InsecureThreshold64,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("does not support l-BFV"), "{error}");
+    }
 }
