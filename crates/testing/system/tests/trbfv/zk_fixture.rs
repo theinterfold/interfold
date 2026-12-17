@@ -177,9 +177,8 @@ async fn ss_request_checks_the_installed_stamp_and_manifest_against_the_parent()
     let temp = tempfile::tempdir()?;
     let archive = temp.path().join("archive");
     let pair = archive.join("secure-8192/minimum");
-    let required: Vec<PathBuf> = serde_json::from_slice(&fs::read(
-        workspace_root().join("crates/zk/prover/required-artifacts.json"),
-    )?)?;
+    // The installer requires the shared and the trBFV inventories for secure-8192.
+    let required = ZkBackend::required_artifacts("secure-8192");
     for artifact in &required {
         let dest = pair.join(artifact);
         fs::create_dir_all(dest.parent().unwrap())?;
@@ -212,7 +211,7 @@ async fn ss_request_checks_the_installed_stamp_and_manifest_against_the_parent()
     install().await?;
     assert!(check().is_err());
     fs::write(&file, stamp.to_string())?;
-    fs::write(pair.join(&required[0]), b"replacement")?;
+    fs::write(pair.join(required[0]), b"replacement")?;
     e3_zk_build::write_checksums(&archive)?;
     install().await?;
     assert!(check().is_err());
