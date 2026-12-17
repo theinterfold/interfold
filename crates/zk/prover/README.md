@@ -202,6 +202,8 @@ cargo test --locked -p e3-zk-prover --test v2_final_proof_measurement -- --nocap
 Run these commands from the repository root. Small's full DKG campaign includes 2,520 C3 proofs
 before recursive folding; it is not routine unit-test preparation. The full target is gated by
 `INTERFOLD_RUN_V2_FINAL_PROOF`; a run without that flag does not execute or qualify the proof chain.
+Setting `INTERFOLD_VERIFY_V2_FINAL_PROOF_CACHE` instead (without the run flag) only verifies the
+final proof a previous full run saved under `INTERFOLD_V2_FINAL_PROOF_CACHE`; it proves nothing.
 Neither target alone qualifies the C6/C7 decryption lifecycle, a release archive, or a deployed
 Solidity verifier/router. Keep those acceptance checks separate.
 
