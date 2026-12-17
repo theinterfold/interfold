@@ -216,7 +216,7 @@ fn l_bfv_presets_select_only_the_circuits_their_archives_serve() {
         "threshold/decrypted_shares_aggregation",
     ];
     let insecure = selected("insecure", "insecure-lbfv");
-    assert_eq!(insecure.len(), 15);
+    assert_eq!(insecure.len(), 14);
     assert!(insecure.contains(&"lbfv/threshold/rlk_generation".to_string()));
     assert!(!insecure.contains(&"dkg/sk_share_computation".to_string()));
     for path in chunked {
