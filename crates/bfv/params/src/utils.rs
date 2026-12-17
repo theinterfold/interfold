@@ -60,8 +60,11 @@ pub fn calculate_bit_width(bound: &BigUint) -> u32 {
     bound.bits().max(1) as u32
 }
 
-/// Return the bit width of centered coefficients under a DKG key, which no circuit sums packed.
-pub fn compute_dkg_modulus_bit(params: &BfvParameters) -> u32 {
+/// Return the exact bit width of centered ring coefficients.
+///
+/// DKG keys use it, because no circuit sums them packed. The synchronized x3 path uses it too,
+/// because its ciphertext commitment must match the commitment that fhe.rs computes.
+pub fn compute_exact_modulus_bit(params: &BfvParameters) -> u32 {
     let moduli = params.moduli();
     let bound = moduli.iter().copied().max().unwrap().saturating_sub(1) / 2;
     (u64::BITS - bound.leading_zeros()).max(1)
@@ -75,9 +78,9 @@ pub fn compute_dkg_modulus_bit(params: &BfvParameters) -> u32 {
 /// check against the exact bound.
 ///
 /// This is the packed width, not the exact bit length of the largest centered coefficient: use
-/// [`compute_dkg_modulus_bit`] where the exact width is meant.
+/// [`compute_exact_modulus_bit`] where the exact width is meant.
 pub fn compute_modulus_bit(params: &BfvParameters) -> u32 {
-    let bit = compute_dkg_modulus_bit(params);
+    let bit = compute_exact_modulus_bit(params);
     if bit.is_multiple_of(4) {
         bit + 1
     } else {

@@ -5,7 +5,7 @@
 use crate::{dkg, field::join_display, threshold, CircuitName, ConfigError};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_fhe_params::{
-    utils::{compute_modulus_bit, compute_native_crt_coeff_bit},
+    utils::{compute_exact_modulus_bit, compute_native_crt_coeff_bit},
     BfvDecryptionProtocol, BfvPreset, BfvProfile, ParameterType,
 };
 use fhe::bfv::BfvParameters;
@@ -129,7 +129,7 @@ impl Configs {
             share_encryption: dkg::share_encryption::Configs::new(transport)?,
             key_bits,
             share_bit: compute_native_crt_coeff_bit(threshold.moduli()),
-            aggregate_bit: compute_modulus_bit(threshold),
+            aggregate_bit: compute_exact_modulus_bit(threshold),
             profile_id,
         })
     }
