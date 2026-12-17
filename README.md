@@ -197,6 +197,13 @@ pnpm test:integration --no-prebuild
 				</a>
 			</td>
 			<td align="center">
+				<a href="https://github.com/eccogrinder">
+					<img src="https://avatars.githubusercontent.com/u/100447090?v=4" width="100;" alt="eccogrinder"/>
+					<br />
+					<sub><b>marv</b></sub>
+				</a>
+			</td>
+			<td align="center">
 				<a href="https://github.com/neogiacomo">
 					<img src="https://avatars.githubusercontent.com/u/20580910?v=4" width="100;" alt="neogiacomo"/>
 					<br />
@@ -208,13 +215,6 @@ pnpm test:integration --no-prebuild
 					<img src="https://avatars.githubusercontent.com/u/69885352?v=4" width="100;" alt="Toby1009"/>
 					<br />
 					<sub><b>Malingshu</b></sub>
-				</a>
-			</td>
-			<td align="center">
-				<a href="https://github.com/eccogrinder">
-					<img src="https://avatars.githubusercontent.com/u/100447090?v=4" width="100;" alt="eccogrinder"/>
-					<br />
-					<sub><b>marv</b></sub>
 				</a>
 			</td>
 		</tr>
@@ -282,6 +282,13 @@ pnpm test:integration --no-prebuild
 					<img src="https://avatars.githubusercontent.com/u/102138190?v=4" width="100;" alt="CryptAm"/>
 					<br />
 					<sub><b>cryptam</b></sub>
+				</a>
+			</td>
+			<td align="center">
+				<a href="https://github.com/snstiago">
+					<img src="https://avatars.githubusercontent.com/u/118941787?v=4" width="100;" alt="snstiago"/>
+					<br />
+					<sub><b>snstiago</b></sub>
 				</a>
 			</td>
 			<td align="center">
