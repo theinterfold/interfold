@@ -204,25 +204,62 @@ fn l_bfv_presets_select_only_the_circuits_their_archives_serve() {
             .map(Case::path)
             .collect()
     };
-    let insecure = selected("insecure", "insecure-lbfv");
-    assert_eq!(insecure.len(), 14);
-    assert!(insecure.contains(&"lbfv/threshold/rlk_generation".to_string()));
-    assert!(insecure.contains(&"dkg/share_encryption".to_string()));
-    assert!(!insecure.contains(&"dkg/sk_share_computation".to_string()));
-    assert!(!insecure.contains(&"lbfv/threshold/decrypted_shares_aggregation_wide".to_string()));
-
-    let secure = selected("secure", "secure-16384");
-    assert_eq!(secure.len(), 10);
-    assert!(secure.contains(&"lbfv/threshold/decrypted_shares_aggregation_wide".to_string()));
-    for trbfv_only in [
+    // C3, C4 and C7 are selected under the names the production adapters resolve.
+    let chunked = [
+        "lbfv/dkg/share_encryption_chunked",
+        "lbfv/dkg/share_decryption_chunked",
+        "lbfv/threshold/decrypted_shares_aggregation_wide",
+    ];
+    let legacy = [
         "dkg/share_encryption",
         "dkg/share_decryption",
+        "threshold/decrypted_shares_aggregation",
+    ];
+    let insecure = selected("insecure", "insecure-lbfv");
+    assert_eq!(insecure.len(), 15);
+    assert!(insecure.contains(&"lbfv/threshold/rlk_generation".to_string()));
+    assert!(!insecure.contains(&"dkg/sk_share_computation".to_string()));
+    for path in chunked {
+        assert!(insecure.contains(&path.to_string()), "{path}");
+    }
+    for path in legacy {
+        assert!(!insecure.contains(&path.to_string()), "{path}");
+    }
+
+    let secure = selected("secure", "secure-16384");
+    assert_eq!(secure.len(), 12);
+    for path in chunked {
+        assert!(secure.contains(&path.to_string()), "{path}");
+    }
+    for trbfv_only in legacy.into_iter().chain([
         "threshold/user_data_encryption",
         "threshold/pk_generation",
         "threshold/pk_aggregation",
-        "threshold/decrypted_shares_aggregation",
-    ] {
+    ]) {
         assert!(!secure.contains(&trbfv_only.to_string()), "{trbfv_only}");
+    }
+    // C6 is the same circuit on every path, so its bare entry selects it for every preset.
+    for (mode, preset) in [
+        ("insecure", "insecure-64"),
+        ("insecure", "insecure-lbfv"),
+        ("secure", "secure-8192"),
+        ("secure", "secure-16384"),
+    ] {
+        assert!(selected(mode, preset).contains(&"threshold/share_decryption".to_string()));
+    }
+    for preset in ["insecure-64", "secure-8192"] {
+        let mode = if preset == "insecure-64" {
+            "insecure"
+        } else {
+            "secure"
+        };
+        let trbfv = selected(mode, preset);
+        for path in legacy {
+            assert!(trbfv.contains(&path.to_string()), "{preset} {path}");
+        }
+        for path in chunked {
+            assert!(!trbfv.contains(&path.to_string()), "{preset} {path}");
+        }
     }
     assert!(!selected("insecure", "insecure-64")
         .iter()
@@ -1270,4 +1307,66 @@ fn replay_rejects_a_preset_that_disagrees_with_the_saved_export() {
         "{error:#}"
     );
     assert!(!output.join("evm-replay.log").exists());
+}
+
+#[test]
+fn selected_c3_c4_and_c7_cases_prepare_with_the_circuit_their_adapters_resolve() {
+    use e3_zk_config::CircuitName;
+    let backend = e3_zk_prover::ZkBackend::new(
+        e3_zk_prover::BBPath::Custom("/absent/bb".into()),
+        "/absent/circuits".into(),
+        "/absent/work".into(),
+    );
+    let prover = e3_zk_prover::ZkProver::new(&backend);
+    let compiled = e3_zk_prover::CompiledCircuit::from_json(include_str!(
+        "../../../../../crates/zk/prover/tests/fixtures/dummy.json"
+    ))
+    .unwrap();
+    let config: Config = serde_json::from_str(include_str!(
+        "../../../../../circuits/benchmarks/config.json"
+    ))
+    .unwrap();
+    // The trBFV C4 is a limb chain over artifacts, so only its C3 and C7 are prepared here.
+    for (preset_name, preset, circuits) in [
+        (
+            "insecure-lbfv",
+            e3_fhe_params::BfvPreset::InsecureThresholdLbfv,
+            vec![
+                CircuitName::ShareEncryptionChunked,
+                CircuitName::DkgShareDecryptionChunked,
+                CircuitName::DecryptedSharesAggregationWide,
+            ],
+        ),
+        (
+            "insecure-64",
+            e3_fhe_params::BfvPreset::InsecureThreshold64,
+            vec![
+                CircuitName::ShareEncryption,
+                CircuitName::DecryptedSharesAggregation,
+            ],
+        ),
+    ] {
+        let material =
+            inputs::Material::new(preset, e3_committee::CiphernodesCommitteeSize::Minimum).unwrap();
+        for circuit in circuits {
+            let path = circuit.package_path();
+            let case = config
+                .select_for_preset("insecure", preset_name, std::slice::from_ref(&path))
+                .unwrap()[0];
+            assert_eq!(case, Case::Named(circuit));
+            let mut record = Record::new(case, "insecure", e3_zk_config::CircuitVariant::Default);
+            inputs::prepare(
+                &material,
+                case,
+                &compiled,
+                &prover,
+                &format!("{preset_name}/minimum"),
+                &mut None,
+                &mut Vec::new(),
+                &mut record,
+            )
+            .unwrap_or_else(|error| panic!("{preset_name} {path}: {error:#}"));
+            assert_eq!(record.preparation.success, Some(true), "{path}");
+        }
+    }
 }

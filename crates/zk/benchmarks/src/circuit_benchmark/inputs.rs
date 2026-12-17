@@ -199,7 +199,7 @@ pub(crate) fn prepare(
             record.preparation.finish(start.elapsed(), &result);
             result
         }
-        Case::Named(CircuitName::ShareEncryption) => {
+        Case::Named(CircuitName::ShareEncryption | CircuitName::ShareEncryptionChunked) => {
             let config = dkg::share_encryption::Configs::new(&m.dkg)?
                 .with_preset(m.preset)?
                 .with_chunk_size(e3_zk_config::chunks::c2_chunk_size(
@@ -215,6 +215,23 @@ pub(crate) fn prepare(
                 m.preset.search_defaults().unwrap().z,
             )?;
             prepared(e3_zk_prover::ShareEncryptionCircuit, config, sample, record)
+        }
+        Case::Named(CircuitName::DkgShareDecryptionChunked) => {
+            // The l-BFV C4 is one chunked proof over chunk-root commitments, not a limb chain.
+            let config =
+                dkg::share_decryption::Configs::new(&m.threshold, &m.dkg)?.with_preset(m.preset)?;
+            let sample = e3_zk_samples::dkg::share_decryption::generate(
+                &config,
+                m.preset,
+                m.committee.values(),
+                DkgInputType::SecretKey,
+            )?;
+            prepared(
+                e3_zk_prover::DkgShareDecryptionCircuit,
+                config,
+                sample,
+                record,
+            )
         }
         Case::Named(
             name @ (CircuitName::DkgShareDecryption
