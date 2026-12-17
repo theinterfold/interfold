@@ -228,6 +228,26 @@ impl LbfvKeyShareDocument {
         }
     }
 
+    /// Reject contribution bytes that do not parse under the parameters of one l-BFV preset.
+    ///
+    /// Unlike [`Self::validate_share_codec`], this binds the share to the E3's own preset.
+    pub fn validate_share_codec_for_preset(&self, preset: BfvPreset) -> Result<()> {
+        match self.role() {
+            LbfvKeyShareDocumentRole::PublicKey => {
+                e3_trbfv::aggregate_lbfv::validate_lbfv_public_key_share_bytes_for_preset(
+                    self.share(),
+                    preset,
+                )
+            }
+            LbfvKeyShareDocumentRole::RelinearizationKey => {
+                e3_trbfv::aggregate_lbfv::validate_lbfv_relinearization_key_share_bytes_for_preset(
+                    self.share(),
+                    preset,
+                )
+            }
+        }
+    }
+
     fn validate_with_row_count(&self, expected_row_count: Option<usize>) -> Result<Address> {
         self.context().validate()?;
         match self {
