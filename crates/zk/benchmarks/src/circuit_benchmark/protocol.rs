@@ -184,6 +184,7 @@ fn mode_of(archive: &str) -> &'static str {
 pub(crate) fn configuration(
     document: &serde_json::Value,
     mode: Option<&str>,
+    preset: Option<&str>,
     committee: Option<&str>,
     jobs: usize,
 ) -> Result<Configuration> {
@@ -213,7 +214,19 @@ pub(crate) fn configuration(
     {
         bail!("Exported preset disagrees with its benchmark mode");
     }
-    let exported = subdir.or(labelled);
+    let requested_archive = preset
+        .map(|name| {
+            archive_of(name)
+                .filter(|archive| *archive == name)
+                .with_context(|| format!("Replay preset {name} is not an artifact archive"))
+        })
+        .transpose()?;
+    if let (Some(requested), Some(stored)) = (requested_archive, subdir.or(labelled)) {
+        if requested != stored {
+            bail!("Replay preset {requested} disagrees with exported preset {stored}");
+        }
+    }
+    let exported = subdir.or(labelled).or(requested_archive);
     let stored_mode = exported.map(mode_of);
     if let (Some(requested), Some(stored)) = (mode, stored_mode) {
         if requested != stored {
@@ -526,6 +539,7 @@ pub(super) fn collect(
                     let exported = configuration(
                         document,
                         Some(&cfg.mode),
+                        None,
                         Some(cfg.committee.as_str()),
                         cfg.jobs,
                     )?;
@@ -621,6 +635,7 @@ pub(crate) fn replay(
     output: &Path,
     input: &Path,
     mode: Option<&str>,
+    preset: Option<&str>,
     committee: Option<&str>,
 ) -> Result<()> {
     let result = (|| -> Result<()> {
@@ -630,7 +645,7 @@ pub(crate) fn replay(
             input.to_path_buf()
         };
         let document = read_json(&path)?;
-        let cfg = configuration(&document, mode, committee, 1)?;
+        let cfg = configuration(&document, mode, preset, committee, 1)?;
         folded(&document)?;
         collect(root, output, &cfg, true, Input::SavedSs(&document))
     })();

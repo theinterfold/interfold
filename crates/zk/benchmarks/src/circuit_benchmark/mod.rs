@@ -212,6 +212,7 @@ pub(crate) fn execute(root: &Path, options: &Options) -> Result<()> {
                 &output,
                 &input,
                 options.mode.as_deref(),
+                options.preset.as_deref(),
                 options.committee.as_deref(),
             )
         };
