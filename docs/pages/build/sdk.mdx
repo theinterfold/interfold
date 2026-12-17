@@ -354,12 +354,14 @@ target recursive verification (`noir-recursive-no-zk`), not a Solidity verifier.
 own circuit there (as the CRISP fold does). Generate that outer circuit's proof in a zero-knowledge
 mode supported by its verifier, not `noir-recursive-no-zk`, and publish only that outer proof.
 
-The circuit depends on the key type of the preset. For a trBFV preset (`INSECURE_THRESHOLD_64`,
-`SECURE_THRESHOLD_8192`), the SDK proves one circuit, `user_data_encryption`, which proves both
-ciphertext legs. Its public inputs are `pk_commitment`, `ct_commitment`, and `k1_commitment`. For an
-l-BFV preset (`INSECURE_THRESHOLD_LBFV`, `SECURE_THRESHOLD_16384`), the SDK proves the chunked proof
-tree and the `user_data_encryption_chunked` wrapper. The wrapper proof has five public inputs, in
-this order: `ct0_vk_chain`, `ct1_vk_chain`, `pk_commitment`, `ct_commitment`, and `k1_commitment`.
+The circuit depends on the key type of the preset. For a trBFV preset, the SDK proves one circuit,
+`user_data_encryption`, which proves both ciphertext legs. The SDK bundles this circuit only for
+`INSECURE_THRESHOLD_64`. `SECURE_THRESHOLD_8192` needs matching application artifacts or separately
+compiled circuits. The circuit's public inputs are `pk_commitment`, `ct_commitment`, and
+`k1_commitment`. For an l-BFV preset (`INSECURE_THRESHOLD_LBFV`, `SECURE_THRESHOLD_16384`), the SDK
+proves the chunked proof tree and the `user_data_encryption_chunked` wrapper. The wrapper proof has
+five public inputs, in this order: `ct0_vk_chain`, `ct1_vk_chain`, `pk_commitment`, `ct_commitment`,
+and `k1_commitment`.
 
 <Callout type='warning'>
   A verifier of an l-BFV proof must compare `ct0_vk_chain` and `ct1_vk_chain` (as field elements) to
