@@ -251,6 +251,9 @@ pub async fn observe() -> Result<(AnvilInstance, DynProvider, Observations)> {
     let profile = match preset {
         Preset::Insecure => BfvProfile::SsInsecure64,
         Preset::Secure => BfvProfile::SsSecure8192,
+        Preset::InsecureLbfv | Preset::Secure16384 => {
+            anyhow::bail!("the request-to-plaintext benchmark runs only the trBFV presets")
+        }
     };
     let jobs: usize = std::env::var("BENCHMARK_MULTITHREAD_JOBS")?.parse()?;
     ensure!(jobs > 0);
