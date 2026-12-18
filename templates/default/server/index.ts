@@ -7,7 +7,7 @@
 import express, { Request, Response } from 'express'
 import { CommitteePublicKeyAssembler, InterfoldSDK } from '@interfold/sdk'
 import { RegistryEventType } from '@interfold/sdk/events'
-import { hexToBytes, keccak256 } from 'viem'
+import { bytesToHex, hexToBytes, keccak256 } from 'viem'
 import { hardhat } from 'viem/chains'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -73,9 +73,10 @@ async function waitForChainTimestamp(sdk: InterfoldSDK, target: bigint): Promise
 
 /**
  * Read the params and published inputs for an E3 from chain and forward them to
- * the FHE runner. Stateless: everything is fetched on demand.
+ * the FHE runner, together with the committee key that was checked against its
+ * on-chain commitment. Everything else is fetched on demand.
  */
-async function runProgram(e3Id: bigint): Promise<void> {
+async function runProgram(e3Id: bigint, committeePublicKey: Uint8Array): Promise<void> {
   const key = e3Id.toString()
 
   if (inFlight.has(key)) {
@@ -137,6 +138,7 @@ async function runProgram(e3Id: bigint): Promise<void> {
         encryptionSchemeId: e3.encryptionSchemeId,
         committeePublicKeyHash: e3.committeePublicKey,
       },
+      bytesToHex(committeePublicKey),
       e3ProgramParams,
       ciphertextInputs,
     )
@@ -152,7 +154,7 @@ async function runProgram(e3Id: bigint): Promise<void> {
  * When a committee publishes for an E3, schedule the FHE run for the moment the
  * input window closes (or run immediately if it has already passed).
  */
-async function scheduleE3(e3Id: bigint) {
+async function scheduleE3(e3Id: bigint, committeePublicKey: Uint8Array) {
   const key = e3Id.toString()
 
   if (scheduled.has(key)) return
@@ -167,7 +169,7 @@ async function scheduleE3(e3Id: bigint) {
   console.log(`🎯 Committee published for E3 ${e3Id}, input window closes at ${expiration}`)
 
   const run = () =>
-    runProgram(e3Id).catch((error) => {
+    runProgram(e3Id, committeePublicKey).catch((error) => {
       console.error(`❌ Error processing E3 ${e3Id}:`, error)
     })
 
@@ -205,7 +207,7 @@ async function setupEventListeners() {
       }
 
       committeeKeyAssembler.clear(assembled.e3Id)
-      await scheduleE3(assembled.e3Id)
+      await scheduleE3(assembled.e3Id, assembled.publicKey)
     } catch (error) {
       console.error('Failed to process a committee public-key chunk:', error)
     }

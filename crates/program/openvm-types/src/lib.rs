@@ -35,15 +35,42 @@ pub struct ComputeDomain {
 }
 
 /// The first item the guest reads: everything about the round except the ciphertexts.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+///
+/// The encoding of a round without a committee key is the one every earlier guest reads: `domain`,
+/// `params`, `indices` and `published`, in that order. A committee key follows those fields, and
+/// only when it is not empty. A guest built before the committee key existed decodes a trBFV
+/// round, and refuses an l-BFV round, because the extra bytes are trailing bytes to it.
+#[derive(Clone, Debug)]
 pub struct GuestHeader {
     pub domain: ComputeDomain,
     /// The encoded BFV parameters.
     pub params: Vec<u8>,
+    /// The published committee key. For an l-BFV committee it is the key envelope, which the
+    /// guest binds to `domain.committee_public_key_hash` before it reads the relinearization key.
+    /// It is empty for a round that needs no committee key, and then it adds no bytes to the
+    /// encoding.
+    pub committee_key: Vec<u8>,
     /// Each input's on-chain index, in tree order. Its length is the round's input count.
     pub indices: Vec<u64>,
     /// What the E3 program published with each input: empty, or one entry per input.
     pub published: Vec<PublishedData>,
+}
+
+/// The fields every guest reads, in the order every guest reads them.
+#[derive(Serialize)]
+struct CommonFields<'a> {
+    domain: &'a ComputeDomain,
+    params: &'a Vec<u8>,
+    indices: &'a Vec<u64>,
+    published: &'a Vec<PublishedData>,
+}
+
+#[derive(Deserialize)]
+struct OwnedCommonFields {
+    domain: ComputeDomain,
+    params: Vec<u8>,
+    indices: Vec<u64>,
+    published: Vec<PublishedData>,
 }
 
 fn header_options() -> impl Options {
@@ -55,15 +82,48 @@ fn header_options() -> impl Options {
 
 impl GuestHeader {
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        header_options()
-            .serialize(self)
-            .map_err(|error| format!("cannot encode the guest header: {error}"))
+        let encode_error = |error| format!("cannot encode the guest header: {error}");
+        let mut bytes = header_options()
+            .serialize(&CommonFields {
+                domain: &self.domain,
+                params: &self.params,
+                indices: &self.indices,
+                published: &self.published,
+            })
+            .map_err(encode_error)?;
+        if !self.committee_key.is_empty() {
+            bytes.extend(
+                header_options()
+                    .serialize(&self.committee_key)
+                    .map_err(encode_error)?,
+            );
+        }
+        Ok(bytes)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        header_options()
-            .deserialize(bytes)
-            .map_err(|error| format!("invalid guest header: {error}"))
+        let decode_error = |error| format!("invalid guest header: {error}");
+        let mut rest = bytes;
+        let common: OwnedCommonFields = header_options()
+            .deserialize_from(&mut rest)
+            .map_err(decode_error)?;
+        let committee_key = if rest.is_empty() {
+            Vec::new()
+        } else {
+            let key: Vec<u8> = header_options().deserialize(rest).map_err(decode_error)?;
+            // An empty key adds no bytes when encoded, so an explicit empty one is not canonical.
+            if key.is_empty() {
+                return Err("invalid guest header: the committee key is empty".to_string());
+            }
+            key
+        };
+        Ok(Self {
+            domain: common.domain,
+            params: common.params,
+            committee_key,
+            indices: common.indices,
+            published: common.published,
+        })
     }
 }
 
@@ -241,6 +301,7 @@ mod tests {
         let header = GuestHeader {
             domain: domain(),
             params: vec![1, 2, 3],
+            committee_key: vec![4, 5],
             indices: vec![10, 11],
             published: vec![
                 PublishedData {
@@ -253,11 +314,101 @@ mod tests {
         let mut bytes = header.encode().unwrap();
         let decoded = GuestHeader::decode(&bytes).unwrap();
         assert_eq!(decoded.domain, header.domain);
+        assert_eq!(decoded.committee_key, header.committee_key);
         assert_eq!(decoded.indices, header.indices);
         assert_eq!(decoded.published.len(), 2);
 
         bytes.push(0);
         assert!(GuestHeader::decode(&bytes).is_err());
+    }
+
+    /// The header a guest read before the committee key existed, copied from `origin/main`.
+    #[derive(Serialize, Deserialize)]
+    struct PreChangeGuestHeader {
+        domain: ComputeDomain,
+        params: Vec<u8>,
+        indices: Vec<u64>,
+        published: Vec<PublishedData>,
+    }
+
+    fn pre_change_decode(bytes: &[u8]) -> Result<PreChangeGuestHeader, String> {
+        header_options()
+            .deserialize(bytes)
+            .map_err(|error| format!("invalid guest header: {error}"))
+    }
+
+    fn trbfv_header() -> GuestHeader {
+        GuestHeader {
+            domain: domain(),
+            params: vec![1, 2, 3],
+            committee_key: Vec::new(),
+            indices: vec![10, 11],
+            published: vec![
+                PublishedData {
+                    commitment: Some([7; 32]),
+                    metadata: vec![1; 25],
+                },
+                PublishedData::default(),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_trbfv_header_keeps_the_encoding_a_pre_change_guest_reads() {
+        let header = trbfv_header();
+        let encoded = header.encode().unwrap();
+
+        // The bytes are the ones the pre-change encoder wrote for the same round.
+        let pre_change = PreChangeGuestHeader {
+            domain: header.domain.clone(),
+            params: header.params.clone(),
+            indices: header.indices.clone(),
+            published: header.published.clone(),
+        };
+        assert_eq!(encoded, header_options().serialize(&pre_change).unwrap());
+
+        // The pre-change guest decodes them to the same round.
+        let decoded = pre_change_decode(&encoded).unwrap();
+        assert_eq!(decoded.domain, header.domain);
+        assert_eq!(decoded.params, header.params);
+        assert_eq!(decoded.indices, header.indices);
+        assert_eq!(decoded.published.len(), 2);
+
+        // And the current decoder reads what the pre-change encoder wrote, with no committee key.
+        let current =
+            GuestHeader::decode(&header_options().serialize(&pre_change).unwrap()).unwrap();
+        assert_eq!(current.domain, header.domain);
+        assert!(current.committee_key.is_empty());
+        assert_eq!(current.indices, header.indices);
+    }
+
+    #[test]
+    fn a_pre_change_guest_refuses_an_lbfv_header() {
+        let header = GuestHeader {
+            committee_key: vec![4, 5],
+            ..trbfv_header()
+        };
+        let encoded = header.encode().unwrap();
+
+        assert!(pre_change_decode(&encoded).is_err());
+        assert_eq!(GuestHeader::decode(&encoded).unwrap().committee_key, [4, 5]);
+    }
+
+    #[test]
+    fn the_committee_key_follows_the_common_fields_and_is_never_empty() {
+        let trbfv = trbfv_header().encode().unwrap();
+        let lbfv = GuestHeader {
+            committee_key: vec![4, 5],
+            ..trbfv_header()
+        }
+        .encode()
+        .unwrap();
+        assert_eq!(&lbfv[..trbfv.len()], trbfv.as_slice());
+        assert_eq!(&lbfv[trbfv.len()..], [2, 0, 0, 0, 0, 0, 0, 0, 4, 5]);
+
+        let mut explicit_empty = trbfv;
+        explicit_empty.extend_from_slice(&0u64.to_le_bytes());
+        assert!(GuestHeader::decode(&explicit_empty).is_err());
     }
 
     /// The worker reads this format; `interfold-openvm-prover` pins the same bytes.
