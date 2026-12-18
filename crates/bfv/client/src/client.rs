@@ -477,6 +477,66 @@ mod tests {
         Ok(())
     }
 
+    /// The l-BFV wrapper proof outputs `commit([ct0_commitment, ct1_commitment])` as public input 3,
+    /// over the component commitments of the chunked witness. A verifier compares it with
+    /// `compute_ct_commitment` of the ciphertext, so both must commit to the same components at the
+    /// same bit width.
+    #[test]
+    fn lbfv_ciphertext_commitment_matches_the_chunked_witness() -> Result<()> {
+        use e3_zk_witness::commitments::{
+            ciphertext_component_commitment, compute_ciphertext_commitment,
+        };
+        use e3_zk_witness::threshold::user_data_encryption::bfv_ciphertext_to_greco;
+
+        let parameters = BfvParamSet::from(BfvPreset::InsecureThreshold);
+        let result = bfv_verifiable_encrypt(
+            [1_u64, 2],
+            crate::lbfv_key_envelope::tests::envelope()?,
+            parameters.degree,
+            parameters.plaintext_modulus,
+            parameters.moduli.to_vec(),
+        )?;
+        let inputs: Value = serde_json::from_str(&result.circuit_inputs)?;
+        assert!(inputs.get("r1is").is_some(), "expected the chunked witness");
+
+        let params = build_client_params(
+            parameters.degree,
+            parameters.plaintext_modulus,
+            parameters.moduli,
+            None,
+        )?;
+        let ciphertext = Ciphertext::from_bytes(&result.encrypted_data, &params)?;
+        let (ct0is, ct1is) = bfv_ciphertext_to_greco(&params, &ciphertext)?;
+        let bit = e3_fhe_params::utils::compute_modulus_bit(&params);
+        for (name, component) in [("ct0_commitment", &ct0is), ("ct1_commitment", &ct1is)] {
+            assert_eq!(
+                inputs[name].as_str(),
+                Some(
+                    ciphertext_component_commitment(component, bit)
+                        .to_string()
+                        .as_str()
+                ),
+                "{name}"
+            );
+        }
+
+        let mut expected = [0u8; 32];
+        let bytes = compute_ciphertext_commitment(&ct0is, &ct1is, bit)
+            .to_bytes_be()
+            .1;
+        expected[32 - bytes.len()..].copy_from_slice(&bytes);
+        assert_eq!(
+            compute_ct_commitment(
+                result.encrypted_data,
+                parameters.degree,
+                parameters.plaintext_modulus,
+                parameters.moduli.to_vec(),
+            )?,
+            expected
+        );
+        Ok(())
+    }
+
     /// secure-16384 has only l-BFV circuits: a plain key gets no witness at all, because the
     /// chunked witness of a plain key would not match its key format.
     #[test]
