@@ -377,7 +377,11 @@ and `k1_commitment`.
   `sdk.verifyUserDataEncryptionBinding(proof.publicInputs, committeeKey, pkCommitment)`. It checks
   that the envelope matches `pkCommitment`, that both VK chains match, and that `pk_commitment` is
   the row-0 commitment of that envelope (`sdk.computeEncryptionKeyCommitment(committeeKey)`). It
-  does not verify the proof itself.
+  does not verify the proof itself, and it does not bind the proof to a ciphertext: compare
+  `ct_commitment` (public input 3) with `sdk.computeCiphertextCommitment(ciphertext)` for the
+  ciphertext that you received. Without this comparison, a valid proof for one ciphertext also
+  passes for a different ciphertext. `k1_commitment` (public input 4) has no public value to compare
+  with.
 </Callout>
 
 <Callout type='warning'>
