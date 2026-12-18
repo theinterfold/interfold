@@ -190,8 +190,8 @@ default policy needs no per-input data. CRISP also sends the three optional fiel
 
 For an l-BFV E3, `committee_public_key` is the key envelope. The program binds the envelope to
 `committee_public_key_hash` and gives the processor the relinearization key from it. The program
-knows from `params` that the E3 is an l-BFV E3. It rejects the request before it runs the
-processor when the envelope is missing or does not match the hash. A trBFV E3 needs no envelope.
+knows from `params` that the E3 is an l-BFV E3. It rejects the request before it runs the processor
+when the envelope is missing or does not match the hash. A trBFV E3 needs no envelope.
 
 ### Webhook payload
 
