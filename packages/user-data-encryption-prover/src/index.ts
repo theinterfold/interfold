@@ -266,6 +266,11 @@ export const proveUserDataEncryptionTree = async (
   inputs: UserDataEncryptionInputs,
 ): Promise<UserDataEncryptionProofTree> => {
   const topLevelInputs = await buildUserDataEncryptionTopLevelInputs(api, circuits, inputs)
+  // The two legs use different targets on purpose, and the wrapper circuit verifies them that way.
+  // The ct0 top level holds the private `k1` polynomial in its witness, so it must be zero knowledge.
+  // The ct1 top level holds no plaintext and no raw `u` or `e1`: only its two zero-knowledge child
+  // proofs and their public values (commitments, gamma, batching weights, `ct1(gamma)` and the
+  // u/e1/p1 roots). Only the wrapper verifies it, and the wrapper proof is never published either.
   const ct0 = await prove(api, circuits, 'userDataEncryptionCt0', topLevelInputs.ct0, 'noir-recursive')
   const ct1 = await prove(api, circuits, 'userDataEncryptionCt1', topLevelInputs.ct1, 'noir-recursive-no-zk')
   return { ct0, ct1 }
