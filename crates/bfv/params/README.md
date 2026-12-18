@@ -181,6 +181,9 @@ cargo run --bin search_params --package e3-fhe-params -- \
     --n 20 --k 1000 --z 3 --mult-depth 3 --lambda 50
 ```
 
+This command is an example of the search. It is not the secure-16384 preset, which has its own `z`,
+committee size and security level.
+
 #### Search Algorithm
 
 The `bfv_search()` function implements a search algorithm that:
