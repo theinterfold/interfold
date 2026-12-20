@@ -39,9 +39,16 @@ and memory during DKG and proof generation. Memory is the only hardware value th
 | Resource | Enforced by the node                                                                                  | Guidance (not enforced)                                                                                               |
 | -------- | ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | Memory   | On Linux, the node does not start with less than 17 GiB. The default of two prover jobs needs 30 GiB. | 32 GB for mainnet.                                                                                                    |
-| CPU      | No minimum. The node keeps `multithread_reserve_threads` (default `2`) logical CPUs for other work.   | 8 or more modern x86-64 cores for mainnet. 4 or more for testnet.                                                     |
+| CPU      | No minimum. The node keeps `multithread_reserve_threads` (default `2`) logical CPUs for other work.   | Modern x86-64. 8 or more logical CPUs for mainnet, 12 or more recommended. 4 or more for testnet.                     |
 | Disk     | No minimum.                                                                                           | SSD. Start with 100 GB for testnet and 500 GB NVMe for mainnet.                                                       |
 | Network  | One inbound UDP port for QUIC.                                                                        | At least 10 Mbit/s of upload ([Network bandwidth](#network-bandwidth)). A stable connection that does not filter UDP. |
+
+A logical CPU is one hardware thread. For example, a CPU with 6 cores and 2 threads per core has 12
+logical CPUs.
+
+The hardware does not set how many E3s the node serves at the same time. The ticket count sets it
+([Local capacity](/operate/tickets-and-sortition#6-local-capacity)). Prover jobs from all active E3s
+share one pool, described below.
 
 ### How the node sizes its prover work
 
