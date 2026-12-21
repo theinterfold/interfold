@@ -11,6 +11,10 @@ import {
     SynchronizedDkgAttestationLib
 } from "./SynchronizedDkgAttestationLib.sol";
 import { BfvProtocol } from "./BfvProtocol.sol";
+import {
+    ISynchronizedDecryption
+} from "../interfaces/ISynchronizedDecryption.sol";
+import { SynchronizedDecryptionLib } from "./SynchronizedDecryptionLib.sol";
 import { CommitteeHashLib } from "./CommitteeHashLib.sol";
 import { IInterfold } from "../interfaces/IInterfold.sol";
 import { E3 } from "../interfaces/IE3.sol";
@@ -21,6 +25,25 @@ import {
 
 /// @notice Called by the registry with request-frozen facts, never caller-selected authority.
 library DkgPublicationLib {
+    /// @dev Keep decoding and signature validation in the existing linked registry library.
+    function advanceDecryptionAttempt(
+        SynchronizedDecryptionLib.State storage state,
+        ISynchronizedDkgPublication.Authority storage authority,
+        ICiphernodeRegistry.Committee storage committee,
+        IInterfold controller,
+        uint256 e3Id,
+        bytes calldata certificate
+    ) external {
+        SynchronizedDecryptionLib.advance(
+            state,
+            authority,
+            committee,
+            controller,
+            e3Id,
+            abi.decode(certificate, (ISynchronizedDecryption.Certificate))
+        );
+    }
+
     /// @dev The controller has already stored the request's verifier and crypto identity.
     function establishRequestContext(
         IInterfold controller,
@@ -206,14 +229,6 @@ library DkgPublicationLib {
             publication.pkCommitment,
             publication.proof
         );
-    }
-
-    function getSynchronized(
-        mapping(uint256 => ISynchronizedDkgPublication.Authority)
-            storage authorities,
-        uint256 e3Id
-    ) external view returns (ISynchronizedDkgPublication.Authority memory) {
-        return authorities[e3Id];
     }
 
     function verify(

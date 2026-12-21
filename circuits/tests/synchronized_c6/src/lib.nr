@@ -50,6 +50,7 @@ impl Case {
             self.sk,
             self.bundle,
             self.ct,
+            3,
             [[0; 32]; N_PARTIES],
             [[0; 32]; H],
             [[0; N]; L],

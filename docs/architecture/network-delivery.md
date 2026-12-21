@@ -18,8 +18,9 @@ admission checks signatures/committee statements.
 Synchronized join envelopes use the same gossip/history forwarding policy. Transport authenticates
 delivery, not an E3 dealer slot: the recipient owner verifies the separate join signature against
 canonical committee membership before retaining the row. Native recipient intent and local setup
-verdicts are excluded from both peer channels. See [DKG](dkg.md) for roster/proof authority and
-[upgrades](upgrades.md) for the 6/5 wire cutover; synchronized runtime admission remains disabled.
+verdicts are excluded from both peer channels. See [DKG](dkg.md) for roster/proof authority. The
+[owner replacement candidate](upgrades.md#synchronized-owner-replacement) uses gossip/sync majors
+9/8 for every profile. Synchronized runtime admission remains disabled.
 
 Bound inbound connections before admission. One IPv4 address or IPv6 /56 holds at most **8** pending
 or established inbound connections; loopback is exempt. At most **16** inbound connections wait for
@@ -145,6 +146,12 @@ replay, backs off 30 seconds to five minutes, and retains the latest own message
 for eight hours. Decryption-share event gossip backs off 60 seconds to ten minutes. Chain-terminal
 memory keeps the last 1,024 E3s and prevents later retransmission scheduling; replay schedules local
 messages in log order, while restart rebroadcast sends recent messages once without re-caching.
+
+For [owner replacement](threshold-decryption.md#replacing-designated-owners), commitments, bundles
+and READY votes travel over gossip and history. Only a local collector can request repair after
+checking signed evidence. The next eligible resend tick sends the original owner's message with a
+fresh delivery ID, even during backoff. The local relay request and the writer's advance intent stay
+off both peer channels. A repaired message grants no authority to allocate.
 
 A Kademlia inbound-put acknowledgment is not proof of storage: the receiver decides later. Count a
 put as replicated only when a post-upload lookup returns its record **from another peer**. This

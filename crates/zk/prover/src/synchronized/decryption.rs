@@ -32,6 +32,7 @@ pub struct ExpectedDecryption<'a> {
     pub ciphertext_commitment: Field,
     /// All three DKG columns are in published H order, not indexed by committee ID.
     pub roster: &'a [u32],
+    pub designated_mask: Option<u64>,
     pub sk_commitments: &'a [Field],
     pub key_bundles: &'a [Field],
     pub message: &'a [u64],
@@ -148,12 +149,17 @@ pub fn verify_decryption(
         || rows[0].binding() != Some(expected.setup)
         || rows[0].decryption_domain() != Some(expected.domain)
         || rows[0].dealers().as_deref() != Some(expected.roster)
+        || rows[0].designated_mask() != expected.designated_mask
         || rows[0].ciphertext_commitment() != Some(expected.ciphertext_commitment)
     {
         return Ok(false);
     }
-    // decode_c7 has already checked the owner of every row against this exact roster's prefix.
-    for (s, row) in rows.iter().enumerate() {
+    // decode_c7 checked ordered membership. Anchors remain in the full H roster's order.
+    for row in &rows {
+        let s = expected
+            .roster
+            .binary_search(&row.party_id().context("missing C6 owner")?)
+            .map_err(|_| anyhow::anyhow!("unknown C6 owner"))?;
         if row.sk_commitment() != Some(expected.sk_commitments[s])
             || row.key_bundle() != Some(expected.key_bundles[s])
         {

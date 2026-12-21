@@ -526,7 +526,7 @@ async fn finished_contexts_of_a_disabled_profile_complete_on_restart() -> Result
         .0;
     let finished = HashSet::from([e3_id.clone()]);
     let kept_failure = HashMap::from([(e3_id.clone(), E3Stage::CiphertextReady)]);
-    for (name, meta, complete_on_restart, fail_on_restart, error) in [
+    let mut cases = vec![
         (
             "finished",
             meta.clone(),
@@ -561,11 +561,56 @@ async fn finished_contexts_of_a_disabled_profile_complete_on_restart() -> Result
         (
             "finished with another ID",
             another_id,
-            finished,
+            finished.clone(),
             HashMap::new(),
             Some("does not match profile"),
         ),
+    ];
+    // Secure x3 request IDs from the pre-replacement fixture at 150c13218. The two
+    // fixed sets still identify their original statements. Never relabel a saved
+    // Small or Medium request as a masked attempt zero, even during teardown.
+    use CiphernodesCommitteeSize::{Medium, Micro, Minimum, Small};
+    for (size, id, compatible) in [
+        (
+            Minimum,
+            alloy::primitives::b256!(
+                "9cfffbd64cf89e384815add80f320a782a62ff0f4989ca5bd95b5ff89bdda633"
+            ),
+            true,
+        ),
+        (
+            Micro,
+            alloy::primitives::b256!(
+                "3d0ef7f9d79ddec7b1f88c5d501c0ffd0947f2687c509da9ca9ca6cc1332a971"
+            ),
+            true,
+        ),
+        (
+            Small,
+            alloy::primitives::b256!(
+                "c835ca94333a5a6ccee677940e640c0ae85d4250f2849e553164ee554a4faca6"
+            ),
+            false,
+        ),
+        (
+            Medium,
+            alloy::primitives::b256!(
+                "0cc4c2a54f461f5aeebdbef45541c3bcd2d4b7c18a7551a72f19e8a36b38fe57"
+            ),
+            false,
+        ),
     ] {
+        let mut old = request_configuration(e3_id.clone(), BfvProfile::SyncDecX3Secure8192, size);
+        old.crypto_config_id = id.0;
+        cases.push((
+            size.as_str(),
+            E3Meta::from(&old),
+            finished.clone(),
+            HashMap::new(),
+            (!compatible).then_some("does not match profile"),
+        ));
+    }
+    for (name, meta, complete_on_restart, fail_on_restart, error) in cases {
         let store = DataStore::from_in_mem(&InMemStore::new(false).start());
         let repositories = store.repositories();
         let context = repositories.router().repositories().context(&e3_id);
@@ -609,7 +654,10 @@ async fn finished_contexts_of_a_disabled_profile_complete_on_restart() -> Result
         }
         let router = result?;
         // The context hydrates with its metadata, so the other extensions can restore it.
-        assert_eq!(*restored.lock().unwrap(), vec![(true, Some(retired))]);
+        assert_eq!(
+            *restored.lock().unwrap(),
+            vec![(true, Some(meta.params_profile))]
+        );
         send_in_order(&router, vec![(EffectsEnabled::new().into(), 1)]).await?;
         bus.flush_event_pipeline().await?;
         let completed = async {

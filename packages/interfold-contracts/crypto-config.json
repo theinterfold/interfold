@@ -394,13 +394,15 @@
           },
           {
             "committee": "small",
-            "cryptoConfigId": "0xc835ca94333a5a6ccee677940e640c0ae85d4250f2849e553164ee554a4faca6",
+            "statementVersion": "interfold-bfv-v5-sync-prf-commitment-x3-masked-v2",
+            "cryptoConfigId": "0xf9d3b977ffb6590f2c66c96fba14cdd3e668e351b16367c93479b1562537d42d",
             "artifactsDir": "sync-x3-secure-8192/small",
             "admissionEnabled": false
           },
           {
             "committee": "medium",
-            "cryptoConfigId": "0x0cc4c2a54f461f5aeebdbef45541c3bcd2d4b7c18a7551a72f19e8a36b38fe57",
+            "statementVersion": "interfold-bfv-v5-sync-prf-commitment-x3-masked-v2",
+            "cryptoConfigId": "0xa09a593c73c2b61d3847f6c1371b4095114adc3b0257e0a1f4c4e700418d9985",
             "artifactsDir": "sync-x3-secure-8192/medium",
             "admissionEnabled": false
           }
@@ -449,13 +451,15 @@
           },
           {
             "committee": "small",
-            "cryptoConfigId": "0x487afbf4c1d43c49223d48a7e87ac5662c1e78a185136c53a83ec42947cbcf96",
+            "statementVersion": "interfold-bfv-v5-sync-prf-commitment-x3-masked-v2",
+            "cryptoConfigId": "0xe46e4195c4194e76b100989a928bc578c4616d7d220683d966c5bcefb873e202",
             "artifactsDir": "sync-x3-insecure-64/small",
             "admissionEnabled": false
           },
           {
             "committee": "medium",
-            "cryptoConfigId": "0xda39e51e124dc1a82156609107c6655ddb8bc847c30054a2ab18a2666d56bf89",
+            "statementVersion": "interfold-bfv-v5-sync-prf-commitment-x3-masked-v2",
+            "cryptoConfigId": "0xb01b72e944f563643a501d438fff78911834b44700588de1c92572189fd16bd7",
             "artifactsDir": "sync-x3-insecure-64/medium",
             "admissionEnabled": false
           }

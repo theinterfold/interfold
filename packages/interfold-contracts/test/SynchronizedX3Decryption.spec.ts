@@ -26,9 +26,16 @@ const committee = process.env.E3_SYNC_CANDIDATE_COMMITTEE ?? "micro";
         profile !== "sync-secure-8192"
       )
         throw new Error("Select the expected synchronized profile");
-      if (committee !== "micro" && committee !== "small")
-        throw new Error("Select Micro or Small");
-      // Secure Small has no legacy C6 key. The degree-64 Small key has the same public layout.
+      if (
+        committee !== "micro" &&
+        committee !== "small" &&
+        committee !== "medium"
+      )
+        throw new Error("Select Micro, Small or Medium");
+      const masked = profile.startsWith("sync-x3-") && committee !== "micro";
+      if (committee === "medium" && !masked)
+        throw new Error("Medium requires x3");
+      // Medium has no legacy graph. Use the archived Small pins as substitution controls.
       const secure = profile.endsWith("secure-8192");
       const legacyProfile =
         secure && committee === "micro"
@@ -36,7 +43,7 @@ const committee = process.env.E3_SYNC_CANDIDATE_COMMITTEE ?? "micro";
           : "sync-insecure-64";
       const manifest = JSON.parse(
         readFileSync(
-          `../../circuits/qualification/${legacyProfile}/${committee}/manifest.json`,
+          `../../circuits/qualification/${legacyProfile}/${committee === "medium" ? "small" : committee}/manifest.json`,
           "utf8",
         ),
       );
@@ -52,8 +59,14 @@ const committee = process.env.E3_SYNC_CANDIDATE_COMMITTEE ?? "micro";
       const outer = byPath("evm/recursive_aggregation/decryption_aggregator");
       const source = "SynchronizedHonk.sol";
       const solidity = readFileSync(join(fixture!, source), "utf8");
+      // The outer depends on the public layout; the request pins below bind the degree.
+      const expectedSource = masked
+        ? committee === "small"
+          ? "eca9965489c6b3f4f458fa0e89a8d1da9ae7edb562c3137695c1d464907bf065"
+          : "4fbb693641a18ab8d01a19fe01fa282003fd85597957e8a36f9e437c0cba22d1"
+        : outer.soliditySha256;
       expect(createHash("sha256").update(solidity).digest("hex")).to.equal(
-        outer.soliditySha256,
+        expectedSource,
       );
       const verifier = await deployCompiled(
         compileSynchronized({ [source]: { content: solidity } }),
@@ -68,7 +81,7 @@ const committee = process.env.E3_SYNC_CANDIDATE_COMMITTEE ?? "micro";
         saved.public_signals,
       );
       const { h, t } = COMMITTEES[committee];
-      const messageStart = 2 + (t + 1) * (10 + h);
+      const messageStart = 2 + (t + 1) * ((masked ? 11 : 10) + h);
       const width = CIRCUIT_DIMENSIONS.messageCoeffsCount;
       expect(fields).to.have.length(messageStart + width);
       expect(fields.slice(messageStart).map(BigInt)).to.deep.equal([
@@ -93,7 +106,12 @@ const committee = process.env.E3_SYNC_CANDIDATE_COMMITTEE ?? "micro";
       const verify = (inputs: string[]) =>
         verifier.getFunction("verify").staticCall(proof, inputs);
       expect(await verify(fields)).to.equal(true);
-      if (!secure || committee === "micro") {
+      if (masked) {
+        await expect(verify(fields.with(10 + h, ethers.ZeroHash))).to.be.revert(
+          ethers,
+        );
+        await expect(verify(fields.with(1, c7.vkHash))).to.be.revert(ethers);
+      } else if (!secure || committee === "micro") {
         expect(fields[1]).to.equal(c7.vkHash);
       } else {
         await expect(verify(fields.with(1, c7.vkHash))).to.be.revert(ethers);

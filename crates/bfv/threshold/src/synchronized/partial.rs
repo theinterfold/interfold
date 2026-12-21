@@ -74,7 +74,7 @@ pub fn reconstruct_from_openings(
     ))
 }
 
-/// The caller supplies the confirmed H and designated prefix in runtime coordinates. Native
+/// The caller supplies the confirmed H and authorized subset in runtime coordinates. Native
 /// transport indexes both key columns by full committee slot; C4 retains incoming keys in H order.
 #[allow(clippy::too_many_arguments)]
 pub fn weighted_share(
@@ -94,7 +94,10 @@ pub fn weighted_share(
     ensure!(
         roster.len() == values.h
             && roster.windows(2).all(|p| p[0] < p[1])
-            && roster.get(..=values.threshold) == Some(designated)
+            && designated.len() == values.threshold + 1
+            && designated.windows(2).all(|p| p[0] < p[1])
+            && designated.iter().all(|id| roster.binary_search(id).is_ok())
+            && (profile.supports_replacement(committee) || roster.starts_with(designated))
             && designated.contains(&owner)
             && incoming.len() == roster.len()
             && outgoing.len() == values.n,

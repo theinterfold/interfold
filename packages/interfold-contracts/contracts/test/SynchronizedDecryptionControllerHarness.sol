@@ -58,6 +58,12 @@ contract SynchronizedDecryptionControllerHarness is
         return deadlines[id];
     }
 
+    function getE3TimeoutConfig(
+        uint256
+    ) external pure returns (IInterfold.E3TimeoutConfig memory config) {
+        config.decryptionWindow = 3600;
+    }
+
     function failureCondition(
         uint256 id
     ) external view returns (bool, uint8, uint256) {

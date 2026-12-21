@@ -36,6 +36,18 @@ fn local_setup_for(
     ))
 }
 
+#[derive(Message)]
+#[rtype(result = "bool")]
+struct ContributionIdle;
+
+impl Handler<ContributionIdle> for ThresholdKeyshare {
+    type Result = bool;
+
+    fn handle(&mut self, _: ContributionIdle, _: &mut Self::Context) -> bool {
+        self.contribution_running.is_none()
+    }
+}
+
 #[actix::test]
 async fn synchronized_small_only_designated_members_dispatch_a_contribution() -> Result<()> {
     use super::super::recovery::DriveDefinition;
@@ -128,21 +140,65 @@ async fn synchronized_small_only_designated_members_dispatch_a_contribution() ->
         .with_decryption_runtime(Some(runtime.clone()));
         actor.synchronized_setup = Some(intent);
         let node = actor.start();
+        let notice = bus.wait_for(EventType::SynchronizedDecryptionMessage);
+        // The pre-fanout projection has already seen the opening. A timer can run
+        // before this actor receives its live copy, even on a healthy node.
+        node.send(DriveDefinition).await??;
+        actix::clock::timeout(Duration::from_secs(10), async {
+            while !node.send(ContributionIdle).await? {
+                actix::clock::sleep(Duration::from_millis(5)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        let contribution = payloads.scope("synchronized-contribution-v2").scope("0");
+        assert!(contribution
+            .scope("allocation")
+            .read_checked::<SensitiveBytes>()
+            .await?
+            .is_none());
         node.send(opening.clone()).await?;
         node.send(DriveDefinition).await??;
-        let contribution = payloads.scope("synchronized-contribution-v1");
         // The same live opening drives the last designated owner's native share even with
         // no proving artifacts. The next confirmed H member must not reserve or publish.
         if owner == last_designated {
-            let share = contribution.scope("share");
-            actix::clock::timeout(Duration::from_secs(30), async {
-                while share.read_checked::<SensitiveBytes>().await?.is_none() {
-                    actix::clock::sleep(Duration::from_millis(10)).await;
-                }
-                Ok::<_, anyhow::Error>(())
-            })
-            .await
-            .context("designated owner did not generate its native share")??;
+            let event = actix::clock::timeout(Duration::from_secs(30), notice).await??;
+            let InterfoldEventData::SynchronizedDecryptionMessage(message) = event.into_data()
+            else {
+                anyhow::bail!("missing signed commitment");
+            };
+            let plan = inputs
+                .keys
+                .synchronized_decryption_definition(&id, PROFILE, &inputs.ciphertext)?
+                .unwrap();
+            assert_eq!(plan.authenticate_vote(&message)?, shape.threshold);
+            assert!(message.bundle.is_none());
+            for part in ["allocation", "share", "commitment"] {
+                assert!(contribution
+                    .scope(part)
+                    .read_checked::<SensitiveBytes>()
+                    .await?
+                    .is_some());
+            }
+            assert!(contribution
+                .scope("signed")
+                .read_checked::<SensitiveBytes>()
+                .await?
+                .is_none());
+            let confirmed = inputs
+                .saved
+                .confirmed_setup(setup.interfold, &inputs.keys, &cipher)?;
+            let store = ContributionStore::for_definition(
+                &repos,
+                plan,
+                &confirmed,
+                setup.signers[owner].address(),
+                &cipher,
+            )?;
+            assert_eq!(
+                store.signed_commitment(&setup.signers[owner]).await?,
+                message
+            );
         } else {
             bus.flush_event_pipeline().await?;
             assert!(history
@@ -152,6 +208,7 @@ async fn synchronized_small_only_designated_members_dispatch_a_contribution() ->
                 .all(|event| !matches!(
                     event.get_data(),
                     InterfoldEventData::DecryptionshareCreated(_)
+                        | InterfoldEventData::SynchronizedDecryptionMessage(_)
                 )));
             assert!(contribution
                 .scope("allocation")
@@ -198,6 +255,583 @@ fn unavailable(dir: &std::path::Path) -> ContributionWorker {
             dir.join("work"),
         )),
     }
+}
+
+#[actix::test]
+async fn masked_owner_reuses_a_flushed_commitment_and_draws_only_for_a_live_successor() -> Result<()>
+{
+    use crate::synchronized::LiveReservation;
+    use e3_request::canonical_key::DecryptionAttempt;
+
+    let size = CiphernodesCommitteeSize::Small;
+    let shape = size.values();
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let setup = Setup::for_committee(
+        vec![cipher; shape.n],
+        Address::repeat_byte(11),
+        PROFILE,
+        size,
+    )?;
+    let dealers = (1..=shape.h as u64).collect();
+    let owner = 2;
+    let inputs = inputs_for(&setup, &dealers, owner)?;
+    let (saved, sk) = local_setup_for(&setup, &dealers, owner)?;
+    let id = &inputs.bundle.e3_id;
+    let keys = &inputs.keys;
+    let signer = &setup.signers[owner];
+    let dir = tempfile::tempdir()?;
+    let worker = unavailable(dir.path());
+    let data = DataStore::from_in_mem(&InMemStore::new(false).start());
+    let live = LiveReservation::default();
+    keys.remember_synchronized_opening(id, &inputs.ciphertext, &test_ec(1), true)?;
+    let parent = store(&setup, &data, &inputs, &saved)?;
+    live.reserve_if_authorized(&parent, keys, true).await?;
+    // A mismatched restored secret must not lock an unprovable share before C6 runs.
+    let (_, wrong_sk) = local_setup_for(&setup, &dealers, owner + 1)?;
+    let error = worker
+        .run_definition(&parent, keys, &inputs.ciphertext[0], &wrong_sk)
+        .await
+        .err()
+        .context("committed to a share under another owner's secret")?;
+    assert!(
+        error.to_string().contains("C6 opening does not match"),
+        "{error:#}"
+    );
+    assert!(matches!(
+        parent.resume().await?,
+        ContributionProgress::Reserved(_)
+    ));
+    assert!(parent.signed_commitment(signer).await.is_err());
+    ensure!(matches!(
+        worker
+            .run_definition(&parent, keys, &inputs.ciphertext[0], &sk)
+            .await?,
+        LocalContribution::Commitment
+    ));
+    let checkpoint = data
+        .repositories()
+        .threshold_keyshare_recovery_payloads(id)
+        .scope("synchronized-contribution-v2")
+        .scope("0")
+        .scope("commitment");
+    let broken = data.clone().with_flush_recipient(
+        RefuseCheckpointFlush(checkpoint.clone())
+            .start()
+            .recipient(),
+    );
+    let blocked = store(&setup, &broken, &inputs, &saved)?;
+    assert!(blocked.signed_commitment(signer).await.is_err());
+    let sealed = checkpoint.read_checked::<SensitiveBytes>().await?.unwrap();
+    let header = parent.signed_commitment(signer).await?;
+    assert!(checkpoint.read_checked::<SensitiveBytes>().await? == Some(sealed));
+    let ContributionProgress::Generated { noise, .. } = parent.resume().await? else {
+        anyhow::bail!("commitment lost its share");
+    };
+
+    let first = DecryptionAttempt::initial(size);
+    let next = DecryptionAttempt {
+        number: 1,
+        designated: first.designated << 1,
+        eligible: first.eligible & !1,
+        activated_at: 20,
+    };
+    keys.remember_synchronized_attempt(id, 1, next, Some(&test_ec(2)))?;
+    let successor = store(&setup, &data, &inputs, &saved)?;
+    live.reserve_if_authorized(&successor, keys, false).await?;
+    assert!(!successor.has_allocation().await?);
+    live.reserve_if_authorized(&successor, keys, true).await?;
+    let ContributionProgress::Reserved(fresh) = successor.resume().await? else {
+        anyhow::bail!("successor inherited the parent's share");
+    };
+    assert!(fresh.coefficients()? != noise.coefficients()?);
+    assert_eq!(parent.signed_commitment(signer).await?, header);
+
+    // A different confirmed branch at the same attempt number hits the original lock.
+    keys.retire_synchronized_output(id);
+    keys.remember_synchronized_output(
+        id,
+        keccak256(&inputs.ciphertext[0][..]),
+        e3_bfv_client::compute_ct_commitment_with_params(
+            &inputs.ciphertext[0],
+            &setup.config.threshold,
+        )?,
+    )?;
+    keys.remember_synchronized_ciphertext_ready(id);
+    keys.remember_synchronized_attempt(
+        id,
+        1,
+        DecryptionAttempt {
+            designated: next.designated ^ (3 << (shape.threshold + 1)),
+            ..next
+        },
+        Some(&test_ec(3)),
+    )?;
+    let fork = store(&setup, &data, &inputs, &saved)?;
+    assert!(fork.resume().await.is_err());
+    assert!(fork.reserve().await.is_err());
+    let ContributionProgress::Reserved(original) = successor.resume().await? else {
+        anyhow::bail!("fork overwrote the successor allocation");
+    };
+    assert!(fresh.coefficients()? == original.coefficients()?);
+    Ok(())
+}
+
+#[actix::test]
+async fn masked_signed_bundle_requires_its_flushed_commitment_after_reopen() -> Result<()> {
+    let _exclusive = super::super::recovery::DISK_RECOVERY.lock().await;
+    let size = CiphernodesCommitteeSize::Small;
+    let shape = size.values();
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let setup = Setup::for_committee(
+        vec![cipher; shape.n],
+        Address::repeat_byte(11),
+        PROFILE,
+        size,
+    )?;
+    let inputs = inputs_for(&setup, &(1..=shape.h as u64).collect(), 1)?;
+    let signer = &setup.signers[1];
+    let dir = tempfile::tempdir()?;
+    let (bus, _) = test_bus();
+    let open = || -> Result<_> {
+        let data = DataStore::from_sled_store(&SledStore::new(&bus, &dir.path().to_path_buf())?);
+        let local = store(&setup, &data, &inputs, &inputs.saved)?;
+        Ok((data, local))
+    };
+    let (data, local) = open()?;
+    local.reserve().await?;
+    local
+        .record_generated(&inputs.bundle.decryption_share[0])
+        .await?;
+    // The fixture uses a signed public row and a synthetic proof body. Only the
+    // encrypted checkpoint ordering is under test here.
+    assert!(matches!(
+        local.resume().await?,
+        ContributionProgress::AwaitingCommitment
+    ));
+    assert!(
+        local.record_signed(&inputs.bundle).await.is_err(),
+        "bundle skipped commitment"
+    );
+    let header = local.signed_commitment(signer).await?;
+    local.record_signed(&inputs.bundle).await?;
+    drop(local);
+    data.shutdown().await?;
+    drop(data);
+    SledDb::close_all_connections();
+
+    let (data, local) = open()?;
+    assert_eq!(local.signed_commitment(signer).await?, header);
+    assert!(matches!(local.resume().await?, ContributionProgress::Signed(b) if b == inputs.bundle));
+    let checkpoint = data
+        .repositories()
+        .threshold_keyshare_recovery_payloads(&inputs.bundle.e3_id)
+        .scope("synchronized-contribution-v2")
+        .scope("0")
+        .scope("commitment");
+    // Even a new encryption of the same valid header is a different predecessor.
+    let sealed = checkpoint.read_checked::<SensitiveBytes>().await?.unwrap();
+    let bytes = sealed.access(&setup.cipher)?;
+    checkpoint
+        .write_sync(SensitiveBytes::new(bytes.to_vec(), &setup.cipher)?)
+        .await?;
+    assert!(local.resume().await.is_err());
+    checkpoint.remove_sync().await?;
+    assert!(local.resume().await.is_err());
+    assert!(local.signed_commitment(signer).await.is_err());
+    assert!(checkpoint.read_checked::<SensitiveBytes>().await?.is_none());
+    drop(local);
+    data.shutdown().await?;
+    drop(data);
+    SledDb::close_all_connections();
+    Ok(())
+}
+
+#[actix::test]
+async fn malformed_signed_c6_is_rejected_without_waiting_for_local_artifacts() -> Result<()> {
+    use e3_zk_prover::synchronized::fixed_set::{authenticate, verify_contribution};
+
+    let size = CiphernodesCommitteeSize::Small;
+    let shape = size.values();
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let setup = Setup::for_committee(
+        vec![cipher; shape.n],
+        Address::repeat_byte(11),
+        PROFILE,
+        size,
+    )?;
+    let inputs = inputs_for(&setup, &(1..=shape.h as u64).collect(), 1)?;
+    let mut bundle = inputs.bundle;
+    let plan = inputs
+        .keys
+        .synchronized_decryption_definition(&bundle.e3_id, PROFILE, &inputs.ciphertext)?
+        .context("missing plan")?;
+    let dir = tempfile::tempdir()?;
+    let prover = unavailable(dir.path()).prover;
+    let verify =
+        |bundle: &DecryptionshareCreated| verify_contribution(&prover, &plan, bundle, "malformed");
+    // The fixture signs an exact public row with a one-byte proof. Its owner could
+    // otherwise stall the journal cursor, preventing a proof-timeout vote.
+    authenticate(&plan, &bundle)?;
+    assert!(!verify(&bundle)?);
+    for (byte, malformed) in [(0xff, true), (0, false)] {
+        let mut payload = bundle.signed_decryption_proofs[0].payload.clone();
+        payload.proof.data = ArcBytes::from_bytes(&[byte; 14_656]);
+        bundle.signed_decryption_proofs[0] = SignedProofPayload::sign(payload, &setup.signers[1])?;
+        if malformed {
+            assert!(!verify(&bundle)?);
+        } else {
+            // A well-formed body needs a verifier. Its absence is still retryable.
+            let error = verify(&bundle).unwrap_err();
+            assert!(
+                matches!(
+                    error.downcast_ref::<e3_zk_prover::ZkError>(),
+                    Some(e3_zk_prover::ZkError::CircuitNotFound(_))
+                ),
+                "{error:#}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[actix::test]
+#[ignore = "independent Small collector journals and real C6 proofs; requires pinned nargo/bb"]
+async fn masked_collectors_repair_selective_delivery_and_finish_a_prior_attempt() -> Result<()> {
+    repair_and_finish_prior_attempt(CiphernodesCommitteeSize::Small).await
+}
+
+#[actix::test]
+#[ignore = "independent Medium collector journals and real C6 proofs; requires pinned nargo/bb"]
+async fn medium_masked_collectors_repair_selective_delivery_and_finish_a_prior_attempt(
+) -> Result<()> {
+    repair_and_finish_prior_attempt(CiphernodesCommitteeSize::Medium).await
+}
+
+async fn repair_and_finish_prior_attempt(size: CiphernodesCommitteeSize) -> Result<()> {
+    use e3_aggregator::synchronized_plaintext::FixedSetPlaintext;
+    use e3_event_system::EventSystem;
+    use e3_events::{
+        AggregateConfig, AggregateId, DecryptionStatement, DeliveryPhase,
+        SynchronizedDecryptionMessage,
+    };
+    use e3_request::canonical_key::{
+        DecryptionAttempt, FailoverTiming, SynchronizedDecryptionPlan,
+    };
+    use e3_zk_prover::synchronized::fixed_set::DecryptionRuntime;
+    use std::{collections::HashMap, time::Duration};
+
+    struct Peer {
+        journal: EventSystem,
+        bus: BusHandle,
+        keys: CanonicalPublicKeys,
+        collector: actix::Addr<FixedSetPlaintext>,
+    }
+
+    impl Peer {
+        async fn receive(
+            &self,
+            plan: &SynchronizedDecryptionPlan,
+            message: SynchronizedDecryptionMessage,
+        ) -> Result<()> {
+            let incoming = self.bus.wait_for(EventType::SynchronizedDecryptionMessage);
+            self.bus
+                .publish_from_remote(message, 50, None, EventSource::Net)?;
+            let event = incoming.await?;
+            let seq = event.seq();
+            self.keys.note_synchronized_candidate(plan.e3_id(), seq);
+            self.collector.send(event).await?;
+            self.checked(plan, seq).await
+        }
+
+        async fn checked(&self, plan: &SynchronizedDecryptionPlan, seq: u64) -> Result<()> {
+            actix::clock::timeout(Duration::from_secs(30), async {
+                while self
+                    .keys
+                    .synchronized_delivery(plan)
+                    .is_none_or(|d| d.checked_through < seq)
+                {
+                    actix::clock::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .with_context(|| {
+                format!(
+                    "collector stopped before sequence {seq}, winner: {}",
+                    self.keys
+                        .synchronized_delivery(plan)
+                        .is_some_and(|d| d.complete(plan))
+                )
+            })
+        }
+    }
+
+    let shape = size.values();
+    let cipher = Arc::new(Cipher::from_password("test-password").await?);
+    let setup = Setup::for_committee(
+        vec![cipher; shape.n],
+        Address::repeat_byte(11),
+        PROFILE,
+        size,
+    )?;
+    let dealers = (1..=shape.h as u64).collect();
+    let inputs = inputs_for(&setup, &dealers, 1)?;
+    let id = &inputs.bundle.e3_id;
+    let plan = inputs
+        .keys
+        .synchronized_decryption_definition(id, PROFILE, &inputs.ciphertext)?
+        .unwrap();
+    let (dir, prover) = request_prover(PROFILE, size, &[CircuitName::ThresholdShareDecryption])?;
+    let timing = FailoverTiming {
+        opened_at: 10,
+        deadline: 1000,
+        commitment_window: 20,
+        proof_window: 60,
+        ready_ttl: 30,
+        proposer_stagger: 2,
+        completion_reserve: 90,
+    };
+    let peer = |name: &'static str| -> Result<Peer> {
+        let keys = CanonicalPublicKeys::default();
+        keys.remember_synchronized_context(id.clone(), plan.authority().context)?;
+        keys.insert_synchronized_dkg_authority(id.clone(), inputs.keys.get(id).unwrap())?;
+        keys.remember_synchronized_output(
+            id,
+            plan.ciphertext_hash(),
+            plan.ciphertext_commitment(),
+        )?;
+        keys.remember_synchronized_ciphertext_ready(id);
+        let opening = keyshare_event(
+            CiphertextOutputPublished {
+                e3_id: id.clone(),
+                ciphertext_output: inputs.ciphertext.to_vec(),
+                ciphertext_commitment: plan.ciphertext_commitment(),
+            },
+            1,
+            EventSource::Evm,
+        );
+        keys.remember_synchronized_opening(id, &inputs.ciphertext, opening.get_ctx(), false)?;
+        keys.configure_synchronized_failover(id, timing)?;
+        let journal =
+            EventSystem::new()
+                .with_fresh_bus()
+                .with_aggregate_config(AggregateConfig::new(HashMap::from([(
+                    AggregateId::from_chain_id(Some(id.chain_id())),
+                    Duration::ZERO,
+                )])));
+        let bus = journal.handle()?.enable(name);
+        let runtime = DecryptionRuntime {
+            pool: TaskPool::new(1, 1),
+            prover: prover.clone(),
+            task_scope: name.into(),
+            timing: Arc::new(|_| Box::pin(async { Ok((1000, 91)) })),
+        };
+        let collector = FixedSetPlaintext::new(
+            bus.clone(),
+            id.clone(),
+            keys.clone(),
+            runtime,
+            journal.eventstore_reader()?.seq(),
+            journal.store()?.scope("standby"),
+            false,
+            true,
+        )
+        .start();
+        Ok(Peer {
+            journal,
+            bus,
+            keys,
+            collector,
+        })
+    };
+    let a = peer("incomplete-headers")?;
+    let b = peer("complete-headers")?;
+    let mut worker = unavailable(dir.path());
+    let mut contributions = Vec::new();
+    let ct = &inputs.ciphertext[0];
+    for (i, &party) in plan.designated().iter().enumerate() {
+        let owner = party as usize;
+        let (saved, sk) = local_setup_for(&setup, &dealers, owner)?;
+        let data = DataStore::from_in_mem(&InMemStore::new(false).start());
+        let store = store(&setup, &data, &inputs, &saved)?;
+        store.reserve().await?;
+        ensure!(matches!(
+            worker.run_definition(&store, &b.keys, ct, &sk).await?,
+            LocalContribution::Commitment
+        ));
+        let header = store.signed_commitment(&setup.signers[owner]).await?;
+        b.receive(&plan, header.clone()).await?;
+        if i != shape.threshold {
+            a.receive(&plan, header.clone()).await?;
+        }
+        contributions.push((store, sk, header));
+    }
+    worker.prover = prover.clone();
+    let release = async |keys: &CanonicalPublicKeys,
+                         (store, sk, mut message): (
+        ContributionStore,
+        SensitiveBytes,
+        SynchronizedDecryptionMessage,
+    )|
+           -> Result<SynchronizedDecryptionMessage> {
+        let LocalContribution::ReadyToSign { share, proof } =
+            worker.run_definition(&store, keys, ct, &sk).await?
+        else {
+            anyhow::bail!("complete commitments did not enable C6");
+        };
+        let signer = &setup.signers[message.vote.party_id as usize];
+        let bundle = DecryptionshareCreated {
+            e3_id: id.clone(),
+            party_id: message.vote.party_id.into(),
+            node: signer.address().to_string(),
+            decryption_share: vec![share],
+            signed_decryption_proofs: vec![SignedProofPayload::sign(
+                ProofPayload {
+                    e3_id: id.clone(),
+                    proof_type: ProofType::C6ThresholdShareDecryption,
+                    proof,
+                },
+                signer,
+            )?],
+        };
+        store.record_signed(&bundle).await?;
+        message.bundle = Some(Box::new(bundle));
+        Ok(message)
+    };
+    // The first owner goes offline after committing. Only B sees the last owner's bundle.
+    let mut contributions = contributions.into_iter();
+    let offline = contributions.next().unwrap();
+    let last = contributions.next_back().unwrap();
+    for contribution in contributions {
+        let message = release(&b.keys, contribution).await?;
+        b.receive(&plan, message.clone()).await?;
+        a.receive(&plan, message).await?;
+    }
+    let last = release(&b.keys, last).await?;
+    b.receive(&plan, last.clone()).await?;
+    let ready = |peer: &Peer| {
+        let (delivery, timing, active) = peer.keys.synchronized_failover(&plan).unwrap();
+        delivery.ready(&plan, timing, 91, active).unwrap()
+    };
+    assert_eq!(ready(&b).phase, DeliveryPhase::Proof);
+    assert_eq!(ready(&b).removed, 1);
+    for phase in [DeliveryPhase::Commitment, DeliveryPhase::Proof] {
+        let missing = ready(&a);
+        assert_eq!(missing.phase, phase);
+        let request = plan.vote(2, DecryptionStatement::Ready(missing)).sign(
+            plan.authority().context.registry,
+            plan.scope(),
+            &setup.signers[2],
+        )?;
+        let repair = b.bus.wait_for(EventType::SynchronizedDecryptionRelay);
+        b.receive(&plan, request).await?;
+        let InterfoldEventData::SynchronizedDecryptionRelay(message) =
+            actix::clock::timeout(Duration::from_secs(10), repair)
+                .await??
+                .into_data()
+        else {
+            anyhow::bail!("missing repair");
+        };
+        assert_eq!(message.0.vote, last.vote);
+        assert_eq!(message.0.bundle.is_some(), phase == DeliveryPhase::Proof);
+        a.receive(&plan, message.0).await?;
+    }
+    assert_eq!(ready(&a), ready(&b));
+    let first = plan.attempt();
+    a.keys.remember_synchronized_attempt(
+        id,
+        1,
+        DecryptionAttempt {
+            number: 1,
+            designated: first.designated << 1,
+            eligible: first.eligible & !1,
+            activated_at: 92,
+        },
+        None,
+    )?;
+    // The removed owner returns after the advance. It must finish C6 with the
+    // already flushed parent allocation even though that set is no longer current.
+    assert!(plan.check_current(&a.keys, ct).is_err());
+    let late = release(&a.keys, offline).await?;
+    let done = a.bus.wait_for(EventType::AggregationInputsReady);
+    a.receive(&plan, late.clone()).await?;
+    actix::clock::timeout(Duration::from_secs(10), done).await??;
+    ensure!(a.keys.synchronized_delivery(&plan).unwrap().complete(&plan));
+    // Even a standby with a pinned winner must be able to repair another collector's missing row.
+    let request = plan.vote(2, DecryptionStatement::Ready(ready(&b))).sign(
+        plan.authority().context.registry,
+        plan.scope(),
+        &setup.signers[2],
+    )?;
+    let repair = a.bus.wait_for(EventType::SynchronizedDecryptionRelay);
+    a.receive(&plan, request).await?;
+    let InterfoldEventData::SynchronizedDecryptionRelay(message) =
+        actix::clock::timeout(Duration::from_secs(10), repair)
+            .await??
+            .into_data()
+    else {
+        anyhow::bail!("missing late repair");
+    };
+    assert_eq!(message.0, late);
+    b.receive(&plan, message.0).await?;
+    ensure!(b.keys.synchronized_delivery(&plan).unwrap().complete(&plan));
+
+    // Equivocation learned after pinning must stay late even if the first verification
+    // fails locally during recovery. The collector must still reverify the pinned body.
+    let conflict = plan
+        .vote(2, DecryptionStatement::Commitment([0; 32]))
+        .sign(
+            plan.authority().context.registry,
+            plan.scope(),
+            &setup.signers[2],
+        )?;
+    b.receive(&plan, conflict).await?;
+    let pinned = b.keys.synchronized_delivery(&plan).unwrap();
+    ensure!(pinned.complete(&plan));
+    b.collector
+        .send(keyshare_event(e3_events::Shutdown, 500, EventSource::Local))
+        .await?;
+    b.keys
+        .record_synchronized_delivery(&plan, Default::default());
+    let c6 = prover
+        .circuits_dir(
+            e3_zk_config::CircuitVariant::Recursive,
+            &PROFILE.artifacts_dir_for_committee(size)?,
+        )
+        .join(CircuitName::ThresholdShareDecryption.dir_path());
+    let hidden = c6.with_extension("offline");
+    std::fs::rename(&c6, &hidden)?;
+    let reads = std::sync::atomic::AtomicUsize::new(0);
+    let runtime = DecryptionRuntime {
+        pool: TaskPool::new(1, 1),
+        prover,
+        task_scope: "reopened-standby".into(),
+        timing: Arc::new(move |_| {
+            // Read the initial deadline and check the first row with the VK offline.
+            if reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 2 {
+                std::fs::rename(&hidden, &c6).unwrap();
+            }
+            Box::pin(async { Ok((1000, 91)) })
+        }),
+    };
+    let _resumed = FixedSetPlaintext::new(
+        b.bus.clone(),
+        id.clone(),
+        b.keys.clone(),
+        runtime,
+        b.journal.eventstore_reader()?.seq(),
+        b.journal.store()?.scope("standby"),
+        false,
+        true,
+    )
+    .start();
+    // The same bus deduplicates a second readiness event. Check the replayed delivery
+    // after the collector has processed the conflicting signature again.
+    b.checked(&plan, pinned.checked_through).await?;
+    ensure!(
+        b.keys.synchronized_delivery(&plan).unwrap().complete(&plan),
+        "late conflict blocked recovery of the pinned winner"
+    );
+    Ok(())
 }
 
 #[actix::test]

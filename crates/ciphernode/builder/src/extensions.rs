@@ -99,16 +99,18 @@ impl CiphernodeBuilder {
                 ))
             })
             .collect::<Result<HashMap<_, _>>>()?;
+        let timing_keys = canonical_keys.clone();
         let runtime = e3_zk_prover::synchronized::fixed_set::DecryptionRuntime {
             pool: task_pool.clone(),
             prover: e3_zk_prover::ZkProver::new(zk_backend),
             task_scope: addr.to_owned(),
             timing: Arc::new(move |e3| {
                 let reader = readers.get(&e3.chain_id()).cloned();
+                let keys = timing_keys.clone();
                 Box::pin(async move {
                     let (provider, address) = reader
                         .ok_or_else(|| anyhow::anyhow!("no decryption deadline reader for {e3}"))?;
-                    e3_evm::read_decryption_window(&provider, address, &e3).await
+                    provider.read_synchronized_window(address, &e3, &keys).await
                 })
             }),
         };

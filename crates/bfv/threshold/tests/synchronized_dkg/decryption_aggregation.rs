@@ -71,6 +71,7 @@ pub(super) fn qualify(
         bundles.push(field(&leaf.outputs[1]));
     }
     let expected = ExpectedDecryption {
+        designated_mask: None,
         setup: request.setup,
         domain: request.domain,
         roster: &DEALERS,

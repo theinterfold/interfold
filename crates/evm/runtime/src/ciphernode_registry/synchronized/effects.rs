@@ -2,7 +2,122 @@
 
 use super::*;
 use crate::contracts::ISynchronizedDkgPublication;
+use alloy::sol_types::SolValue;
+use e3_evm_transactions::{RPC_RETRY_ATTEMPTS, RPC_RETRY_FIRST_DELAY_MS};
 use e3_request::canonical_key::CanonicalDkgAnchors;
+use e3_utils::{retry_with_backoff, RetryError};
+
+impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter<P> {
+    /// Explicit qualification boundary. Preflight can suppress a duplicate transaction, but
+    /// only confirmed registry logs extend the local authorization history.
+    pub async fn advance_decryption_definition(
+        provider: EthProvider<P>,
+        keys: &CanonicalPublicKeys,
+        intent: &e3_events::SynchronizedAdvanceReady,
+    ) -> Result<Option<TransactionReceipt>> {
+        anyhow::ensure!(
+            provider.chain_id() == intent.e3_id.chain_id(),
+            "wrong attempt chain"
+        );
+        // A transport failure can come after broadcast. Recheck settlement, the current
+        // certificate and its expiry on every try, including a retry after a lost receipt.
+        retry_with_backoff(
+            || async {
+                Self::try_advance(&provider, keys, intent)
+                    .await
+                    .map_err(|error| {
+                        let encoded = format!("{error:?}");
+                        if [
+                            ISynchronizedDkgPublication::InvalidDecryptionAttempt::SELECTOR,
+                            ISynchronizedDkgPublication::InvalidDecryptionReady::SELECTOR,
+                            ISynchronizedDkgPublication::StaleDecryptionAttempt::SELECTOR,
+                        ]
+                        .into_iter()
+                        .any(|selector| contains_error_selector(&encoded, selector))
+                        {
+                            RetryError::Failure(error)
+                        } else {
+                            RetryError::Retry(error)
+                        }
+                    })
+            },
+            RPC_RETRY_ATTEMPTS,
+            RPC_RETRY_FIRST_DELAY_MS,
+        )
+        .await
+    }
+
+    async fn try_advance(
+        provider: &EthProvider<P>,
+        keys: &CanonicalPublicKeys,
+        intent: &e3_events::SynchronizedAdvanceReady,
+    ) -> Result<Option<TransactionReceipt>> {
+        let e3 = &intent.e3_id;
+        let key = keys.get(e3).context("missing confirmed decryption key")?;
+        let (ct, _) = keys
+            .synchronized_opening(e3)
+            .context("missing confirmed ciphertext")?;
+        let plan = keys
+            .synchronized_decryption_definition(e3, key.params_profile, std::slice::from_ref(&ct))?
+            .context("missing attempt authority")?;
+        anyhow::ensure!(plan.designated_mask().is_some(), "fixed-set decryption");
+        let id = e3.clone().try_into()?;
+        let registry = plan.authority().context.registry;
+        let contract = ISynchronizedDkgPublication::new(registry, provider.provider());
+        if plan.attempt().number != intent.parent
+            || contract
+                .isAuthorizedDecryptionSet(id, intent.designated)
+                .call()
+                .await?
+        {
+            return Ok(None);
+        }
+        let sender = provider.provider().default_signer_address();
+        let proposer = plan
+            .authority()
+            .party_ids
+            .iter()
+            .copied()
+            .find(|&p| plan.roster_signer(p).ok() == Some(sender))
+            .context("proposer outside confirmed roster")?;
+        let certificate = ISynchronizedDkgPublication::Certificate {
+            parent: intent.parent,
+            removed: intent.ready.removed,
+            designated: intent.designated,
+            phase: intent.ready.phase as u8,
+            validUntil: intent.ready.valid_until,
+            signatures: intent
+                .signatures
+                .iter()
+                .map(|s| Bytes::copy_from_slice(s))
+                .collect(),
+        }
+        .abi_encode();
+        let (deadline, now) = provider
+            .read_synchronized_window(key.interfold_address, e3, keys)
+            .await?;
+        plan.check_current(keys, &ct)?;
+        let Some((delivery, timing, active)) = keys.synchronized_failover(&plan) else {
+            return Ok(None);
+        };
+        if timing.deadline != deadline
+            || delivery
+                .certificate(&plan, timing, now, active, proposer)
+                .as_ref()
+                != Some(intent)
+        {
+            return Ok(None);
+        }
+        let pending = send_with_next_nonce(
+            provider,
+            contract.advanceDecryptionAttempt(id, certificate.into()),
+        )
+        .await?;
+        let receipt = pending.get_receipt().await?;
+        require_successful_receipt("advance decryption attempt", &receipt)?;
+        Ok(Some(receipt))
+    }
+}
 
 #[derive(Debug)]
 struct ConflictingAuthority;

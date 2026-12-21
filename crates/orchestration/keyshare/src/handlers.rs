@@ -450,6 +450,9 @@ impl Handler<TypedEvent<E3RequestComplete>> for ThresholdKeyshare {
         if let Some(handle) = self.contribution_running.take() {
             ctx.cancel_future(handle);
         }
+        if let Some(handle) = self.ready_running.take() {
+            ctx.cancel_future(handle);
+        }
         if let Some(retry) = self.synchronized_setup_retry.take() {
             ctx.cancel_future(retry);
         }

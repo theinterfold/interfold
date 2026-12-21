@@ -1,7 +1,6 @@
 # Commitment-bound x3 C6
 
-The standalone Minimum leaves and the offline Micro and Small graphs use the normal synchronized
-witness and public ABI with the
+The standalone Minimum leaves and the offline Micro, Small and Medium graphs use the
 [x3 transcript](../../../docs/architecture/proof-statements.md#synchronized-prf-and-experimental-c6).
 New synchronized selections use the x3 request identity for the selected degree. An archived pre-x3
 `sync-secure-8192/minimum` proof still identifies its original transcript and verifier.
@@ -13,11 +12,20 @@ also cover Noir source text and debug metadata. Use the archived verifier keys f
 
 ## Disabled x3 request definitions
 
-`sync-x3-secure-8192` and rehearsal-only `sync-x3-insecure-64` use statement version
-`interfold-bfv-v5-sync-prf-commitment-x3-v1`. Each has a separate ID for Minimum, Micro, Small and
-Medium. A [request pin record](request-pins/) binds one exact ID to both verifier graphs. C6 and the
-signed-DKG key commitments compile in the request ID. A proof made with an offline definition cannot
-be moved into the request namespace, even when it uses x3 and the same BFV tuple.
+`sync-x3-secure-8192` and rehearsal-only `sync-x3-insecure-64` each have four request IDs:
+
+| Committee      | Statement version                                   | Designated owners                       |
+| -------------- | --------------------------------------------------- | --------------------------------------- |
+| Minimum, Micro | `interfold-bfv-v5-sync-prf-commitment-x3-v1`        | All H, fixed for the request            |
+| Small, Medium  | `interfold-bfv-v5-sync-prf-commitment-x3-masked-v2` | T+1 positions in the confirmed H-roster |
+
+For
+[owner replacement](../../../docs/architecture/threshold-decryption.md#replacing-designated-owners),
+C6 includes `designated_mask` after `expected_ct`, including on attempt zero. C7 checks one mask
+across the ordered rows. Small and Medium need new request IDs, signed-DKG pins, C6/C7 pins and
+outer verifiers. A [request pin record](request-pins/) binds one exact ID to both verifier graphs.
+C6 and the signed-DKG key commitments compile in the request ID. A proof made with an offline
+definition cannot be moved into the request namespace, even when it uses x3 and the same BFV tuple.
 `pnpm check:crypto-bindings` compares each record's source digest and tool versions without
 rebuilding keys.
 
@@ -34,37 +42,30 @@ python3 scripts/circuits/guard-proof-rss.py target/debug/examples/sync_x3 \
 diff "circuits/experiments/sync-prf-x3/request-pins/insecure-64-$size.json" "$size.json"
 ```
 
-The secure records are named `request-pins/<committee>.json`. Use `BB_MSM_LEGACY=1` for the secure
-Small rebuild with bb 6.0.0. Minimum and Micro use the direct dealer tree; secure Small's signed
-publication below verifies its grouped tree. No x3 pair is admitted or packaged. The sample rosters
-below are fixtures; a request derives its designated owners from its own confirmed H-roster.
-[#2597](https://github.com/theinterfold/interfold/issues/2597) tracks decryption under the same
-published key and reuse of the designated contributions across takeover and reopen.
+The secure records are named `request-pins/<committee>.json`. Use `BB_MSM_LEGACY=1` for secure Small
+and Medium with bb 6.0.0. Minimum and Micro use the direct dealer tree; Small and Medium use grouped
+trees. No x3 pair is admitted or packaged. The sample rosters below are fixtures; a request derives
+its designated owners from its own confirmed H-roster.
 
 ### Medium request keys
 
 Medium has 45 parties, 34 confirmed dealers and 23 designated owners. Each dealer joins all 132
-non-self C3 rows as eleven four-recipient groups. Native degree-64 reconstruction recovered `37`
-from the lowest 23 owners of a non-prefix roster. The
-[degree-64 Medium record](request-pins/insecure-64-medium.json) reproduces the original four pins
-from the renamed sources. With Nargo `1.0.0-rc.3` and bb `6.0.0`, C6 measured 335,924 gates and the
-recipient join measured 28,158,576. The signed-publication and decryption EVM outers measured
-26,041,369 and 18,373,512 gates, respectively. Both outer VKs have `logN = 25`, the bb 6.0.0 limit.
-No end-to-end request proof, actor run or on-chain plaintext was measured for either Medium pair.
+non-self C3 rows as eleven four-recipient groups. The
+[degree-64](request-pins/insecure-64-medium.json) and [secure](request-pins/medium.json) records
+identify the masked graphs. Running `request-pins` derives keys without proving a request.
 
-Secure Medium has its own request ID, 256-bit key transport and a 145-bit C6 noise bound (146 bits
-shifted). The first compile stopped at the 32 GiB guard. A later run at `76fa4138` under a 42 GiB
-guard compiled and keyed the unchunked C6 (`logN = 25`); owner 0's 14,656-byte proof verified with
-all 44 public fields. The [secure Medium record](request-pins/medium.json) binds that C6 key, C7, C5
-and the signed-DKG tree to the same request ID. The
+**Historical v1 evidence.** Secure Medium used 256-bit key transport and a 145-bit C6 noise bound
+(146 bits shifted). The first compile stopped at the 32 GiB guard. A later run at `76fa4138` under a
+42 GiB guard compiled and keyed the unchunked C6 (`logN = 25`); owner 0's 14,656-byte proof verified
+with all 44 public fields. The
 [key build on #2616](https://github.com/theinterfold/interfold/pull/2616) took 49m 40s under a 42
 GiB guard, peaking at 38.72 GiB. It reproduced the archived C6 key byte for byte and used it to
-verify the saved proof. Running `request-pins` by itself derives keys; it does not replay a proof.
+verify the saved proof.
 
-The [v0.8.0 key rebuild](medium-request-keys.json) reproduced the request record byte for byte in
+The [v0.8.0 key rebuild](medium-request-keys.json) reproduced the v1 request record byte for byte in
 56m 12s at 32.78 GiB peak sampled RSS. The manifest records all eleven roles, distinguishing the DKG
 and threshold `share_decryption` keys. The C6 checksum matches the historical receipt. The original
-proof and public inputs were unavailable for another replay.
+proof and public inputs were unavailable for another replay. These receipts predate the 45-field C6.
 
 To repeat the key build, use the tool versions and environment above and run
 `target/debug/examples/sync_x3 --committee medium request-pins sync-x3-secure-8192 medium.json`
@@ -162,23 +163,28 @@ different **public input**. This standalone call does not authorize that pin for
 
 ## Offline Small graph
 
-Small uses 19 committee slots. All 14 dealers `[0,6,…,18]` contribute to the key for one
-`Enc(19) + Enc(18)` ciphertext. A C6 opens that entire roster but evaluates masks only over the
-designated ten `[0,6,…,14]`. C7 consumes ten 24-field rows and 50 plaintext coefficients; the outer
-prepends two child VK hashes. The four remaining dealers do not produce decryption proofs.
+Small and Medium use the same procedure. All H dealers contribute to the key for one
+`Enc(19) + Enc(18)` ciphertext. A C6 opens the entire roster and evaluates masks over the designated
+owners. `--replacement` skips roster position zero. For Small this selects `[6,…,15]` from
+`[0,6,…,18]`; for Medium it selects `[12,…,34]` from `[0,12,…,44]`. Omit the flag for both actions
+to check attempt zero instead. C7 consumes ten 25-field rows or 23 45-field rows, followed by 50
+plaintext coefficients. The outer prepends two child VK hashes. Offline proving checks this graph
+independently of the registry's authorization of a set.
 
 ```bash
 export E3_CUSTOM_BB="$(command -v bb)" E3_ZK_PROVER_SKIP_FIXTURE_BUILD=1
 pnpm test:sync-prf --small-x3
 cargo build --locked --release -p e3-zk-benchmarks --example sync_x3
-export E3_SYNC_CANDIDATE_COMMITTEE=small E3_SYNC_CANDIDATE_PROFILE=sync-x3-insecure-64  # or sync-x3-secure-8192
-export E3_X3_EXPORT="$PWD/small-x3-$E3_SYNC_CANDIDATE_PROFILE"  # must be new
+export E3_SYNC_CANDIDATE_COMMITTEE=small  # or medium
+export E3_SYNC_CANDIDATE_PROFILE=sync-x3-insecure-64  # or sync-x3-secure-8192
+export E3_X3_EXPORT="$(mktemp -d)/$E3_SYNC_CANDIDATE_COMMITTEE-x3-$E3_SYNC_CANDIDATE_PROFILE"
 if [[ "$E3_SYNC_CANDIDATE_PROFILE" == sync-x3-secure-8192 ]]; then
   export BB_MSM_LEGACY=1
 fi
 for action in prove verify; do
   python3 scripts/circuits/guard-proof-rss.py target/release/examples/sync_x3 \
-    --committee small "$action" "$E3_SYNC_CANDIDATE_PROFILE" "$E3_X3_EXPORT"
+    --committee "$E3_SYNC_CANDIDATE_COMMITTEE" --replacement \
+    "$action" "$E3_SYNC_CANDIDATE_PROFILE" "$E3_X3_EXPORT"
 done
 pnpm exec tsx scripts/circuits/render-sync-honk.ts "$E3_X3_EXPORT"
 pnpm -C packages/interfold-contracts exec hardhat --config hardhat.qualification.config.ts \
@@ -190,12 +196,10 @@ key. `BB_MSM_LEGACY=1` selects the
 [alternate multi-scalar multiplication implementation in that binary](https://github.com/AztecProtocol/aztec-packages/blob/0219f11d8133970df3974fe5ae65e006bf8c193a/barretenberg/cpp/src/barretenberg/ecc/scalar_multiplication/README.md).
 The C6 transcript and native shares still use x3.
 
-`verify` independently rebuilds the x3 C6 and canonical C7 and outer, then replays all twelve
-proofs. The
-[historical degree-64 Small manifest](../../qualification/sync-insecure-64/small/manifest.json) pins
-the legacy C6 used for rejection and the generic Small outer used at both degrees. Secure Small's
-[legacy C6](https://github.com/theinterfold/interfold/pull/2598) needed 26 rounds; bb 6.0.0
-supports 25. There is no same-profile legacy key or secure Small legacy decryption manifest. On a
-secure replay the degree-64 Small legacy C6 is a **cross-profile** rejection control; the secure C7
-pin comes from rebuilding the secure source. Current exports also check both child keys against the
-selected x3 request record.
+`verify` independently rebuilds C6, C7 and the outer and checks both child keys against the selected
+request record. It replays 12 proofs for Small or 25 for Medium. The
+[historical degree-64 Small manifest](../../qualification/sync-insecure-64/small/manifest.json) has
+a different C6 width; replay checks rejection at the archived decoder before invoking a verifier
+with incompatible inputs. Medium has no legacy graph. For secure Medium replace the 32 GiB guard
+above with the 42 GiB process-tree limit described under
+[Medium request keys](#medium-request-keys).

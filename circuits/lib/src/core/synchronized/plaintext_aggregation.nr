@@ -16,7 +16,7 @@ use crate::math::commitments::{
 };
 use crate::math::modulo::U128::reduce_mod_bounded;
 use crate::math::polynomial::Polynomial;
-use super::threshold_decryption::centered_for;
+use super::threshold_decryption::{centered_for, positions};
 
 /// `rows` are the *public* statements of the C6 leaves in designated order. The recursive
 /// consumer must compare these exact rows (including each SK/bundle anchor) to verified proofs.
@@ -49,11 +49,19 @@ pub fn execute_for<let N: u32, let L: u32, let T: u32, let H: u32, let C6_PUBLIC
     std::static_assert(T + 1 <= H, "designated set exceeds H");
     std::static_assert(K <= N, "message exceeds ring degree");
     std::static_assert(
-        C6_PUBLIC_FIELDS == H + 10,
+        (C6_PUBLIC_FIELDS == H + 10) | (C6_PUBLIC_FIELDS == H + 11),
         "unexpected synchronized C6 layout",
     );
-    // Layout: setup[2], owner, roster[H], domain[2], SK, bundle, ct, d, c0.
+    // Layout: setup[2], owner, roster[H], domain[2], SK, bundle, ct, [mask], d, c0.
     let first = rows[0];
+    let masked = C6_PUBLIC_FIELDS == H + 11;
+    let mask = if masked {
+        first[8 + H].assert_max_bit_size::<64>();
+        first[8 + H] as u64
+    } else {
+        (1 as u64 << ((T + 1) as u64)) - 1
+    };
+    let selected = positions::<H, T + 1>(mask);
     for i in 0..H {
         let id = first[3 + i];
         id.assert_max_bit_size::<32>();
@@ -72,7 +80,10 @@ pub fn execute_for<let N: u32, let L: u32, let T: u32, let H: u32, let C6_PUBLIC
     );
     for s in 0..T + 1 {
         let row = rows[s];
-        assert(row[2] == first[3 + s], "Unexpected designated owner");
+        if masked {
+            assert(row[8 + H] == first[8 + H], "Mixed C6 mask");
+        }
+        assert(row[2] == first[3 + selected[s]], "Unexpected designated owner");
         assert((row[0] == first[0]) & (row[1] == first[1]), "Mixed C6 setup");
         for i in 0..H {
             assert(row[3 + i] == first[3 + i], "Mixed C6 roster");
@@ -81,7 +92,7 @@ pub fn execute_for<let N: u32, let L: u32, let T: u32, let H: u32, let C6_PUBLIC
             assert(row[3 + H + i] == first[3 + H + i], "Mixed C6 domain");
         }
         assert(row[7 + H] == first[7 + H], "Mixed C6 ciphertext");
-        assert(row[9 + H] == c0_commitment, "Wrong C6 c0 opening");
+        assert(row[C6_PUBLIC_FIELDS - 1] == c0_commitment, "Wrong C6 c0 opening");
         let mut polynomials = [Polynomial::new([0; N]); L];
         for l in 0..L {
             for j in 0..N {
@@ -92,7 +103,7 @@ pub fn execute_for<let N: u32, let L: u32, let T: u32, let H: u32, let C6_PUBLIC
         }
         assert(
             compute_threshold_decryption_share_commitment::<N, L, SHARE_BIT>(polynomials)
-                == row[8 + H],
+                == row[C6_PUBLIC_FIELDS - 2],
             "Wrong C6 share opening",
         );
     }

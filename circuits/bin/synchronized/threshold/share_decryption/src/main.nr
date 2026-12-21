@@ -34,6 +34,7 @@ fn main(
         expected_sk,
         expected_bundle,
         expected_ct,
+        (1 as u64 << ((T + 1) as u64)) - 1,
         outgoing,
         incoming,
         sk,

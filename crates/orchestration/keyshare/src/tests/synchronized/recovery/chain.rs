@@ -47,6 +47,7 @@ pub(super) struct Chain {
     anvil: AnvilInstance,
     provider: DynProvider,
     pub controller: Address,
+    proof_timeout: bool,
 }
 
 fn package() -> PathBuf {
@@ -191,7 +192,7 @@ impl Handler<StopForReopen> for Decoded {
 }
 
 impl Chain {
-    pub async fn start() -> Result<Self> {
+    pub async fn start(proof_timeout: bool) -> Result<Self> {
         let anvil = Anvil::new().prague().chain_id(31337).try_spawn()?;
         let signer = PrivateKeySigner::from_slice(&anvil.keys()[0].to_bytes())?;
         let provider = ProviderBuilder::new()
@@ -212,6 +213,7 @@ impl Chain {
             anvil,
             provider,
             controller,
+            proof_timeout,
         })
     }
 

@@ -36,8 +36,24 @@ impl Handler<InterfoldEvent> for NetSyncManager {
             InterfoldEventData::DkgCoordination(_) => {
                 self.remember_dkg_coordination(original);
             }
-            InterfoldEventData::DecryptionshareCreated(_) => {
+            InterfoldEventData::DecryptionshareCreated(_)
+            | InterfoldEventData::SynchronizedDecryptionMessage(_) => {
                 self.remember_decryption_share(original);
+            }
+            InterfoldEventData::SynchronizedDecryptionRelay(relay)
+                if original.source() == EventSource::Local =>
+            {
+                // Only a local collector can request repair. Preserve the signed owner's
+                // logical message ID, so a peer already holding it won't store a new copy.
+                let message = InterfoldEvent::<Unsequenced>::new_with_timestamp(
+                    relay.0.into(),
+                    Some(ec),
+                    original.ts(),
+                    None,
+                    EventSource::Local,
+                )
+                .into_sequenced(original.seq());
+                self.repair_decryption_message(message);
             }
             InterfoldEventData::E3StageChanged(data) => {
                 if matches!(

@@ -82,7 +82,19 @@ async fn medium_syncdec_x3_signed_dkg_to_plaintext() -> Result<()> {
 #[actix::test]
 #[ignore = "requires pinned nargo/bb, solc 0.8.28, Anvil, pnpm and built contract artifacts; nine disk-backed Micro actors"]
 async fn micro_x3_disk_reopen_to_mined_plaintext() -> Result<()> {
-    synchronized::real_recovery(e3_committee::CiphernodesCommitteeSize::Micro).await
+    synchronized::real_recovery(e3_committee::CiphernodesCommitteeSize::Micro, false).await
+}
+
+#[actix::test]
+#[ignore = "Small x3 DKG, replacement and plaintext on Anvil; requires nargo, bb, solc and built contracts"]
+async fn small_x3_failover_to_mined_plaintext() -> Result<()> {
+    synchronized::real_recovery(e3_committee::CiphernodesCommitteeSize::Small, false).await
+}
+
+#[actix::test]
+#[ignore = "Small x3 Anvil: three silent owners and a fourth lost after commitment; requires nargo, bb, solc and built contracts"]
+async fn small_x3_proof_timeout_to_mined_plaintext() -> Result<()> {
+    synchronized::real_recovery(e3_committee::CiphernodesCommitteeSize::Small, true).await
 }
 
 #[actix::test]

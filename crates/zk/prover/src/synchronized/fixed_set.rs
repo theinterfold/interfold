@@ -21,7 +21,6 @@ use e3_zk_config::{
 use e3_zk_witness::synchronized::plaintext_aggregation::{prepare, Contribution};
 use fhe::bfv::{Ciphertext, Encoding};
 use fhe_traits::{DeserializeParametrized, FheDecoder};
-use num_bigint::{BigInt, Sign};
 use std::{future::Future, pin::Pin, sync::Arc};
 
 type ChainTiming =
@@ -64,19 +63,25 @@ pub fn validate_row(
         plan.matches_c6(owner, &row),
         "C6 differs from confirmed row"
     );
+    ensure!(
+        row.decryption_share_commitment() == Some(share_commitment(&cfg, share)?),
+        "C6 differs from full polynomial"
+    );
+    Ok(())
+}
+
+pub fn share_commitment(cfg: &Configs, share: &ArcBytes) -> Result<[u8; 32]> {
     let poly = e3_trbfv::helpers::try_poly_pb_from_bytes(share, &cfg.threshold)?;
     let commitment = e3_zk_witness::compute_threshold_decryption_share_commitment(
         &CrtPolynomial::from_fhe_polynomial(&poly),
         cfg.share_bit,
         cfg.threshold.degree(),
     );
-    ensure!(
-        row.decryption_share_commitment()
-            .map(|f| BigInt::from_bytes_be(Sign::Plus, &f))
-            == Some(commitment),
-        "C6 differs from full polynomial"
-    );
-    Ok(())
+    let bytes = commitment.to_bytes_be().1;
+    ensure!(bytes.len() <= 32, "invalid C6 commitment");
+    let mut field = [0; 32];
+    field[32 - bytes.len()..].copy_from_slice(&bytes);
+    Ok(field)
 }
 
 pub fn authenticate(
@@ -109,7 +114,20 @@ pub fn verify_contribution(
     bundle: &DecryptionshareCreated,
     job: &str,
 ) -> Result<bool> {
-    if authenticate(plan, bundle).is_err() {
+    let [signed] = bundle.signed_decryption_proofs.as_slice() else {
+        return Ok(false);
+    };
+    let proof = &signed.payload.proof;
+    // bb 6's recursive UltraHonkZKProof is a fixed array of fields. Reject malformed
+    // encodings here: a backend abort would leave the journal waiting for a retry.
+    const RECURSIVE_ZK_PROOF_FIELDS: usize = 458;
+    if proof.data.len() != RECURSIVE_ZK_PROOF_FIELDS * 32
+        || !proof
+            .data
+            .chunks_exact(32)
+            .all(|field| PublicSignals::canonical_field(field.try_into().unwrap()))
+        || authenticate(plan, bundle).is_err()
+    {
         return Ok(false);
     }
     super::decryption::child_key(
@@ -120,12 +138,7 @@ pub fn verify_contribution(
     let namespace = plan
         .profile()
         .artifacts_dir_for_committee(plan.committee())?;
-    Ok(prover.verify_proof(
-        &bundle.signed_decryption_proofs[0].payload.proof,
-        job,
-        bundle.party_id,
-        &namespace,
-    )?)
+    Ok(prover.verify_proof(proof, job, bundle.party_id, &namespace)?)
 }
 
 pub fn verify_saved_result(
@@ -166,6 +179,7 @@ pub fn verify_saved_result(
         .collect();
     let a = plan.authority();
     let expected = ExpectedDecryption {
+        designated_mask: plan.designated_mask(),
         setup: plan.setup_binding(),
         domain: plan.domain(),
         ciphertext_commitment: plan.ciphertext_commitment(),
@@ -257,6 +271,7 @@ pub fn reconstruct(
     )?;
     let outer = prove_decryption(prover, &cfg, &proofs, &c7, job)?;
     let expected = ExpectedDecryption {
+        designated_mask: plan.designated_mask(),
         setup: plan.setup_binding(),
         domain: plan.domain(),
         ciphertext_commitment: plan.ciphertext_commitment(),

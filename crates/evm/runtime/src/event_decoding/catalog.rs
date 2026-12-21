@@ -533,6 +533,11 @@ const CIPHERNODE_REGISTRY: &[EvmEventDefinition] = &[
         Some(1),
     ),
     EvmEventDefinition::new(
+        "SynchronizedDecryptionAttemptAuthorized",
+        ISynchronizedDkgPublication::SynchronizedDecryptionAttemptAuthorized::SIGNATURE,
+        Some(1),
+    ),
+    EvmEventDefinition::new(
         "SynchronizedDkgAuthorityPublished",
         ISynchronizedDkgPublication::SynchronizedDkgAuthorityPublished::SIGNATURE,
         Some(1),

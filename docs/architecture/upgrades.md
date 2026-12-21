@@ -230,20 +230,19 @@ rounds.
 
 ## Aztec v6 toolchain cutover
 
-The current source declares protocol **10**, generation **2**. `bb` 6.0.0 and Noir `v1.0.0-rc.3`
-change every verification key, VK tree anchor, and Honk verifier; proofs do not verify across
-toolchains, so a mixed fleet attests honest peers' proofs as invalid. Use the contract/protocol
-rollout: pause/drain, publish every build-policy artifact pair, replace PK/decryption wrappers and
-routers in the governance batch that raises the required protocol version, and upgrade every node
-before resume. Persisted peer proofs from in-flight E3s are not foldable under bb 6; drain them
-first. The cutover also carries chunked C2: the C2a, C2b, and `c2ab_fold` keys and the C2 branch of
-the VK tree change, and final C2 proofs gain a trailing key-tree public field. Stored C2 proofs from
-in-flight E3s can be neither folded nor link-checked, so drain them first too. C6 now aggregates
-over Chonk: the `decryption_aggregator` key, the C6 tree anchor and every `BfvDecryptionVerifier`
-change, and no event encoding changes. Each pair gains 18 required C6 Chonk artifacts (the app,
-three kernels, tube and root) and drops the six `c6_fold` and `c6_fold_kernel` files; only
-`c6_fold.vk_tree_hash` keeps its retired path. Storage schema and gossip/sync wire majors are
-unchanged.
+Release v0.20.0 declared protocol **10**, generation **2**. `bb` 6.0.0 and Noir `v1.0.0-rc.3` change
+every verification key, VK tree anchor, and Honk verifier; proofs do not verify across toolchains,
+so a mixed fleet attests honest peers' proofs as invalid. Use the contract/protocol rollout:
+pause/drain, publish every build-policy artifact pair, replace PK/decryption wrappers and routers in
+the governance batch that raises the required protocol version, and upgrade every node before
+resume. Persisted peer proofs from in-flight E3s are not foldable under bb 6; drain them first. The
+cutover also carries chunked C2: the C2a, C2b, and `c2ab_fold` keys and the C2 branch of the VK tree
+change, and final C2 proofs gain a trailing key-tree public field. Stored C2 proofs from in-flight
+E3s can be neither folded nor link-checked, so drain them first too. C6 now aggregates over Chonk:
+the `decryption_aggregator` key, the C6 tree anchor and every `BfvDecryptionVerifier` change, and no
+event encoding changes. Each pair gains 18 required C6 Chonk artifacts (the app, three kernels, tube
+and root) and drops the six `c6_fold` and `c6_fold_kernel` files; only `c6_fold.vk_tree_hash` keeps
+its retired path. Storage schema and gossip/sync wire majors are unchanged.
 
 The cutover also carries three-node `nodes_fold` steps. `nodes_fold` and `nodes_fold_kernel` change
 their public layout, so their keys, the `dkg_aggregator` key, the nodes-tree anchor, and the DKG
@@ -585,6 +584,45 @@ restoring an older store for an in-flight request is not a rollback. The wider d
 applies. [#2588](https://github.com/theinterfold/interfold/issues/2588) tracks human review of
 activation, mixed-version policy and rollback.
 
+### Synchronized owner replacement
+
+[#2462](https://github.com/theinterfold/interfold/issues/2462) is an isolated qualification
+candidate. SS remains the only packaged and admitted protocol. Keep `protocol_version = 11` and
+`node_generation = 2` for local work only. This binary must **not** join the l-BFV 11/2 overlay:
+gossip/sync majors change from **8/7 to 9/8**, including for unchanged SS payloads. Previous
+envelopes fail admission. Deployment requires a separately approved protocol-version increase,
+coordinated drain and resync, and a matched release registry entry. A node-generation change alone
+cannot provide interoperability.
+
+- **Persistence.** The event variants follow the l-BFV variants. Keep journals from pre-l-BFV
+  failover rehearsals with their original binaries: their variant indices now belong to l-BFV. Only
+  signed commitments, bundles and READY messages are forwardable; repair and submission intents are
+  local. Old readers cannot replay the new variants. The existing sync and keyshare recovery layouts
+  stay at 9. Minimum and Micro keep their v1 contribution bindings, IDs and child keys. Small and
+  Medium use separate v2 allocation, share, commitment and signed-bundle slots per attempt,
+  per-attempt verified sequences and a write-once local winner. Rebuild authorization from confirmed
+  registry logs and delivery from authenticated journal entries. A head read or replay must never
+  recreate a missing allocation. Hydration can skip a disabled profile only for a finished E3 whose
+  saved configuration ID and parameter bytes still match. Active requests and failures retained for
+  accusation work require admission. Keep old qualification stores with their matching binary; there
+  is no conversion from an old Small or Medium ID, including in otherwise finished contexts.
+- **Contracts and artifacts.** One append-only registry mapping consumes one storage-gap slot.
+  Deploy matching registry libraries and implementation together. The existing SS verifier
+  commitments and routes are unchanged. Both masked sizes need newly derived configuration IDs,
+  matched DKG and C6/C7 pins and regenerated outer verifiers. Install `SynchronizedFailoverVerifier`
+  for Small and Medium. Nodes read its phase budgets before the first commitment, so the lifecycle
+  checks `attemptTiming()` at route installation and again when binding a request. Minimum and Micro
+  retain the fixed-set wrapper. Historical exports and degree-64 rehearsals confer no production
+  admission.
+- **Rollback.** Before activation, retain the deployed routes and revert the isolated candidate with
+  its matching stores. After any release of shares, preserve the complete journal, private
+  checkpoints, keys and verifier snapshots through settlement. Drain and follow the rollback
+  procedure below. Never resume from an earlier backup that loses a release lock, even if no
+  plaintext was published. Review
+  [the release assumptions](threshold-decryption.md#replacing-designated-owners) before
+  [distributed qualification](https://github.com/theinterfold/interfold/issues/2621) and separate
+  [governance approval](https://github.com/theinterfold/interfold/issues/2588).
+
 ### Synchronized Minimum rollout proposal (v1, pending review)
 
 1. **Candidate scope.** SS remains the sole admitted protocol. Both synchronized selections resolve
@@ -592,13 +630,12 @@ activation, mixed-version policy and rollback.
    rehearsal-only and appends serialized index 5. Pre-x3 secure and secure x3 keep indices 3 and 4.
    Old binaries cannot decode index 5; do not share an insecure x3 rehearsal store or send its
    profile to an older peer. There is no conversion of saved state: finished contexts validate their
-   original ID; active or retained-failure legacy contexts block startup. One ciphertext and one
-   designated set per DKG key, including after takeover, is a review assumption.
-   [Late outside-H setup](dkg.md) changes when a node can finish its existing records. The candidate
-   adds no encoded field, peer message or contract storage slot. It retains schema 9, gossip/sync
-   7/6 and 10/2 for local staging. An older binary can discard an unfinished join at `KeyPublished`;
-   keep each qualification store with its matching binary. No admitted synchronized requests need
-   migration. Do not relabel an older allocation or resume it with a fresh draw
+   original ID; active or retained-failure legacy contexts block startup. Minimum retains one
+   ciphertext and one designated set per DKG key, including after takeover.
+   [Late outside-H setup](dkg.md) changes when a node can finish its existing records. An older
+   binary can discard an unfinished join at `KeyPublished`; keep each qualification store with its
+   matching binary. No admitted synchronized requests need migration. Do not relabel an older
+   allocation or resume it with a fresh draw
    ([#2460 decision](https://github.com/theinterfold/interfold/issues/2460#issuecomment-7161813363)).
 2. **Qualify the release candidate.** The
    [Minimum coexistence rehearsal](../../circuits/qualification/minimum-coexistence.md) records the
@@ -614,8 +651,8 @@ activation, mixed-version policy and rollback.
    substitutions, fixed-set failover and reopen. The archived Minimum receipts predate x3. The
    [x3 Minimum and Micro actor tests](https://github.com/theinterfold/interfold/pull/2608) checked
    local plaintext `37` at degree 8192;
-   [#2597](https://github.com/theinterfold/interfold/issues/2597) still requires release-node
-   evidence. [#2588](https://github.com/theinterfold/interfold/issues/2588) depends on completing
+   [#2621](https://github.com/theinterfold/interfold/issues/2621) tracks release-node evidence.
+   [#2588](https://github.com/theinterfold/interfold/issues/2588) depends on completing
    [#2456](https://github.com/theinterfold/interfold/issues/2456), including release-node
    qualification of both Medium profiles. Both have request pins; neither has a mined plaintext.
    [Independent crypto review](https://github.com/theinterfold/interfold/issues/2050#issuecomment-7015286864)

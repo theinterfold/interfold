@@ -227,6 +227,22 @@ impl BfvProfile {
         }
     }
 
+    pub fn supports_replacement(self, committee: CiphernodesCommitteeSize) -> bool {
+        self.is_sync_x3()
+            && matches!(
+                committee,
+                CiphernodesCommitteeSize::Small | CiphernodesCommitteeSize::Medium
+            )
+    }
+
+    pub fn statement_for(self, committee: CiphernodesCommitteeSize) -> &'static str {
+        if self.supports_replacement(committee) {
+            "interfold-bfv-v5-sync-prf-commitment-x3-masked-v2"
+        } else {
+            self.statement_version()
+        }
+    }
+
     pub fn supports_committee(self, committee: CiphernodesCommitteeSize) -> bool {
         matches!(
             (self, committee),
@@ -336,7 +352,7 @@ impl BfvProfile {
             &crate::encode_bfv_params(&threshold),
             &crate::encode_bfv_params(&dkg),
             committee,
-            self.statement_version(),
+            self.statement_for(committee),
         ))
     }
 

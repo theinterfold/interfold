@@ -2,10 +2,14 @@
 
 //! Read the deadlines frozen for an E3 when its committee was finalized.
 
-use crate::{contracts::IInterfold, helpers::EthProvider};
+use crate::{
+    contracts::{synchronized_dkg::ISynchronizedAttemptTiming, IInterfold},
+    helpers::EthProvider,
+};
 use alloy::{primitives::Address, providers::Provider};
 use anyhow::{ensure, Context, Result};
 use e3_events::E3id;
+use e3_request::canonical_key::{CanonicalPublicKeys, FailoverTiming};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CanonicalDkgTiming {
@@ -19,6 +23,28 @@ pub async fn read_decryption_window<P: Provider + Clone>(
     address: Address,
     e3: &E3id,
 ) -> Result<(u64, u64)> {
+    decryption_window(provider, address, e3, None).await
+}
+
+impl<P: Provider + Clone> EthProvider<P> {
+    /// Fetch phase budgets only for a confirmed masked request, at the same head as
+    /// the frozen deadline. Keep them on the shared projection through takeover.
+    pub async fn read_synchronized_window(
+        &self,
+        address: Address,
+        e3: &E3id,
+        keys: &CanonicalPublicKeys,
+    ) -> Result<(u64, u64)> {
+        decryption_window(self, address, e3, Some(keys)).await
+    }
+}
+
+async fn decryption_window<P: Provider + Clone>(
+    provider: &EthProvider<P>,
+    address: Address,
+    e3: &E3id,
+    keys: Option<&CanonicalPublicKeys>,
+) -> Result<(u64, u64)> {
     ensure!(
         provider.chain_id() == e3.chain_id(),
         "decryption deadline reader is on the wrong chain"
@@ -30,14 +56,44 @@ pub async fn read_decryption_window<P: Provider + Clone>(
         .await?
         .context("missing head for decryption deadline")?
         .header;
-    let deadline = contract
-        .getDeadlines(e3.clone().try_into()?)
+    let id = e3.clone().try_into()?;
+    let deadline: u64 = contract
+        .getDeadlines(id)
         .block(head.hash.into())
         .call()
         .await?
         .decryptionDeadline
         .try_into()?;
     ensure!(deadline > 0, "missing frozen decryption deadline for {e3}");
+    if let Some(keys) = keys.filter(|k| k.needs_failover_timing(e3)) {
+        let window: u64 = contract
+            .getE3TimeoutConfig(id)
+            .block(head.hash.into())
+            .call()
+            .await?
+            .decryptionWindow
+            .try_into()?;
+        let e = contract.getE3(id).block(head.hash.into()).call().await?;
+        let policy = ISynchronizedAttemptTiming::new(e.decryptionVerifier, provider.provider())
+            .attemptTiming()
+            .block(head.hash.into())
+            .call()
+            .await?;
+        keys.configure_synchronized_failover(
+            e3,
+            FailoverTiming {
+                opened_at: deadline
+                    .checked_sub(window)
+                    .context("invalid frozen decryption window")?,
+                deadline,
+                commitment_window: policy.commitmentWindow,
+                proof_window: policy.proofWindow,
+                ready_ttl: policy.readyTtl,
+                proposer_stagger: policy.proposerStagger,
+                completion_reserve: policy.completionReserve,
+            },
+        )?;
+    }
     Ok((deadline, head.timestamp))
 }
 

@@ -6,7 +6,7 @@ use super::*;
 use crate::synchronized::SynchronizedSetupIntent;
 use alloy::providers::ext::AnvilApi;
 use e3_aggregator::synchronized_plaintext::FixedSetPlaintext;
-use e3_events::{DecryptionshareCreated, PlaintextAggregated};
+use e3_events::{DecryptionshareCreated, PlaintextAggregated, SynchronizedDecryptionMessage};
 use e3_evm_contracts::{decryption_errors::DecryptionHonk::ProofLengthWrongWithLogN, IInterfold};
 use e3_zk_prover::synchronized::fixed_set::DecryptionRuntime;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -46,6 +46,7 @@ async fn received(rx: &mut UnboundedReceiver<InterfoldEvent>) -> Result<Interfol
 
 struct Contributor {
     actor: actix::Addr<ThresholdKeyshare>,
+    bus: BusHandle,
     output: UnboundedReceiver<InterfoldEvent>,
     db: DataStore,
     owner: u64,
@@ -104,32 +105,77 @@ async fn contributor(
     .with_canonical_keys(keys)
     .with_decryption_runtime(Some(rt.clone()));
     node.synchronized_setup = Some(restored);
+    let committee =
+        CiphernodesCommitteeSize::from_threshold(selected.threshold_m, selected.threshold_n)?;
+    let ty = if selected.params_profile.supports_replacement(committee) {
+        EventType::SynchronizedDecryptionMessage
+    } else {
+        EventType::DecryptionshareCreated
+    };
     Ok(Contributor {
         actor: node.start(),
-        output: listen(&bus, EventType::DecryptionshareCreated),
+        output: listen(&bus, ty),
+        bus,
         db,
         owner: owner as u64,
     })
 }
 
 impl Contributor {
-    async fn signed(mut self) -> Result<DecryptionshareCreated> {
+    async fn message(&mut self) -> Result<SynchronizedDecryptionMessage> {
         self.actor.send(DriveDefinition).await??;
-        let InterfoldEventData::DecryptionshareCreated(bundle) =
+        let InterfoldEventData::SynchronizedDecryptionMessage(message) =
             received(&mut self.output).await?.into_data()
         else {
             unreachable!()
         };
+        ensure!(message.bundle.is_none() && u64::from(message.vote.party_id) == self.owner);
+        Ok(message)
+    }
+
+    async fn release(
+        &mut self,
+        headers: &BTreeMap<u64, SynchronizedDecryptionMessage>,
+    ) -> Result<DecryptionshareCreated> {
+        self.actor.send(DriveDefinition).await??;
+        let bundle = match received(&mut self.output).await?.into_data() {
+            InterfoldEventData::DecryptionshareCreated(bundle) if headers.is_empty() => bundle,
+            InterfoldEventData::SynchronizedDecryptionMessage(mut message) => {
+                let bundle = message.bundle.take().context("missing C6 release")?;
+                ensure!(
+                    headers.get(&self.owner) == Some(&message),
+                    "changed signed commitment"
+                );
+                *bundle
+            }
+            _ => anyhow::bail!("wrong C6 delivery route"),
+        };
         ensure!(bundle.party_id == self.owner);
+        Ok(bundle)
+    }
+
+    async fn stop(self) -> Result<()> {
         self.actor.send(Die).await?;
         self.db.shutdown().await?;
         SledDb::close_all_connections();
+        Ok(())
+    }
+
+    async fn signed(
+        mut self,
+        headers: &BTreeMap<u64, SynchronizedDecryptionMessage>,
+    ) -> Result<DecryptionshareCreated> {
+        let bundle = self.release(headers).await?;
+        self.stop().await?;
         Ok(bundle)
     }
 }
 
 #[path = "ciphertext_delivery.rs"]
 mod ciphertext_delivery;
+
+#[path = "failover.rs"]
+mod failover;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn qualify(
@@ -150,6 +196,7 @@ pub(super) async fn qualify(
         CiphernodesCommitteeSize::from_threshold(selected.threshold_m, selected.threshold_n)?;
     let numeric: U256 = id.clone().try_into()?;
     let controller = chain.controller;
+    let masked = profile.supports_replacement(committee);
     let wrapper = {
         let honk: Value = serde_json::from_slice(&fs::read(dir.join("DecryptionHonk.json"))?)?;
         let mut libs = HashMap::new();
@@ -168,16 +215,31 @@ pub(super) async fn qualify(
             &libs,
         )
         .await?;
-        let wrapper_artifact = artifact(
-        "contracts/verifiers/bfv/SynchronizedDecryptionVerifier.sol/SynchronizedDecryptionVerifier.json",
-    )?;
-        deploy(
-            &chain.provider,
-            &wrapper_artifact,
-            (verifier, registry, B256::from(selected.crypto_config_id)).abi_encode_params(),
-            &HashMap::new(),
-        )
-        .await?
+        let (name, args) = if masked {
+            (
+                "SynchronizedFailoverVerifier",
+                (
+                    verifier,
+                    registry,
+                    B256::from(selected.crypto_config_id),
+                    60u64,
+                    120u64,
+                    300u64,
+                    1u64,
+                    120u64,
+                )
+                    .abi_encode_params(),
+            )
+        } else {
+            (
+                "SynchronizedDecryptionVerifier",
+                (verifier, registry, B256::from(selected.crypto_config_id)).abi_encode_params(),
+            )
+        };
+        let wrapper_artifact = artifact(&format!(
+            "contracts/verifiers/bfv/SynchronizedDecryptionVerifier.sol/{name}.json"
+        ))?;
+        deploy(&chain.provider, &wrapper_artifact, args, &HashMap::new()).await?
     };
     let p = &pk.params;
     // Compute one level-zero output under the published key.
@@ -211,13 +273,15 @@ pub(super) async fn qualify(
     projection.attach(bus).await?;
     let provider = e3_evm::EthProvider::new(chain.provider.clone()).await?;
     let reader = provider.clone();
+    let timing_keys = keys.clone();
     let rt = DecryptionRuntime {
         prover: prover.clone(),
         pool: e3_task_pool::TaskPool::new(2, 1),
         task_scope: "qualification-node".into(),
         timing: Arc::new(move |id| {
             let p = reader.clone();
-            Box::pin(async move { e3_evm::read_decryption_window(&p, controller, &id).await })
+            let keys = timing_keys.clone();
+            Box::pin(async move { p.read_synchronized_window(controller, &id, &keys).await })
         }),
     };
     let deadline = rt.open_deadline(id, None).await?;
@@ -228,18 +292,29 @@ pub(super) async fn qualify(
     let CanonicalDkgAnchors::Synchronized(authority) = &key.dkg_anchors else {
         anyhow::bail!("missing synchronized authority");
     };
-    let designated = &authority.party_ids[..=selected.threshold_m];
-    ensure!(designated
-        .iter()
-        .copied()
-        .eq((0..selected.threshold_n as u32).step_by(2)));
+    let mut designated = authority.party_ids[..=selected.threshold_m].to_vec();
+    if masked {
+        // The proof-timeout scenario also needs the last spare on standby from the start.
+        let missing = if chain.proof_timeout { 3 } else { 1 };
+        designated.truncate(designated.len() - missing);
+        let first = selected.threshold_m + 1;
+        designated.extend_from_slice(
+            &authority.party_ids[first..first + missing + usize::from(chain.proof_timeout)],
+        );
+    } else {
+        ensure!(designated
+            .iter()
+            .copied()
+            .eq((0..selected.threshold_n as u32).step_by(2)));
+    }
     let mut contributors = Vec::new();
-    for &party in designated {
+    for &party in &designated {
         let local = owner(party as usize, keys.clone()).await?;
         bus.subscribe_all(
             &[
                 EventType::EffectsEnabled,
                 EventType::CiphertextOutputPublished,
+                EventType::EvmLogObserved,
             ],
             local.actor.clone().recipient(),
         );
@@ -247,20 +322,7 @@ pub(super) async fn qualify(
     }
     let start = std::time::Instant::now();
     let opening = ciphertext_delivery::retrieve(chain, &receipt, &ct, &node, id, &keys).await?;
-    let plan = keys
-        .synchronized_decryption_definition(id, profile, &[ArcBytes::from_bytes(&ct)])?
-        .context("missing confirmed decryption plan")?;
-    ensure!(plan.committee() == committee && plan.designated() == designated);
-    let restarted = CanonicalPublicKeys::default();
-    CanonicalKeyProjection::new(restarted.clone(), HashMap::from([(31337, controller)]))
-        .recover(&node.reader, &[AggregateId::new(31337)], HashSet::new())
-        .await?;
-    ensure!(
-        restarted.first_live_opening(id).is_none()
-            && restarted.synchronized_opening(id) == keys.synchronized_opening(id)
-    );
     let mut ready = listen(bus, EventType::AggregationInputsReady);
-    let mut candidates = listen(bus, EventType::DecryptionshareCreated);
     let collector = |node: &DiskJournal, projection: &CanonicalPublicKeys, effects| {
         FixedSetPlaintext::new(
             node.bus.clone(),
@@ -275,17 +337,58 @@ pub(super) async fn qualify(
         .start()
     };
     let standby = collector(&node, &keys, true);
-    bus.subscribe(
-        EventType::DecryptionshareCreated,
-        standby.clone().recipient(),
+    let ty = if masked {
+        EventType::SynchronizedDecryptionMessage
+    } else {
+        EventType::DecryptionshareCreated
+    };
+    bus.subscribe(ty, standby.clone().recipient());
+    let headers = if masked {
+        failover::advance(
+            chain,
+            registry,
+            &keys,
+            bus,
+            id,
+            &signers[0],
+            &mut contributors,
+        )
+        .await?
+    } else {
+        BTreeMap::new()
+    };
+    let mut candidates = listen(bus, ty);
+    let plan = keys
+        .synchronized_decryption_definition(id, profile, &[ArcBytes::from_bytes(&ct)])?
+        .context("missing confirmed decryption plan")?;
+    if chain.proof_timeout {
+        designated.remove(selected.threshold_m);
+    }
+    ensure!(plan.committee() == committee && plan.designated() == designated);
+    let restarted = CanonicalPublicKeys::default();
+    CanonicalKeyProjection::new(restarted.clone(), HashMap::from([(31337, controller)]))
+        .recover(&node.reader, &[AggregateId::new(31337)], HashSet::new())
+        .await?;
+    ensure!(
+        restarted.first_live_opening(id).is_none()
+            && restarted.live_synchronized_attempt(id).is_none()
+            && restarted.synchronized_opening(id) == keys.synchronized_opening(id)
     );
+    if masked {
+        plan.check_current(&restarted, &ArcBytes::from_bytes(&ct))?;
+        let mut delivery = e3_request::canonical_key::AttemptDelivery::default();
+        for header in headers.values() {
+            delivery.observe(&plan, header)?;
+        }
+        restarted.record_synchronized_delivery(&plan, delivery);
+    }
     let last_owner = contributors.pop().context("missing last owner")?;
     let last = last_owner.owner;
     let mut contributors = contributors.into_iter();
     let a = contributors
         .next()
         .context("missing first owner")?
-        .signed()
+        .signed(&headers)
         .await?;
     let replacement = owner(0, restarted.clone()).await?;
     replacement.actor.send(opening).await?;
@@ -294,13 +397,21 @@ pub(super) async fn qualify(
         .send(keyshare_event(EffectsEnabled::new(), 1, EventSource::Local))
         .await?;
     ensure!(
-        replacement.signed().await? == a,
+        replacement.signed(&headers).await? == a,
         "restart emitted another signed contribution"
     );
-    let send =
-        |b: DecryptionshareCreated, ts| bus.publish_from_remote(b, ts, None, EventSource::Net);
+    let send = |b: DecryptionshareCreated, ts| {
+        let data: InterfoldEventData = if masked {
+            let mut message = headers.get(&b.party_id).unwrap_or(&headers[&0]).clone();
+            message.bundle = Some(Box::new(b));
+            message.into()
+        } else {
+            b.into()
+        };
+        bus.publish_from_remote(data, ts, None, EventSource::Net)
+    };
     let mut outsider = a.clone();
-    outsider.party_id = 1;
+    outsider.party_id = selected.threshold_n as u64;
     send(outsider, 100)?;
     send(a.clone(), 101)?;
     send(a, 102)?;
@@ -312,10 +423,11 @@ pub(super) async fn qualify(
     let mut expected = vec![first.seq()];
     for local in contributors {
         let party = local.owner;
-        send(local.signed().await?, 103 + u128::from(party))?;
+        send(local.signed(&headers).await?, 103 + u128::from(party))?;
         let row = received(&mut candidates).await?;
         ensure!(
             matches!(row.get_data(), InterfoldEventData::DecryptionshareCreated(b) if b.party_id == party)
+                || matches!(row.get_data(), InterfoldEventData::SynchronizedDecryptionMessage(m) if u64::from(m.vote.party_id) == party)
         );
         expected.push(row.seq());
     }
@@ -341,7 +453,7 @@ pub(super) async fn qualify(
         }
         ensure!(chain.provider.anvil_revert(snapshot).await?);
     }
-    let b = last_owner.signed().await?;
+    let b = last_owner.signed(&headers).await?;
     ensure!(designated
         .iter()
         .all(|&party| !keys.take_first_reservation(&plan, party)));
@@ -423,9 +535,16 @@ pub(super) async fn qualify(
     let node = DiskJournal::open(dir, "plaintext").await?;
     let saved = node.db.scope("review-standby");
     ensure!(saved.scope("started").read_checked::<Vec<u64>>().await? == Some(started));
+    let slots = if masked {
+        let winner = if chain.proof_timeout { 2 } else { 1 };
+        ensure!(saved.scope("winner-v2").read_checked::<u32>().await? == Some(winner));
+        saved.scope(format!("attempt-v2-{winner}"))
+    } else {
+        saved.clone()
+    };
     for (owner, seq) in designated.iter().zip(expected) {
         ensure!(
-            saved
+            slots
                 .scope(format!("verified-{owner}"))
                 .read_checked::<u64>()
                 .await?
@@ -447,7 +566,12 @@ pub(super) async fn qualify(
             HashSet::from([id.clone()]),
         )
         .await?;
-    ensure!(recovered_keys.synchronized_candidates(id) == Some((outsider.seq(), final_row.seq())));
+    ensure!(recovered_keys.synchronized_candidates(id) == keys.synchronized_candidates(id));
+    if !masked {
+        ensure!(
+            recovered_keys.synchronized_candidates(id) == Some((outsider.seq(), final_row.seq()))
+        );
+    }
     ensure!(recovered_keys.first_live_opening(id).is_none());
     let mut results = listen(&node.bus, EventType::PlaintextAggregated);
     let resumed = collector(&node, &recovered_keys, false);
@@ -509,8 +633,8 @@ pub(super) async fn qualify(
         _ => anyhow::bail!("expected an x3 request, got {profile}"),
     };
     // The pre-x3 Micro record is an offline comparison, not a runtime verifier route.
-    let other_c6 = if committee == COMMITTEE {
-        e3_request::canonical_key::SynchronizedChildPins::for_profile(legacy, committee)?.c6
+    let other_c6 = if masked || committee == COMMITTEE {
+        e3_request::canonical_key::SynchronizedChildPins::for_profile(legacy, COMMITTEE)?.c6
     } else {
         let file = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../circuits/qualification")
@@ -733,7 +857,15 @@ pub(super) async fn qualify(
     let db = &node.db;
     let scope = db.scope("review-standby");
     let prefix = scope.scope("").scope_bytes().to_vec();
-    ensure!(db.keys_with_prefix(prefix.clone()).await?.len() == designated.len() + 2);
+    let older_rows = if chain.proof_timeout {
+        selected.threshold_m
+    } else {
+        0
+    };
+    ensure!(
+        db.keys_with_prefix(prefix.clone()).await?.len()
+            == designated.len() + 2 + usize::from(masked) + older_rows
+    );
     let sibling = db.scope("review-standby-other").scope("result");
     sibling.write_sync(37u64).await?;
     node.bus

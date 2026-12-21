@@ -1,16 +1,16 @@
 {
-  "c6": "0x1b9bd3774a23b481002f95f096dca9ff581a498c6ad133ab0e13aab3de15f38d",
-  "c7": "0x1bca46337efdbf8f91d746008bbea987d15c77f763f239cec57c37a9a6029583",
+  "c6": "0x0dd869c053f2713f00c71191c60f42711518a850698cae02e780d1c63ebca982",
+  "c7": "0x23c27604c2713c79f7f4ede6c374de7b6bbbc522d4924ca743ae1f996234afc8",
   "committee": "small",
-  "cryptoConfigId": "0x487afbf4c1d43c49223d48a7e87ac5662c1e78a185136c53a83ec42947cbcf96",
+  "cryptoConfigId": "0xe46e4195c4194e76b100989a928bc578c4616d7d220683d966c5bcefb873e202",
   "dkg": {
     "c5": "0x2a1cc527e977397fa9b3723e1bec742555a90eb84d0ee3bfd92d9b3080f50326",
-    "tree": "0x1e9fdae3e8c8cd574f85874e39638d0ccdff78119b3242c9a0cf3c09543bd53e"
+    "tree": "0x06fc09637ca48505c9536d6799fa204088a9c725b2579511878c2d7c2f3cf27b"
   },
   "profile": "sync-x3-insecure-64",
   "provenance": {
     "bb": "6.0.0",
     "nargo": "1.0.0-rc.3",
-    "sourceSha256": "ba80c0ab8efc02a5cbbeb56900c78116e80084548ce44345b16250d95b1066bd"
+    "sourceSha256": "93fc7a9637ffe0d4328dcd5db9c0423fda1b254f3ba7af65e6d5816fb09231da"
   }
 }

@@ -39,6 +39,7 @@ impl Case {
             self.sk,
             self.bundle,
             self.ct,
+            3,
             [[0; 32]; 3],
             [[0; 32]; 2],
             [[0; 8]; 2],

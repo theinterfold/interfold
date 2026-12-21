@@ -2311,6 +2311,70 @@ async fn a_published_decryption_share_is_scheduled_for_resending() {
 }
 
 #[actix::test]
+async fn local_repair_resends_the_owner_message_even_during_backoff() {
+    use e3_events::{
+        DecryptionStatement, DecryptionVote, SynchronizedDecryptionMessage,
+        SynchronizedDecryptionRelay,
+    };
+
+    let (mut manager, mut rx) = ready_manager();
+    let mut ctx = ActixContext::new();
+    let id = E3id::new("2462", 1);
+    let header = SynchronizedDecryptionMessage {
+        vote: DecryptionVote {
+            e3_id: id.clone(),
+            party_id: 1,
+            attempt: 0,
+            designated: 1023,
+            statement: DecryptionStatement::Commitment([7; 32]),
+        },
+        signature: ArcBytes::from_bytes(&[8; 65]),
+        bundle: None,
+    };
+    let event = |data, source| {
+        InterfoldEvent::<Unsequenced>::new_with_timestamp(data, None, 1, None, source)
+            .into_sequenced(1)
+    };
+    let original = event(header.clone().into(), EventSource::Local);
+    manager.handle(original.clone(), &mut ctx);
+    let now = Instant::now() + SHARE_REANNOUNCE_BASE;
+    manager.reannounce_due(now);
+    let next = async |rx: &mut mpsc::Receiver<NetCommand>| {
+        let Some(NetCommand::GossipPublish {
+            data,
+            delivery_id: Some(delivery),
+            ..
+        }) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect("missing decryption repair")
+        else {
+            panic!("expected owner message");
+        };
+        let sent: InterfoldEvent<Unsequenced> = data.try_into().unwrap();
+        assert_eq!(sent.event_id(), original.event_id());
+        assert_eq!(sent.get_data(), original.get_data());
+        delivery
+    };
+    let first = next(&mut rx).await;
+    let repair = |source| event(SynchronizedDecryptionRelay(header.clone()).into(), source);
+    manager.handle(original.clone(), &mut ctx);
+    manager.handle(repair(EventSource::Net), &mut ctx);
+    manager.reannounce_due(now);
+    assert_nothing_gossiped(&mut rx, "duplicates and peer relays cannot force repair").await;
+    manager.replay_finished = false;
+    manager.handle(repair(EventSource::Local), &mut ctx);
+    manager.reannounce_due(now);
+    assert_nothing_gossiped(&mut rx, "repair must wait for replay").await;
+    manager.finish_local_replay();
+    manager.reannounce_due(now);
+    assert_ne!(next(&mut rx).await, first);
+    manager.mark_e3_ended(&id);
+    manager.handle(repair(EventSource::Local), &mut ctx);
+    manager.reannounce_due(now + SHARE_REANNOUNCE_BASE);
+    assert_nothing_gossiped(&mut rx, "terminal E3 must stay retired").await;
+}
+
+#[actix::test]
 async fn own_decryption_share_is_resent_with_backoff_until_the_e3_ends() {
     let (mut manager, mut rx) = ready_manager();
     let e3_id = E3id::new("decrypting", 1);

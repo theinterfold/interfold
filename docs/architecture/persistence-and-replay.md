@@ -12,17 +12,23 @@ An enqueued mutation is not a commit acknowledgment.
 
 ## One-use synchronized decryption (disabled definition)
 
-Keyshare has one private `synchronized-contribution-v1` scope per local E3, **not** per ciphertext,
-set, coordinator or delivery ID. The first live authorization reserves a freshly seeded noise stream
-before sharing it with any calculation. V1 fixes ChaCha20 from a 32-byte CSPRNG seed, starting at
-offset zero for the pinned fhe.rs signed-integer sampler. This stream is exclusively for one noise
-polynomial. The range proof does not establish freshness.
+Minimum and Micro keep one private `synchronized-contribution-v1` scope per local E3. For
+[Small and Medium replacement](threshold-decryption.md#replacing-designated-owners), keyshare uses
+`synchronized-contribution-v2` with one slot per confirmed attempt number, including zero. The
+owner, ciphertext and designated set are bound inside the slot. Changing them at the same attempt
+number must hit the existing lock. Only live delivery of the latest authorization permits a new
+allocation. An older authorized attempt can finish from an existing allocation until the deadline.
+
+Each allocation fixes ChaCha20 from a 32-byte CSPRNG seed, starting at offset zero for the pinned
+fhe.rs signed-integer sampler. Each stream supplies one noise polynomial. The range proof does not
+establish freshness.
 
 | Last acknowledged checkpoint | Permitted redrive after rechecking authority                                |
 | ---------------------------- | --------------------------------------------------------------------------- |
 | None                         | Recovery stops. Only a known first live authorization may reserve a stream. |
 | Allocation                   | Calculate with the saved stream and confirmed setup.                        |
-| Generated share              | Prove the exact saved native bytes with the same noise.                     |
+| Generated share              | In v1, prove the saved bytes. In v2, sign and flush their commitment.       |
+| Signed commitment (v2)       | Rebroadcast it. Prepare C6 only after all T+1 authenticated commitments.    |
 | Signed bundle                | Retransmit that exact payload. Transport delivery IDs may change.           |
 
 Each checkpoint is immutable and locally authenticated/encrypted. It binds the C6 phase, plan,
@@ -30,8 +36,12 @@ owner, and sealed predecessor. A visible insert whose flush failed must be flush
 before releasing its value. A conflict, corrupt record, missing predecessor or lost store is not
 authorization to resample. Never restore an older private store into an active E3: complete loss of
 local history cannot be detected from an empty database alone. Terminal keyshare cleanup retires the
-private slots. Standbys pin the verified party sequences in `synchronized-v1` under plaintext
-recovery; the started ordered batch and final intent are write-once and survive node shutdown.
+private slots.
+
+Collectors pin verified journal sequences in `synchronized-v1` under plaintext recovery. Masked
+requests separate rows by attempt and pin the first complete attempt locally. Replay must reverify
+its pinned rows in journal order before applying later conflicts. A local verifier error defers that
+replay. The started ordered batch and final intent are write-once and survive node shutdown.
 Terminal cleanup removes this public scope. Before request discovery, early shares supply exact
 journal bounds keyed by chain and request, not verdicts. Overflow uses a temporary disk index;
 startup rebuilds it from the retained journal. An index error fails recovery or the live pipeline

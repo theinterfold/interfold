@@ -152,6 +152,9 @@ impl<P: Provider + WalletProvider + Clone + 'static> Handler<InterfoldEvent>
             InterfoldEventData::SynchronizedDkgPublicationReady(data) => {
                 self.route_synchronized_publication(source, data, ctx);
             }
+            InterfoldEventData::SynchronizedAdvanceReady(data) if source == EventSource::Local => {
+                self.route_synchronized_advance(data, ctx);
+            }
             InterfoldEventData::E3Failed(data)
                 if chain_fact && data.e3_id.chain_id() == self.provider.chain_id() =>
             {

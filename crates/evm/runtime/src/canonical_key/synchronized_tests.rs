@@ -238,10 +238,269 @@ fn publication_selection_requires_confirmed_finalization_and_is_immutable() -> R
     Ok(())
 }
 
+fn small_output() -> Result<(Fixture, e3_events::CiphertextOutputPublished)> {
+    let profile = BfvProfile::SyncDecX3Insecure64;
+    let f = Fixture::for_profile(profile, CiphernodesCommitteeSize::Small)?;
+    let params = profile.build_pair()?.0;
+    let ct = e3_bfv_client::bfv_encrypt(
+        vec![7u64],
+        f.bytes.to_vec(),
+        params.degree(),
+        params.plaintext(),
+        params.moduli(),
+    )?;
+    let output = e3_events::CiphertextOutputPublished {
+        e3_id: f.request.e3_id.clone(),
+        ciphertext_output: vec![ArcBytes::from_bytes(&ct)],
+        ciphertext_commitment: e3_bfv_client::compute_ct_commitment_with_params(&ct, &params)?,
+    };
+    Ok((f, output))
+}
+
+#[actix::test]
+async fn advance_retries_a_transient_preflight_without_granting_authority() -> Result<()> {
+    use alloy::{
+        providers::ProviderBuilder, signers::local::PrivateKeySigner, sol_types::SolError,
+        transports::mock::Asserter,
+    };
+    use e3_events::{DecryptionReady, DeliveryPhase, SynchronizedAdvanceReady};
+    let (f, output) = small_output()?;
+    let (keys, mut projection) = f.projection();
+    for fact in f.facts() {
+        projection.observe(&event(fact, EventSource::Evm, Some(1)))?;
+    }
+    let id = &f.request.e3_id;
+    let bytes = output.ciphertext_output.clone();
+    projection.observe(&event(output, EventSource::Evm, Some(2)))?;
+    keys.remember_synchronized_ciphertext_ready(id);
+    let parent = keys
+        .synchronized_decryption_definition(id, f.request.params_profile, &bytes)?
+        .context("missing initial plan")?;
+    let intent = SynchronizedAdvanceReady {
+        e3_id: id.clone(),
+        parent: 0,
+        designated: parent.attempt().designated << 1,
+        ready: DecryptionReady {
+            phase: DeliveryPhase::Commitment,
+            removed: 1,
+            valid_until: 300,
+        },
+        signatures: vec![],
+    };
+    let rpc = Asserter::new();
+    rpc.push_success(&"0x1");
+    let provider = crate::EthProvider::new(
+        ProviderBuilder::new()
+            .wallet(PrivateKeySigner::random())
+            .connect_mocked_client(rpc.clone()),
+    )
+    .await?;
+    // The rebroadcast would be redundant: a competing proposer mined during the outage.
+    rpc.push_failure_msg("connection reset");
+    rpc.push_success(&Bytes::from(true.abi_encode()));
+    assert!(
+        crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
+            provider.clone(),
+            &keys,
+            &intent,
+        )
+        .await?
+        .is_none()
+    );
+    parent.check_current(&keys, &bytes[0])?;
+    // Contract rejection is final for this certificate, even if a subsequent read succeeds.
+    let stale = hex::encode(ISynchronizedDkgPublication::StaleDecryptionAttempt::SELECTOR);
+    rpc.push_failure_msg(format!("execution reverted: 0x{stale}"));
+    rpc.push_success(&Bytes::from(true.abi_encode()));
+    let error =
+        crate::CiphernodeRegistrySolWriter::advance_decryption_definition(provider, &keys, &intent)
+            .await
+            .unwrap_err();
+    assert!(format!("{error:?}").contains(&stale));
+    parent.check_current(&keys, &bytes[0])
+}
+
+#[test]
+fn confirmed_expulsion_excludes_the_roster_position_without_changing_the_attempt() -> Result<()> {
+    use e3_request::canonical_key::{AttemptDelivery, FailoverTiming};
+    let (f, output) = small_output()?;
+    let (keys, mut projection) = f.projection();
+    for fact in f.facts() {
+        projection.observe(&event(fact, EventSource::Evm, Some(1)))?;
+    }
+    let id = &f.request.e3_id;
+    let bytes = output.ciphertext_output.clone();
+    projection.observe(&event(output, EventSource::Evm, Some(2)))?;
+    keys.remember_synchronized_ciphertext_ready(id);
+    let plan = keys
+        .synchronized_decryption_definition(id, f.request.params_profile, &bytes)?
+        .context("missing initial plan")?;
+    keys.configure_synchronized_failover(
+        id,
+        FailoverTiming {
+            opened_at: 10,
+            deadline: 1000,
+            commitment_window: 20,
+            proof_window: 60,
+            ready_ttl: 30,
+            proposer_stagger: 2,
+            completion_reserve: 90,
+        },
+    )?;
+    keys.note_synchronized_candidate(id, 1);
+    let mut delivery = AttemptDelivery::default();
+    delivery.checked_through = 1;
+    keys.record_synchronized_delivery(&plan, delivery);
+    let active = || keys.synchronized_failover(&plan).unwrap().2;
+    // The raw chain event has no enriched party ID. Committee slot 2 is position 1 in H.
+    let expelled = e3_events::CommitteeMemberExpelled {
+        e3_id: id.clone(),
+        node: f.committee[2],
+        reason: [0; 32],
+        active_count_after: (f.committee.len() - 1) as u64,
+        party_id: None,
+    };
+    for (source, block) in [
+        (EventSource::Net, Some(3)),
+        (EventSource::Local, Some(3)),
+        (EventSource::Evm, None),
+    ] {
+        projection.observe(&event(expelled.clone(), source, block))?;
+        assert_eq!(active(), plan.attempt().eligible);
+    }
+    projection.observe(&event(expelled, EventSource::Evm, Some(3)))?;
+    assert_eq!(active(), plan.attempt().eligible & !(1 << 1));
+    plan.check_current(&keys, &bytes[0])
+}
+
+#[actix::test]
+async fn synchronized_attempts_require_ordered_confirmed_history_and_live_allocation() -> Result<()>
+{
+    use e3_event_system::EventSystem;
+    use e3_request::canonical_key::DecryptionAttempt;
+    let (f, output) = small_output()?;
+    let id = &f.request.e3_id;
+    let bytes = output.ciphertext_output.clone();
+    let profile = f.request.params_profile;
+    let size = CiphernodesCommitteeSize::Small;
+    let first = DecryptionAttempt::initial(size);
+    let advance = |k: u32| {
+        f.raw(
+            "SynchronizedDecryptionAttemptAuthorized",
+            &ISynchronizedDkgPublication::SynchronizedDecryptionAttemptAuthorized {
+                e3Id: id.clone().try_into().unwrap(),
+                attempt: k,
+                removedMask: 1 << (k - 1),
+                designatedMask: first.designated << k,
+                eligibleMask: first.eligible & (u64::MAX << k),
+                activatedAt: 100 * u64::from(k),
+            },
+        )
+    };
+    let confirmed = event(advance(1), EventSource::Evm, Some(3));
+    // The EVM reader skips requests with unsupported IDs, but retains registry observations.
+    let (skipped, mut history) = f.projection();
+    for fact in f.facts().into_iter().skip(1) {
+        history.observe(&event(fact, EventSource::Evm, Some(1)))?;
+    }
+    history.observe(&confirmed)?;
+    assert!(skipped.get(id).is_none());
+    assert!(skipped.live_synchronized_attempt(id).is_none());
+
+    let (keys, mut projection) = f.projection();
+    for fact in f.facts() {
+        projection.observe(&event(fact, EventSource::Evm, Some(1)))?;
+    }
+    // Peer traffic may already have caused a journal range to exist.
+    keys.note_synchronized_candidate(id, 1);
+    assert!(projection.observe(&confirmed).is_err());
+    projection.observe(&event(output, EventSource::Evm, Some(2)))?;
+    projection.observe(&event(
+        E3StageChanged {
+            e3_id: id.clone(),
+            previous_stage: E3Stage::KeyPublished,
+            new_stage: E3Stage::CiphertextReady,
+        },
+        EventSource::Evm,
+        Some(2),
+    ))?;
+    let current = || {
+        keys.synchronized_decryption_definition(id, profile, &bytes)?
+            .context("missing plan")
+    };
+    let initial = current()?;
+    assert_eq!(initial.attempt(), first);
+    for (source, block) in [
+        (EventSource::Net, Some(3)),
+        (EventSource::Local, Some(3)),
+        (EventSource::Evm, None),
+    ] {
+        projection.observe(&event(advance(1), source, block))?;
+    }
+    assert!(projection
+        .observe(&event(advance(2), EventSource::Evm, Some(4)))
+        .is_err());
+    let mut forged = advance(1);
+    forged.topics[0] = B256::ZERO.to_string();
+    assert!(projection
+        .observe(&event(forged, EventSource::Evm, Some(3)))
+        .is_err());
+    assert_eq!(current()?, initial);
+    projection.observe(&confirmed)?;
+    let replayed = current()?;
+    assert_eq!(replayed.attempt().number, 1);
+    assert!(!keys.take_first_reservation(&replayed, replayed.designated()[0]));
+    let system =
+        EventSystem::new()
+            .with_fresh_bus()
+            .with_aggregate_config(e3_events::AggregateConfig::new(HashMap::from([(
+                AggregateId::new(1),
+                std::time::Duration::ZERO,
+            )])));
+    let bus = system.handle()?.enable("attempts");
+    projection.bus = Some(bus.clone());
+    projection.observe(&confirmed)?;
+    assert!(keys.live_synchronized_attempt(id).is_none());
+    projection.observe(&event(advance(2), EventSource::Evm, Some(4)))?;
+    let live = current()?;
+    assert_eq!(live.attempt().number, 2);
+    assert!(initial.check_current(&keys, &bytes[0]).is_err());
+    initial.check_authorized(&keys, &bytes[0])?;
+    replayed.check_authorized(&keys, &bytes[0])?;
+    let owner = live.designated()[0];
+    assert!(!keys.take_first_reservation(&replayed, owner));
+    assert!(!keys.take_first_reservation(&live, initial.designated()[0]));
+    assert!(keys.take_first_reservation(&live, owner));
+    projection.observe(&confirmed)?;
+    assert_eq!(current()?, live);
+    assert!(!keys.take_first_reservation(&live, owner));
+    // A confirmed gap cannot leave a previous live attempt open for fresh draws.
+    // Recovery already refuses the same history.
+    let mut failure = system.failure_receiver();
+    projection.attach(&bus).await?;
+    bus.publish_from_remote(advance(4), 6, Some(6), EventSource::Evm)?;
+    actix::clock::timeout(std::time::Duration::from_secs(2), failure.changed()).await??;
+    assert!(failure
+        .borrow()
+        .as_ref()
+        .unwrap()
+        .contains("missing attempt predecessor"));
+    assert!(live.check_authorized(&keys, &bytes[0]).is_err());
+    assert!(!keys.take_first_reservation(&live, live.designated()[1]));
+    bus.publish_shutdown_and_wait().await?;
+    Ok(())
+}
+
 impl Fixture {
     fn new() -> Result<Self> {
-        let profile = BfvProfile::SyncDecInsecure64;
-        let size = CiphernodesCommitteeSize::Minimum;
+        Self::for_profile(
+            BfvProfile::SyncDecInsecure64,
+            CiphernodesCommitteeSize::Minimum,
+        )
+    }
+
+    fn for_profile(profile: BfvProfile, size: CiphernodesCommitteeSize) -> Result<Self> {
+        let shape = size.values();
         let (params, _) = profile.build_pair()?;
         let bytes = e3_bfv_client::client::generate_public_key(
             params.degree(),
@@ -256,14 +515,14 @@ impl Fixture {
         )?;
         let request = E3Requested {
             e3_id: E3id::new("90", 1),
-            threshold_m: 1,
-            threshold_n: 3,
+            threshold_m: shape.threshold,
+            threshold_n: shape.n,
             params_profile: profile,
             crypto_config_id: profile.crypto_config_id(size)?.0,
             params: ArcBytes::from_bytes(&e3_fhe_params::encode_bfv_params(&params)),
             ..Default::default()
         };
-        let committee: Vec<_> = (1..=3).map(Address::repeat_byte).collect();
+        let committee: Vec<_> = (1..=shape.n as u8).map(Address::repeat_byte).collect();
         let interfold = Address::repeat_byte(9);
         let binding = DkgSetupContext {
             interfold_address: interfold,
@@ -287,21 +546,31 @@ impl Fixture {
             setupBinding: binding,
             dealerBatch: B256::repeat_byte(2),
             pkCommitment: commitment.into(),
-            partyIds: vec![U256::ZERO, U256::from(2)],
-            thresholdPkCommits: vec![B256::repeat_byte(3), B256::repeat_byte(4)],
-            skAggCommits: vec![B256::repeat_byte(5), B256::repeat_byte(6)],
-            keyBundleCommits: vec![B256::repeat_byte(7), B256::repeat_byte(8)],
+            partyIds: (0..=shape.h).filter(|&i| i != 1).map(U256::from).collect(),
+            thresholdPkCommits: (0..shape.h)
+                .map(|i| B256::repeat_byte(3 + i as u8))
+                .collect(),
+            skAggCommits: (0..shape.h)
+                .map(|i| B256::repeat_byte(5 + i as u8))
+                .collect(),
+            keyBundleCommits: (0..shape.h)
+                .map(|i| B256::repeat_byte(7 + i as u8))
+                .collect(),
         };
-        let mut fields = vec![B256::repeat_byte(1); 14];
+        let mut fields = vec![B256::repeat_byte(1); 4];
         fields[2] = B256::from(U256::from_be_slice(&binding[..16]).to_be_bytes::<32>());
         fields[3] = B256::from(U256::from_be_slice(&binding[16..]).to_be_bytes::<32>());
-        fields[4] = B256::ZERO;
-        fields[5] = U256::from(2).to_be_bytes::<32>().into();
-        fields[6] = authority.dealerBatch;
-        fields[7..9].copy_from_slice(&authority.thresholdPkCommits);
-        fields[9..11].copy_from_slice(&authority.skAggCommits);
-        fields[11..13].copy_from_slice(&authority.keyBundleCommits);
-        fields[13] = commitment.into();
+        fields.extend(
+            authority
+                .partyIds
+                .iter()
+                .map(|id| B256::from(id.to_be_bytes::<32>())),
+        );
+        fields.push(authority.dealerBatch);
+        fields.extend_from_slice(&authority.thresholdPkCommits);
+        fields.extend_from_slice(&authority.skAggCommits);
+        fields.extend_from_slice(&authority.keyBundleCommits);
+        fields.push(commitment.into());
         Ok(Self {
             request,
             context,

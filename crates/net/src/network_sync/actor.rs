@@ -157,6 +157,9 @@ pub struct NetSyncManager {
 enum AnnouncementKey {
     Dkg(E3id, u64, DkgCoordinationKind),
     DecryptionShare(E3id, u64),
+    Commitment(E3id, u32, u32, [u8; 32]),
+    Bundle(E3id, u32, u32),
+    Ready(E3id, u32),
 }
 
 impl AnnouncementKey {
@@ -172,13 +175,28 @@ impl AnnouncementKey {
             InterfoldEventData::DecryptionshareCreated(share) => {
                 Some(Self::DecryptionShare(share.e3_id.clone(), share.party_id))
             }
+            InterfoldEventData::SynchronizedDecryptionMessage(message) => {
+                let v = &message.vote;
+                let id = v.e3_id.clone();
+                Some(match v.statement {
+                    e3_events::DecryptionStatement::Ready(_) => Self::Ready(id, v.party_id),
+                    _ if message.bundle.is_some() => Self::Bundle(id, v.attempt, v.party_id),
+                    e3_events::DecryptionStatement::Commitment(hash) => {
+                        Self::Commitment(id, v.attempt, v.party_id, hash)
+                    }
+                })
+            }
             _ => None,
         }
     }
 
     fn e3_id(&self) -> &E3id {
         match self {
-            Self::Dkg(e3_id, ..) | Self::DecryptionShare(e3_id, _) => e3_id,
+            Self::Dkg(e3_id, ..)
+            | Self::DecryptionShare(e3_id, _)
+            | Self::Commitment(e3_id, ..)
+            | Self::Bundle(e3_id, ..)
+            | Self::Ready(e3_id, _) => e3_id,
         }
     }
 }

@@ -330,7 +330,8 @@ fn provisional_c4(
         &calculation.material,
         &setup.selected[owner].e3_id,
     )?;
-    fields[6][31] ^= 1; // Authenticated but unrelated opening, before the recipient has C2 anchors.
+    // Alter the first opening, keeping all H dealer IDs intact on every committee.
+    fields[4 + calculation.material.dealer_ids.len()][31] ^= 1;
     c4_message(
         setup,
         owner,
@@ -719,7 +720,11 @@ async fn exercise(
     let _exclusive = DISK_RECOVERY.lock().await;
     let start = std::time::Instant::now();
     let shape = committee.values();
-    let dealers = (0..shape.n as u64).step_by(2).collect::<BTreeSet<_>>();
+    let dealers = (0..shape.n as u64)
+        .step_by(2)
+        .chain((1..shape.n as u64).step_by(2))
+        .take(shape.h)
+        .collect::<BTreeSet<_>>();
     ensure!(dealers.len() == shape.h);
     let mut ciphers = Vec::new();
     for owner in 0..shape.n {
@@ -1123,21 +1128,27 @@ async fn synchronized_disk_reopen_restores_actor_work_and_releases_rejected_slot
 #[actix::test]
 #[ignore = "requires pinned nargo/bb, solc 0.8.28, Anvil, pnpm and built contract artifacts; restored setup through DKG and plaintext publication"]
 async fn synchronized_disk_reopen_uses_real_proofs_and_restored_private_inputs() -> Result<()> {
-    real_recovery(COMMITTEE).await
+    real_recovery(COMMITTEE, false).await
 }
 
-pub(in super::super) async fn real_recovery(committee: CiphernodesCommitteeSize) -> Result<()> {
+pub(in super::super) async fn real_recovery(
+    committee: CiphernodesCommitteeSize,
+    proof_timeout: bool,
+) -> Result<()> {
     ensure!(
         committee == COMMITTEE || std::env::var_os("E3_SYNC_OTHER_PROFILE_EXPORT").is_none(),
         "archived pre-x3 publication controls require Minimum"
     );
-    let circuits: Vec<_> = CircuitName::synchronized_definitions().collect();
+    let circuits: Vec<_> = CircuitName::synchronized_dkg(committee)
+        .into_iter()
+        .chain(CircuitName::SYNCHRONIZED_DECRYPTION)
+        .collect();
     let profile = x3_test_profile(PROFILE)?;
     let build = std::time::Instant::now();
     let (directory, prover) = request_prover(profile, committee, &circuits)?;
     eprintln!("{committee} compile and key: {:.2?}", build.elapsed());
     async {
-        let chain = chain::Chain::start().await?;
+        let chain = chain::Chain::start(proof_timeout).await?;
         exercise(profile, committee, Some(&prover), Some(chain)).await
     }
     .await

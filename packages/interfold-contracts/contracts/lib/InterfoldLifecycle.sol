@@ -33,6 +33,9 @@ import {
     ISynchronizedDkgPublicationVerifier
 } from "../interfaces/ISynchronizedDkgPublication.sol";
 import {
+    ISynchronizedAttemptTiming
+} from "../interfaces/ISynchronizedDecryption.sol";
+import {
     SynchronizedDecryptionVerifier
 } from "../verifiers/bfv/SynchronizedDecryptionVerifier.sol";
 import { FailurePayerLib } from "./FailurePayerLib.sol";
@@ -902,7 +905,7 @@ library InterfoldLifecycle {
             verifier
         );
         (bytes32 c6, bytes32 c7) = BfvProtocol.synchronizedChildKeys(id);
-        (, , uint32 t) = BfvProtocol.synchronizedDimensions(id);
+        (, uint32 h, uint32 t) = BfvProtocol.synchronizedDimensions(id);
         if (
             c6 == 0 ||
             c7 == 0 ||
@@ -911,6 +914,29 @@ library InterfoldLifecycle {
             wrapper.threshold() != t ||
             wrapper.C6_KEY_HASH() != c6 ||
             wrapper.C7_KEY_HASH() != c7
+        ) revert IInterfold.UnsupportedCryptoConfig();
+        // Even attempt zero needs the frozen timing before owners can commit.
+        if (h > t + 1) _validateAttemptTiming(verifier);
+    }
+
+    function _validateAttemptTiming(address verifier) private view {
+        (bool ok, bytes memory result) = verifier.staticcall(
+            abi.encodeCall(ISynchronizedAttemptTiming.attemptTiming, ())
+        );
+        if (!ok || result.length != 5 * 32)
+            revert IInterfold.UnsupportedCryptoConfig();
+        (
+            uint64 commitmentWindow,
+            uint64 proofWindow,
+            uint64 readyTtl,
+            ,
+            uint64 completionReserve
+        ) = abi.decode(result, (uint64, uint64, uint64, uint64, uint64));
+        if (
+            commitmentWindow == 0 ||
+            proofWindow == 0 ||
+            readyTtl == 0 ||
+            completionReserve == 0
         ) revert IInterfold.UnsupportedCryptoConfig();
     }
 

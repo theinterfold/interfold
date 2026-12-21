@@ -177,6 +177,11 @@ fn assert_subset(bindings: JsonAbi, contract: &str, forwarded: &[(&str, &str)]) 
 #[test]
 fn declared_bindings_match_solidity() {
     assert_subset(
+        crate::synchronized_dkg::ISynchronizedAttemptTiming::abi::contract(),
+        "verifiers/bfv/SynchronizedDecryptionVerifier.sol/SynchronizedFailoverVerifier.json",
+        &[],
+    );
+    assert_subset(
         ISynchronizedDkgPublication::abi::contract(),
         "registry/CiphernodeRegistryOwnable.sol/CiphernodeRegistryOwnable.json",
         &[(

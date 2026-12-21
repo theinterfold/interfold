@@ -15,7 +15,11 @@ use std::{
 
 mod synchronized;
 pub use synchronized::{SynchronizedDkgAuthority, SynchronizedDkgSelection};
+mod attempts;
 mod synchronized_output;
+pub use attempts::DecryptionAttempt;
+mod delivery;
+pub use delivery::{AttemptDelivery, FailoverTiming};
 pub use e3_zk_config::synchronized::verifier::SynchronizedChildPins;
 pub use synchronized_output::SynchronizedDecryptionPlan;
 

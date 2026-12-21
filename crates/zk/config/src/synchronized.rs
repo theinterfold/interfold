@@ -158,8 +158,9 @@ impl Configs {
     }
 
     pub fn c6_public_fields(&self) -> usize {
-        // setup, owner, H roster, domain, SK/bundle/ciphertext anchors, d and c0.
+        // setup, owner, H roster, domain, SK/bundle/ciphertext anchors, [mask], d and c0.
         10 + self.committee.values().h
+            + usize::from(self.profile.supports_replacement(self.committee))
     }
 
     /// Dealer-local groups contain complete recipients, never a partial set of CRT limbs.

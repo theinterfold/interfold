@@ -14,9 +14,14 @@ pub struct PublicSignals {
     n: usize,
     l: usize,
     h: usize,
+    designated_mask: Option<u64>,
 }
 
 impl PublicSignals {
+    pub fn canonical_field(bytes: &Field) -> bool {
+        BigInt::from_bytes_be(Sign::Plus, bytes) < get_zkp_modulus()
+    }
+
     pub fn decode(
         config: &Configs,
         circuit: CircuitName,
@@ -42,18 +47,32 @@ impl PublicSignals {
             .chunks_exact(32)
             .map(|field| field.try_into().unwrap())
             .collect();
-        if fields
-            .iter()
-            .any(|field| BigInt::from_bytes_be(Sign::Plus, field) >= get_zkp_modulus())
-        {
+        if fields.iter().any(|field| !Self::canonical_field(field)) {
             return Err(invalid());
         }
+        let shape = config.committee.values();
+        let designated_mask = if circuit == CircuitName::ThresholdShareDecryption
+            && config.profile.supports_replacement(config.committee)
+        {
+            let field = &fields[8 + shape.h];
+            let mask = u64::from_be_bytes(field[24..].try_into().unwrap());
+            if field[..24] != [0; 24]
+                || mask >> shape.h != 0
+                || mask.count_ones() as usize != shape.threshold + 1
+            {
+                return Err(invalid());
+            }
+            Some(mask)
+        } else {
+            None
+        };
         let result = Self {
             circuit,
             fields,
             n: config.committee.values().n,
             l: config.threshold.moduli().len(),
             h: config.committee.values().h,
+            designated_mask,
         };
         if matches!(
             circuit,
@@ -90,14 +109,18 @@ impl PublicSignals {
             {
                 return Err(invalid());
             }
-            if circuit == CircuitName::ThresholdShareDecryption
-                && (!dealers[..=config.committee.values().threshold]
-                    .contains(&result.party_id().ok_or_else(invalid)?)
+            if circuit == CircuitName::ThresholdShareDecryption {
+                let slot = dealers
+                    .binary_search(&result.party_id().ok_or_else(invalid)?)
+                    .map_err(|_| invalid())?;
+                let mask = designated_mask.unwrap_or((1 << (shape.threshold + 1)) - 1);
+                if mask & (1 << slot) == 0
                     || result.fields[3 + result.h..5 + result.h]
                         .iter()
-                        .any(|f| f[..16] != [0; 16]))
-            {
-                return Err(invalid());
+                        .any(|f| f[..16] != [0; 16])
+                {
+                    return Err(invalid());
+                }
             }
         }
         Ok(result)
@@ -158,8 +181,14 @@ impl PublicSignals {
             .collect::<Result<Vec<_>, _>>()?;
         let first = &rows[0];
         let roster = first.dealers().ok_or_else(invalid)?;
-        for (row, owner) in rows.iter().zip(&roster) {
+        let mask = first.designated_mask.unwrap_or((1 << rows.len()) - 1);
+        let owners = roster
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0);
+        for (row, (_, owner)) in rows.iter().zip(owners) {
             if row.party_id() != Some(*owner)
+                || row.designated_mask != first.designated_mask
                 || row.binding() != first.binding()
                 || row.dealers().as_ref() != Some(&roster)
                 || row.decryption_domain() != first.decryption_domain()
@@ -172,6 +201,10 @@ impl PublicSignals {
         Ok(rows)
     }
 
+    pub fn designated_mask(&self) -> Option<u64> {
+        self.designated_mask
+    }
+
     pub fn decryption_domain(&self) -> Option<[u128; 2]> {
         (self.circuit == CircuitName::ThresholdShareDecryption).then(|| {
             [3 + self.h, 4 + self.h]
@@ -180,11 +213,13 @@ impl PublicSignals {
     }
 
     pub fn decryption_share_commitment(&self) -> Option<Field> {
-        (self.circuit == CircuitName::ThresholdShareDecryption).then(|| self.fields[8 + self.h])
+        (self.circuit == CircuitName::ThresholdShareDecryption)
+            .then(|| self.fields[self.fields.len() - 2])
     }
 
     pub fn c0_commitment(&self) -> Option<Field> {
-        (self.circuit == CircuitName::ThresholdShareDecryption).then(|| self.fields[9 + self.h])
+        (self.circuit == CircuitName::ThresholdShareDecryption)
+            .then(|| self.fields[self.fields.len() - 1])
     }
 
     pub fn identity_fields(&self) -> Option<[Field; 3]> {
@@ -348,6 +383,49 @@ mod tests {
     use super::*;
     use e3_committee::CiphernodesCommitteeSize;
     use e3_fhe_params::BfvProfile;
+
+    #[test]
+    fn masked_batch_requires_exact_roster_positions_and_one_shared_mask() {
+        for size in [
+            CiphernodesCommitteeSize::Small,
+            CiphernodesCommitteeSize::Medium,
+        ] {
+            let cfg = Configs::for_profile(BfvProfile::SyncDecX3Insecure64, size).unwrap();
+            let shape = size.values();
+            let mask = ((1u64 << (shape.threshold + 1)) - 1) << 1;
+            let index = 32 * (8 + shape.h);
+            let row = |position: usize, mask: u64| {
+                let mut row = vec![0; cfg.c6_public_fields() * 32];
+                for i in 0..shape.h {
+                    row[(3 + i) * 32 + 31] = (i + 2) as u8;
+                }
+                row[95] = (position + 2) as u8;
+                row[index + 24..index + 32].copy_from_slice(&mask.to_be_bytes());
+                row[index + 63] = 37;
+                row[index + 95] = 41;
+                row
+            };
+            let decode = |rows: &[Vec<u8>]| {
+                PublicSignals::decode_c6_batch(&cfg, rows.iter().map(Vec::as_slice))
+            };
+            let mut rows: Vec<_> = (1..=shape.threshold + 1)
+                .map(|pos| row(pos, mask))
+                .collect();
+            let decoded = decode(&rows).unwrap();
+            assert_eq!(decoded[0].designated_mask(), Some(mask));
+            assert_eq!(decoded[0].decryption_share_commitment().unwrap()[31], 37);
+            assert_eq!(decoded[0].c0_commitment().unwrap()[31], 41);
+            for other in [mask | 1, mask & !2, mask ^ 4 ^ (1 << shape.h), mask >> 1] {
+                rows[0] = row(1, other);
+                assert!(decode(&rows).is_err());
+            }
+            rows[0] = row(0, mask);
+            assert!(decode(&rows).is_err());
+            rows[0] = row(1, mask);
+            rows[0][index + 23] = 1;
+            assert!(decode(&rows).is_err());
+        }
+    }
 
     #[test]
     fn c6_requires_designated_owner_and_two_u128_domain_limbs() {

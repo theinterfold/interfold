@@ -193,8 +193,22 @@ impl CanonicalKeyProjection {
             return Ok(());
         }
         match event.get_data() {
-            InterfoldEventData::DecryptionshareCreated(share) => {
-                let id = &share.e3_id;
+            InterfoldEventData::CommitteeMemberExpelled(data)
+                if chain_fact && self.synchronized_request(&data.e3_id) =>
+            {
+                self.keys
+                    .remember_synchronized_expulsion(&data.e3_id, data.node);
+            }
+            InterfoldEventData::DecryptionshareCreated(e3_events::DecryptionshareCreated {
+                e3_id: id,
+                ..
+            })
+            | InterfoldEventData::SynchronizedDecryptionMessage(
+                e3_events::SynchronizedDecryptionMessage {
+                    vote: e3_events::DecryptionVote { e3_id: id, .. },
+                    ..
+                },
+            ) => {
                 if event.aggregate_id() != AggregateId::from_chain_id(Some(id.chain_id())) {
                     return Ok(());
                 }
@@ -316,6 +330,23 @@ impl CanonicalKeyProjection {
                             },
                         )?;
                     }
+                }
+            }
+            InterfoldEventData::EvmLogObserved(log)
+                if chain_fact
+                    && log.contract == "CiphernodeRegistry"
+                    && log.event_name == "SynchronizedDecryptionAttemptAuthorized" =>
+            {
+                if let Err(error) = self.record_synchronized_attempt(event, log) {
+                    // A missing or conflicting confirmed transition also invalidates the
+                    // previous live authorization. Fence workers before fanout and shutdown.
+                    if let Some(bus) = &self.bus {
+                        if let Some(id) = &log.e3_id {
+                            self.keys.retire_synchronized_output(id);
+                        }
+                        bus.fail_event_pipeline(format!("canonical key projection: {error:#}"));
+                    }
+                    return Err(error);
                 }
             }
             InterfoldEventData::EvmLogObserved(log)

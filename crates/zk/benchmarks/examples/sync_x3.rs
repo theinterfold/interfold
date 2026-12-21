@@ -47,6 +47,9 @@ enum Action {
 struct Options {
     #[arg(long, default_value = "micro")]
     committee: CiphernodesCommitteeSize,
+    /// Skip H position zero to exercise the first non-prefix replacement set.
+    #[arg(long)]
+    replacement: bool,
     #[arg(value_enum)]
     action: Action,
     profile: BfvProfile,
@@ -235,11 +238,18 @@ fn request_pins(root: &Path, prover: &ZkProver, cfg: &Configs, output: &Path) ->
 
 fn main() -> Result<()> {
     let Options {
+        replacement,
         action,
         profile,
         committee,
         directory,
     } = Options::parse();
+    ensure!(
+        !replacement
+            || (profile.supports_replacement(committee)
+                && matches!(action, Action::Prove | Action::Verify)),
+        "expected a masked proof run"
+    );
     if committee == CiphernodesCommitteeSize::Small
         && profile.threshold_preset() == BfvPreset::SecureThreshold8192
     {
@@ -285,53 +295,62 @@ fn main() -> Result<()> {
     ensure!(
         matches!(
             committee,
-            CiphernodesCommitteeSize::Micro | CiphernodesCommitteeSize::Small
+            CiphernodesCommitteeSize::Micro
+                | CiphernodesCommitteeSize::Small
+                | CiphernodesCommitteeSize::Medium
         ),
-        "offline proof exports require Micro or Small"
+        "offline proof exports require Micro, Small or Medium"
     );
     let roster = candidate_roster(committee)?;
-    let owners = &roster[..=committee.values().threshold];
+    let first = usize::from(replacement);
+    let owners = &roster[first..=first + committee.values().threshold];
     if action == Action::Prove {
         fs::create_dir(&directory).context("prove requires a new public output directory")?;
     } else {
         ensure!(directory.is_dir(), "missing public proof export");
     }
-    // Secure Small's legacy C6 exceeds bb's 25-round shape. Its degree-64 sibling has the
-    // same public width and outer, and a real historical legacy key for a substitution control.
+    // Medium has no legacy graph. Small's masked graph changes both C7 and the outer.
     let legacy_profile = match (committee, profile.threshold_preset()) {
         (CiphernodesCommitteeSize::Micro, BfvPreset::SecureThreshold8192) => {
             BfvProfile::SyncDecSecure8192
         }
         _ => BfvProfile::SyncDecInsecure64,
     };
-    let manifest: Value = serde_json::from_slice(&fs::read(
-        root.join("circuits/qualification")
-            .join(legacy_profile.name())
-            .join(committee.as_str())
-            .join("manifest.json"),
-    )?)?;
-    ensure!(
-        manifest["nargo"] == noir
-            && manifest["bb"] == backend.config.required_bb_version
-            && manifest["formatVersion"] == 1
-            && manifest["scope"] == "decryption-only"
-            && manifest["admissionEnabled"] == false
-            && manifest["profile"] == legacy_profile.name()
-            && manifest["committee"] == committee.as_str()
-            && manifest["cryptoConfigId"]
-                == legacy_profile
-                    .definition_crypto_config_id(committee)?
-                    .to_string(),
-        "mismatched legacy comparison manifest or toolchain"
-    );
     let lib = StagedSources::new(root, committee, profile)?;
     let c6 = Circuit::compile(&lib, &prover, C6)?;
-    let legacy_c6 = c6.check_legacy_pin(&manifest, false)?;
     let c7 = Circuit::compile(&lib, &prover, C7)?;
-    c7.check_legacy_pin(
-        &manifest,
-        legacy_profile.threshold_preset() == profile.threshold_preset(),
-    )?;
+    let outer = Circuit::compile(&lib, &prover, Outer)?;
+    let legacy_c6 = if committee != CiphernodesCommitteeSize::Medium {
+        let manifest: Value = serde_json::from_slice(&fs::read(
+            root.join("circuits/qualification")
+                .join(legacy_profile.name())
+                .join(committee.as_str())
+                .join("manifest.json"),
+        )?)?;
+        ensure!(
+            manifest["nargo"] == noir
+                && manifest["bb"] == backend.config.required_bb_version
+                && manifest["formatVersion"] == 1
+                && manifest["scope"] == "decryption-only"
+                && manifest["admissionEnabled"] == false
+                && manifest["profile"] == legacy_profile.name()
+                && manifest["committee"] == committee.as_str()
+                && manifest["cryptoConfigId"]
+                    == legacy_profile
+                        .definition_crypto_config_id(committee)?
+                        .to_string(),
+            "mismatched legacy comparison manifest or toolchain"
+        );
+        let unchanged_layout = !profile.supports_replacement(committee);
+        c7.check_legacy_pin(
+            &manifest,
+            unchanged_layout && legacy_profile.threshold_preset() == profile.threshold_preset(),
+        )?;
+        outer.check_legacy_pin(&manifest, unchanged_layout)?;
+        Some(c6.check_legacy_pin(&manifest, false)?)
+    } else {
+        None
+    };
     if profile.is_sync_x3() {
         let pins = X3RequestPins::for_profile(profile, committee)?.children;
         ensure!(
@@ -339,8 +358,6 @@ fn main() -> Result<()> {
             "wrong request child keys"
         );
     }
-    let outer = Circuit::compile(&lib, &prover, Outer)?;
-    outer.check_legacy_pin(&manifest, true)?;
     let owner_path = |id| directory.join(format!("c6-owner-{id}.json"));
     let c7_path = directory.join("c7.json");
     let outer_path = directory.join("outer.json");
@@ -351,7 +368,11 @@ fn main() -> Result<()> {
             .arg(&c6.compiled))?;
         fs::write(directory.join("c6-gates.json"), gates)?;
         fs::write(directory.join("decryption_aggregator.vk"), &outer.key)?;
-        let sample = Sample::candidate_x3(&cfg)?;
+        let sample = if replacement {
+            Sample::replacement(&cfg)?
+        } else {
+            Sample::candidate_x3(&cfg)?
+        };
         fs::write(
             directory.join("authority.json"),
             serde_json::to_vec_pretty(&sample.public_authority())?,
@@ -375,19 +396,28 @@ fn main() -> Result<()> {
         (aggregate, root_proof)
     } else {
         let archived = "archived";
-        e3_zk_build::stage_archived_c6_vk(
-            root,
-            legacy_profile,
-            committee,
-            legacy_c6,
-            &prover.circuits_dir(C6.synchronized_variant().unwrap(), archived),
-        )?;
+        if let Some(legacy_c6) = legacy_c6 {
+            e3_zk_build::stage_archived_c6_vk(
+                root,
+                legacy_profile,
+                committee,
+                legacy_c6,
+                &prover.circuits_dir(C6.synchronized_variant().unwrap(), archived),
+            )?;
+        }
         for &owner in owners {
             let proof = read_proof(&prover, &owner_path(owner), C6)?;
-            ensure!(
-                !prover.verify_proof(&proof, "archived-rejection", owner.into(), archived)?,
-                "archived C6 accepted owner {owner}"
-            );
+            if legacy_c6.is_some() {
+                let old = Configs::for_offline_candidate(legacy_profile, committee)?;
+                // bb aborts on a mismatched public width, which is not an invalid-proof verdict.
+                // Exercise the archived decoder first and the VK when the shapes agree.
+                let rejected = if old.c6_public_fields() != cfg.c6_public_fields() {
+                    PublicSignals::decode(&old, C6, &proof.public_signals).is_err()
+                } else {
+                    !prover.verify_proof(&proof, "archived-rejection", owner.into(), archived)?
+                };
+                ensure!(rejected, "archived C6 accepted owner {owner}");
+            }
             partials.push(proof);
         }
         (
@@ -398,6 +428,10 @@ fn main() -> Result<()> {
     let (rows, message) = PublicSignals::decode_c7(&cfg, &aggregate.public_signals)?;
     ensure!(
         rows[0].dealers().as_deref() == Some(roster)
+            && rows
+                .iter()
+                .map(|r| r.party_id())
+                .eq(owners.iter().copied().map(Some))
             && message[0] == 37
             && message[1..].iter().all(|&x| x == 0),
         "wrong roster or plaintext"
