@@ -47,6 +47,10 @@ const MOVED_PAGES = {
   '/tutorials/manage-tickets': '/operate/manage-tickets',
   '/tutorials/operator-troubleshooting': '/operate/troubleshooting',
   '/requirements': '/operate/requirements',
+  '/running': '/operate/running',
+  '/registration': '/operate/registration',
+  '/exits-and-slashing': '/operate/exits-and-slashing',
+  '/tickets-and-sortition': '/operate/tickets-and-sortition',
   '/ciphernode-operators': '/operate',
   '/ciphernode-operators/:page': '/operate/:page',
 }

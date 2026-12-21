@@ -86,6 +86,9 @@ export default {
     const {
       frontMatter: { title, description },
     } = useConfig()
+    // Static page paths exclude query strings and fragments, including blog referrals.
+    const { pathname } = useRouter()
+    const canonical = pathname === '/404' ? undefined : `https://docs.theinterfold.com${pathname}`
     return (
       <>
         <title>{title ? title : 'The Interfold'}</title>
@@ -99,8 +102,9 @@ export default {
           }
         />
 
+        {canonical && <link rel='canonical' href={canonical} />}
         <meta property='og:type' content='website' />
-        <meta property='og:url' content='https://docs.theinterfold.com' />
+        {canonical && <meta property='og:url' content={canonical} />}
         <meta property='og:title' content={title ? title : 'The Interfold'} />
         <meta
           property='og:description'
@@ -113,7 +117,7 @@ export default {
         <meta property='og:image' content='https://docs.theinterfold.com/interfold-meta.jpg' />
 
         <meta property='twitter:card' content='summary_large_image' />
-        <meta property='twitter:url' content='https://docs.theinterfold.com' />
+        {canonical && <meta property='twitter:url' content={canonical} />}
         <meta property='twitter:title' content={title ? title : 'The Interfold'} />
         <meta
           property='twitter:description'
