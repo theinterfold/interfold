@@ -21,10 +21,14 @@ async function setup() {
   return createRequest(false);
 }
 
-async function createRequest(inputClosesFirst: boolean) {
+async function createRequest(
+  inputClosesFirst: boolean,
+  size: "minimum" | "micro" = "minimum",
+) {
+  const [n, h] = size === "minimum" ? ([3, 2] as const) : ([9, 5] as const);
   const { cryptoConfigId: config, dkg } = JSON.parse(
     readFileSync(
-      "../../circuits/experiments/sync-prf-x3/request-pins/minimum.json",
+      `../../circuits/experiments/sync-prf-x3/request-pins/${size}.json`,
       "utf8",
     ),
   );
@@ -63,12 +67,12 @@ async function createRequest(inputClosesFirst: boolean) {
   const reg = await registry.getAddress();
   const wrapper = await ethers.deployContract(
     "SynchronizedC4PublicationVerifier",
-    [await mock.getAddress(), req, config, dkg.tree, dkg.c5, 3, 2, reg, 60],
+    [await mock.getAddress(), req, config, dkg.tree, dkg.c5, n, h, reg, 60],
   );
   const address = await wrapper.getAddress();
   const { chainId } = await ethers.provider.getNetwork();
   const id = (1n << 200n) + 2630n;
-  const owners = Array.from({ length: 3 }, () =>
+  const owners = Array.from({ length: n }, () =>
     ethers.Wallet.createRandom(),
   ).sort((a, b) =>
     a.address.toLowerCase().localeCompare(b.address.toLowerCase()),
@@ -170,7 +174,10 @@ async function createRequest(inputClosesFirst: boolean) {
   await wrapper.advanceRoster(
     id,
     ethers.ZeroHash,
-    proposal(ethers.ZeroHash, initial),
+    proposal(
+      ethers.ZeroHash,
+      Array.from({ length: h }, (_, i) => i),
+    ),
   );
   const parent = await wrapper.currentRoster(id);
   const advance = (ids = replacement) =>
@@ -190,6 +197,20 @@ async function createRequest(inputClosesFirst: boolean) {
 }
 
 describe("C4 reserve authorization before publication", () => {
+  it("only bypasses grace for confirmed inactive members", async () => {
+    const { registry, id, nodes, advance, wrapper } = await createRequest(
+      false,
+      "micro",
+    );
+    await registry.exclude(id, nodes[1]!);
+    await expect(advance([0, 2, 3, 5, 6])).to.be.revertedWithCustomError(
+      wrapper,
+      "TooEarly",
+    );
+    await registry.exclude(id, nodes[4]!);
+    await expect(advance([0, 2, 3, 5, 6])).to.emit(wrapper, "C4RosterAccepted");
+  });
+
   it("orders competing successors, checks versions and permanently retires the removed owner", async () => {
     const { wrapper, id, parent, proposal, advance } =
       await networkHelpers.loadFixture(setup);

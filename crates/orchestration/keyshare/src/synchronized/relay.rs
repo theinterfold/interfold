@@ -39,7 +39,8 @@ pub struct C4Relay {
 }
 
 impl C4Relay {
-    /// One attempt. A refusal drops a slot for this attempt only; it is never an accusation.
+    /// Retry a missed successor approval before dropping a slot for this attempt only.
+    /// A refusal is never an accusation.
     /// A later attempt always starts at a fresh head, including after an ambiguous RPC result.
     pub(crate) async fn attempt(&self, proposer: Recipient<ProposeC4>) -> Result<()> {
         let (window, progress) = self.io.observe().await?;
@@ -50,6 +51,7 @@ impl C4Relay {
             unavailable: BTreeSet::new(),
         };
         let timeout = Duration::from_secs(30);
+        let mut retried = BTreeSet::new();
         loop {
             let Some(proposal) = proposer.send(request.clone()).timeout(timeout).await?? else {
                 return Ok(());
@@ -59,16 +61,17 @@ impl C4Relay {
                 let id = dealer.party_id;
                 let ask = self.io.approve(id, proposal.clone());
                 let Ok(Ok(signature)) = actix::clock::timeout(timeout, ask).await else {
-                    ensure!(
-                        request.unavailable.insert(id),
-                        "repeated unavailable C4 dealer"
-                    );
+                    if !proposal.parent.is_zero() && retried.insert(id) {
+                        actix::clock::sleep(self.retry).await;
+                    } else {
+                        ensure!(
+                            request.unavailable.insert(id),
+                            "repeated unavailable C4 dealer"
+                        );
+                    }
                     break;
                 };
                 approvals.push(signature);
-            }
-            if approvals.len() != proposal.dealers.len() {
-                continue;
             }
             // A delayed C4, recipient or last consent can end the stall during collection.
             let (head, progress) = self.io.observe().await?;
@@ -80,6 +83,9 @@ impl C4Relay {
             }
             request.window = head;
             request.progress = progress;
+            if approvals.len() != proposal.dealers.len() {
+                continue;
+            }
             if proposer.send(request).timeout(timeout).await??.as_ref() == Some(&proposal) {
                 self.io.submit(proposal, approvals).await?;
             }

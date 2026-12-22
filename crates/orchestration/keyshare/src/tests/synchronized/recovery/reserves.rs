@@ -141,7 +141,7 @@ impl Authority {
                 id.clone(),
                 SynchronizedDkgSelection {
                     params_profile: setup.config.profile,
-                    committee_size: COMMITTEE,
+                    committee_size: setup.config.committee,
                     interfold_address: setup.interfold,
                     committee,
                 },
@@ -424,6 +424,146 @@ fn propose(window: C4Window) -> ProposeC4 {
     }
 }
 
+#[actix::test]
+async fn c4_reserve_small_keeps_incumbents_through_late_ready_and_a_missed_approval() -> Result<()>
+{
+    let size = CiphernodesCommitteeSize::Small;
+    let setup = Setup::for_committee(
+        vec![cipher(0).await?; size.values().n],
+        Address::repeat_byte(1),
+        PROFILE,
+        size,
+    )?;
+    let id = &setup.selected[0].e3_id;
+    let dir = tempfile::tempdir()?;
+    let authority = Authority::new(&setup, None, dir.path()).await?;
+    let keys = &authority.keys;
+    // 0 and 1 report after 2..16 have started. Only 2 is missing a recipient setup.
+    let first = C4Proposal {
+        parent: B256::ZERO,
+        deadline: authority.deadline,
+        dealers: signed_roster(&setup, &(2..16).collect())?.dealers,
+    };
+    let parent = keys.c4_approval_digest(id, &first)?;
+    keys.remember_c4_round(
+        id.clone(),
+        Address::repeat_byte(4),
+        first,
+        parent,
+        now_unix_secs(),
+    )?;
+    let (mut actor, _, _, _) = build_actor(
+        id,
+        KeyshareState::ReadyForDecryption(ready_for_c4_test()),
+        7200,
+        7200,
+        &[],
+    )
+    .await?;
+    actor.params_profile = PROFILE;
+    actor.interfold_address = setup.interfold;
+    actor.signer = setup.signers[0].clone();
+    actor.effects_enabled = true;
+    actor.state.try_mutate_without_context(|mut s| {
+        s.threshold_m = size.values().threshold as u64;
+        s.threshold_n = size.values().n as u64;
+        Ok(s)
+    })?;
+    let all = signed_roster(&setup, &(0..19).collect())?.dealers;
+    actor.recovery.try_mutate_without_context(|mut r| {
+        r.ciphernode_selected = Some(TypedEvent::new(setup.selected[0].clone(), test_ec(0)));
+        for party in 0..19 {
+            r.ready_by_party.insert(
+                party,
+                DkgCoordination::sign(
+                    id.clone(),
+                    setup.interfold,
+                    party,
+                    DkgCoordinationKind::Ready,
+                    all.clone(),
+                    &setup.signers[party as usize],
+                )?,
+            );
+        }
+        Ok(r)
+    })?;
+    let actor = actor.with_canonical_keys(keys.clone()).start();
+    let mut request = propose(authority.window(id).await?);
+    request.progress = Some(C4Progress {
+        parent,
+        recipients: (3..16).collect(),
+        consents: BTreeSet::new(),
+    });
+    let expected = signed_roster(&setup, &std::iter::once(0).chain(3..16).collect())?.dealers;
+    let chosen = actor
+        .send(request.clone())
+        .await??
+        .context("no successor")?;
+
+    struct Relay {
+        request: ProposeC4,
+        signers: Vec<PrivateKeySigner>,
+        asked: std::sync::Mutex<Vec<u64>>,
+        submitted: std::sync::Mutex<Option<C4Proposal>>,
+    }
+    #[async_trait::async_trait(?Send)]
+    impl C4RelayIo for Relay {
+        async fn observe(&self) -> Result<(C4Window, Option<C4Progress>)> {
+            Ok((self.request.window, self.request.progress.clone()))
+        }
+        async fn approve(&self, party: u64, _: C4Proposal) -> Result<Signature> {
+            use alloy::signers::SignerSync;
+            let mut asked = self.asked.lock().unwrap();
+            let first = !asked.contains(&party);
+            asked.push(party);
+            ensure!(party != 3 || !first, "transient approval failure");
+            Ok(self.signers[party as usize].sign_hash_sync(&B256::ZERO)?)
+        }
+        async fn submit(&self, proposal: C4Proposal, _: Vec<Signature>) -> Result<()> {
+            *self.submitted.lock().unwrap() = Some(proposal);
+            Ok(())
+        }
+    }
+    let io = Arc::new(Relay {
+        request,
+        signers: setup.signers,
+        asked: Default::default(),
+        submitted: Default::default(),
+    });
+    C4Relay {
+        io: io.clone(),
+        retry: Duration::from_millis(1),
+    }
+    .attempt(actor.clone().recipient())
+    .await?;
+    let submitted = io
+        .submitted
+        .lock()
+        .unwrap()
+        .take()
+        .context("lost proposal")?;
+    let ids = |dealers: &[DkgDealer]| dealers.iter().map(|d| d.party_id).collect::<Vec<_>>();
+    let wanted = ids(&expected);
+    assert_eq!(
+        (ids(&chosen.dealers), ids(&submitted.dealers)),
+        (wanted.clone(), wanted)
+    );
+    assert_eq!(submitted, chosen);
+
+    // Before grace, a second unavailable member cannot ride along with an expulsion.
+    let mut expelled = expulsion_of(id, 2);
+    expelled.node = io.signers[2].address();
+    actor
+        .send(keyshare_event(expelled, 1, EventSource::Local))
+        .await?;
+    let mut early = io.request.clone();
+    early.window.timestamp -= 1;
+    ensure!(actor.send(early.clone()).await?? == Some(chosen));
+    early.unavailable.insert(3);
+    ensure!(actor.send(early).await??.is_none());
+    Ok(())
+}
+
 // The same actor dispatch and causation as the live C2/C3 path. In the proof campaign every
 // input was independently proved and verified by dealer_artifacts before this verdict.
 async fn ready(
@@ -523,12 +663,39 @@ fn response(setup: &Setup, owner: usize, request: ComputeRequest) -> Result<Comp
     ))
 }
 
+struct FailFirstFlush {
+    store: DataStore,
+    attempts: usize,
+    observed: mpsc::UnboundedSender<usize>,
+}
+
+impl Actor for FailFirstFlush {
+    type Context = actix::Context<Self>;
+}
+
+impl Handler<e3_events::Flush> for FailFirstFlush {
+    type Result = actix::ResponseFuture<Result<()>>;
+
+    fn handle(&mut self, _: e3_events::Flush, _: &mut Self::Context) -> Self::Result {
+        self.attempts += 1;
+        let attempt = self.attempts;
+        let observed = self.observed.clone();
+        let store = self.store.clone();
+        Box::pin(async move {
+            let _ = observed.send(attempt);
+            ensure!(attempt != 1, "injected C4 authority flush failure");
+            store.flush_sync().await
+        })
+    }
+}
+
 async fn open_nodes(
     setup: &Setup,
     directory: &Path,
     keys: &CanonicalPublicKeys,
     rt: &DecryptionRuntime,
     seed: Option<&Artifacts>,
+    mut fail_flush: Option<mpsc::UnboundedSender<usize>>,
 ) -> Result<Online> {
     let mut nodes = Online::new();
     for owner in 0..3 {
@@ -536,14 +703,54 @@ async fn open_nodes(
             continue;
         }
         let (bus, history) = test_bus();
-        let store =
+        let mut store =
             DataStore::from_sled_store(&SledStore::new(&bus, &directory.join(owner.to_string()))?);
+        if let Some(observed) = fail_flush.take() {
+            let flush = FailFirstFlush {
+                store: store.clone(),
+                attempts: 0,
+                observed,
+            }
+            .start();
+            store = store.with_flush_recipient(flush.recipient());
+        }
         nodes.insert(
             owner,
             Node::from_store(store, bus, history, owner, setup, seed, Some((keys, rt))).await?,
         );
     }
     Ok(nodes)
+}
+
+// Simulate the reserve's local proof notifications lagging behind the initial
+// roster. Its signed outgoing shares have already reached the other recipients.
+#[derive(Message)]
+#[rtype(result = "Result<(SignedProofPayload, SignedProofPayload)>")]
+struct DelayReserveProofs;
+
+impl Handler<DelayReserveProofs> for ThresholdKeyshare {
+    type Result = Result<(SignedProofPayload, SignedProofPayload)>;
+
+    fn handle(&mut self, _: DelayReserveProofs, _: &mut Self::Context) -> Self::Result {
+        let mut delayed = None;
+        self.state.try_mutate_without_context(|mut s| {
+            let KeyshareState::AggregatingDecryptionKey(current) = &mut s.state else {
+                anyhow::bail!("already started C4");
+            };
+            delayed = Some((
+                current
+                    .signed_pk_generation_proof
+                    .take()
+                    .context("missing C1")?,
+                current
+                    .signed_sk_share_encryption_proofs
+                    .pop()
+                    .context("missing C3")?,
+            ));
+            Ok(s)
+        })?;
+        delayed.context("no delayed proofs")
+    }
 }
 
 async fn replace(
@@ -559,7 +766,8 @@ async fn replace(
     let start = Instant::now();
     setup.frozen_dkg_deadline = Some(authority.deadline);
     let inputs = artifacts(&mut setup, prover).await?;
-    let mut nodes = open_nodes(&setup, directory, &authority.keys, &rt, Some(&inputs)).await?;
+    let mut nodes =
+        open_nodes(&setup, directory, &authority.keys, &rt, Some(&inputs), None).await?;
     let mut reports = vec![];
     for (&owner, node) in &nodes {
         reports.push(ready(node, owner, &inputs, &id).await?);
@@ -616,9 +824,23 @@ async fn replace(
     authority
         .advance(&id, &nodes, 0, first.clone(), None)
         .await?;
+    let (c1, c3) = nodes[&2].actor.send(DelayReserveProofs).await??;
     let mut parent = vec![];
     for (&owner, node) in &nodes {
         let request = compute(node, 50, authority.history.last()).await?;
+        if owner == 2 {
+            node.actor
+                .send(keyshare_event(
+                    PkGenerationProofSigned {
+                        e3_id: id.clone(),
+                        party_id: 2,
+                        signed_proof: c1.clone(),
+                    },
+                    50,
+                    EventSource::Local,
+                ))
+                .await?;
+        }
         let result = response(&setup, owner, request)?;
         node.actor
             .send(TypedEvent::new(result.clone(), test_ec(51)))
@@ -713,6 +935,33 @@ async fn replace(
         .await??
         .context("no replacement")?;
     ensure!(next.dealers == signed_roster(&setup, &DEALERS.into())?.dealers);
+    {
+        let reserve = &nodes[&2].actor;
+        ensure!(reserve.send(ApproveC4(next.clone())).await?.is_err());
+        let row = DkgProofSigned {
+            e3_id: id.clone(),
+            party_id: 2,
+            signed_proof: c3,
+        };
+        reserve
+            .send(keyshare_event(row.clone(), 53, EventSource::Net))
+            .await?;
+        ensure!(reserve.send(ApproveC4(next.clone())).await?.is_err());
+        let mut wrong = row.clone();
+        wrong.signed_proof =
+            SignedProofPayload::sign(row.signed_proof.payload.clone(), &setup.signers[0])?;
+        reserve
+            .send(keyshare_event(wrong, 54, EventSource::Local))
+            .await?;
+        ensure!(reserve.send(ApproveC4(next.clone())).await?.is_err());
+        reserve
+            .send(keyshare_event(row, 55, EventSource::Local))
+            .await?;
+        reserve
+            .send(ApproveC4(next.clone()))
+            .await?
+            .context("reserve lost its late local C1/C3")?;
+    }
     let mut mixed = next.clone();
     mixed.dealers[1].contribution_hash[0] ^= 1;
     ensure!(nodes[&2].actor.send(ApproveC4(mixed)).await?.is_err());
@@ -811,7 +1060,19 @@ async fn replace(
         ensure!(cold.c4_round(&id) == authority.keys.c4_round(&id));
         authority.keys = cold;
     }
-    let nodes = open_nodes(&setup, directory, &authority.keys, &rt, None).await?;
+    // On the first reopen of the local scenario, lose the authority flush on 0.
+    // No new input follows EffectsEnabled to wake the interrupted calculation.
+    let (tx, mut flushes) = mpsc::unbounded_channel();
+    let inject = authority.chain.is_none();
+    let nodes = open_nodes(
+        &setup,
+        directory,
+        &authority.keys,
+        &rt,
+        None,
+        inject.then_some(tx),
+    )
+    .await?;
     // Only 0 dispatched successor work before the restart. Check the exclusive record
     // before either actor can redrive the transition from the confirmed history.
     for (&owner, node) in &nodes {
@@ -831,7 +1092,15 @@ async fn replace(
     let mut fresh = vec![];
     for owner in [0, 2] {
         let node = &nodes[&owner];
-        let request = compute(node, 70, None).await?;
+        let request = compute(node, 70, None)
+            .await
+            .context("C4 did not resume after restart")?;
+        if inject && owner == 0 {
+            ensure!(
+                flushes.try_recv()? == 1 && flushes.try_recv()? == 2,
+                "dispatched before retrying the flush"
+            );
+        }
         node.actor
             .send(TypedEvent::new(parent[owner].0.clone(), test_ec(71)))
             .await?;
@@ -936,7 +1205,7 @@ async fn replace(
     // Crash after dispatch. On node 0 the verdict is in the replay suffix; on node 2 it
     // arrives live. Replaying a verdict consumes its delivery ID even before effects start.
     stop(nodes.into_values().collect()).await?;
-    let nodes = open_nodes(&setup, directory, &authority.keys, &rt, None).await?;
+    let nodes = open_nodes(&setup, directory, &authority.keys, &rt, None, None).await?;
     for (owner, peer, local, other) in [(0, &fresh[1], &a, &b), (2, &fresh[0], &b, &a)] {
         let node = &nodes[&owner];
         ensure!(
@@ -1133,7 +1402,7 @@ async fn replace(
                 == Some(publication.public_key.to_bytes().as_slice())
         );
         ensure!(confirmed.c4_approval_digest(&id, &next).is_err());
-        let nodes = open_nodes(&setup, directory, &confirmed, &rt, None).await?;
+        let nodes = open_nodes(&setup, directory, &confirmed, &rt, None, None).await?;
         for owner in [0, 2] {
             nodes[&owner]
                 .actor

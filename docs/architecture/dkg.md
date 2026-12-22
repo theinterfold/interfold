@@ -341,10 +341,13 @@ original cutoff (the earlier of DKG deadline and input close). This approval is 
 publication consent. It attests to local checks; the wrapper cannot observe peer delivery. For the
 initial roster the parent is zero. For a successor:
 
-- The relay checks for missing C4, then recipient setup, then consent. It rechecks progress and the
-  chain head after collecting approvals. Silence can trigger a proposal after the wrapper's fixed
-  grace period from acceptance. It carries no penalty. The wrapper enforces elapsed time; it cannot
-  prove a stall. Removing an inactive member permits earlier advancement.
+- The relay checks for missing C4, then recipient setup, then consent. It tries the remaining
+  incumbents before reserves, so a late lower-ID reserve cannot displace an incumbent when that set
+  can be completed. Signatures still follow full-N party order. The relay retries a missed successor
+  approval once per member and rechecks progress and the chain head before submission.
+- Before the fixed grace period elapses, **every** removed member must be inactive in the registry.
+  After grace, silence can trigger a proposal without penalty. The wrapper enforces elapsed time; it
+  cannot prove a stall.
 - The first valid child in chain order wins. Retained members keep their versions. Every change
   permanently retires at least one member, so there are at most `1 + N − H` rosters. A partition can
   waste reserves. With no eligible successor the current H can still finish until the original
@@ -355,12 +358,16 @@ initial roster the parent is zero. For a successor:
   advance or publication for a different H stops both replay and live ingestion. A reorg across the
   assumed confirmation boundary requires operator reconciliation.
 
-Before native dispatch, keyshare flushes the confirmed digest in an exclusive per-round store. It
-rechecks its C0 key, sealed generation and dealer plan, signed C1–C3, received transport and
-original verification dispatch. These contributions retain their exact successful bytes. A reserve
-may send its signed C1 contribution and dealer join only once. The collectors retain authenticated
-candidates by full-N slot, even after the initial plan completes. Only the new plan's H can enter
-its proofs, after rechecking the native commitments and C2 provenance.
+Before native dispatch, keyshare flushes the confirmed digest in an exclusive per-round store. An
+interrupted start retries with backoff while the request is open, reloading confirmed authority on
+each attempt. Keyshare rechecks its C0 key, sealed generation and dealer plan, received transport
+and original verification dispatch. A proposed member needs all its signed C1–C3 proofs. A reserve
+outside the current H can still record delayed local C1 and ordered C3 rows in empty slots of its
+original plan. The signed C2 root and completed rows stay fixed.
+
+A reserve may send its signed C1 contribution and dealer join only once. The collectors retain
+authenticated candidates by full-N slot, even after the initial plan completes. Only the new plan's
+H can enter its proofs, after rechecking the native commitments and C2 provenance.
 
 A new H requires fresh C4 and recipient proofs, summed SK and directed-key bundle commitments,
 dealer batch, C5, publication proof and every H consent. Equal C4 verdicts from different dispatches

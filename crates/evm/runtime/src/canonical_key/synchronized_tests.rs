@@ -473,6 +473,11 @@ async fn c4_history_requires_the_frozen_emitter_and_an_unbroken_parent_chain() -
     for (first, fact, reason) in [
         (None, successor.get_data().clone(), "missing C4 history"),
         (
+            None,
+            observed(&parent, other).get_data().clone(),
+            "C4 acceptance differs from frozen context",
+        ),
+        (
             Some(f.proof()),
             f.authority().into(),
             "publication differs from confirmed C4 roster",
@@ -483,20 +488,42 @@ async fn c4_history_requires_the_frozen_emitter_and_an_unbroken_parent_chain() -
             "publication differs from confirmed C4 roster",
         ),
     ] {
-        let system = EventSystem::new().with_fresh_bus().with_aggregate_config(
-            e3_events::AggregateConfig::new(HashMap::from([(AggregateId::new(1), Duration::ZERO)])),
-        );
+        let directory = tempfile::tempdir()?;
+        let aggregate = AggregateId::new(1);
+        let system =
+            EventSystem::persisted(directory.path().join("log"), directory.path().join("db"))
+                .with_fresh_bus()
+                .with_aggregate_config(e3_events::AggregateConfig::new(HashMap::from([(
+                    aggregate,
+                    Duration::ZERO,
+                )])));
+        let store = system.store()?;
         let mut failure = system.failure_receiver();
         let bus = system.handle()?.enable("incomplete-c4");
         let (keys, mut live) = open()?;
+        let (_, mut cold) = open()?;
         if let Some(first) = first {
-            live.observe(&initial)?;
-            live.observe(&event(first, EventSource::Evm, Some(4)))?;
+            let first = event(first, EventSource::Evm, Some(4));
+            for projection in [&mut live, &mut cold] {
+                projection.observe(&initial)?;
+                projection.observe(&first)?;
+            }
         }
         let before = keys.c4_round(id);
         live.attach(&bus).await?;
         let subscribers = bus.history();
         bus.publish_from_remote(fact, 1, Some(4), EventSource::Evm)?;
+        // Already admitted before the fault is processed. Its receipt releases capacity;
+        // only a subscriber delivery can justify advancing the snapshot cursor.
+        bus.publish_from_remote(
+            E3Requested {
+                e3_id: E3id::new("91", 1),
+                ..f.request.clone()
+            },
+            2,
+            Some(5),
+            EventSource::Evm,
+        )?;
         actix::clock::timeout(Duration::from_secs(2), failure.changed()).await??;
         assert!(failure.borrow().as_ref().unwrap().contains(reason));
         assert_eq!(keys.c4_round(id), before);
@@ -519,6 +546,27 @@ async fn c4_history_requires_the_frozen_emitter_and_an_unbroken_parent_chain() -
         assert!(error.to_string().contains(reason));
         assert_eq!(keys.c4_round(id), before);
         bus.publish_shutdown_and_wait().await?;
+        system
+            .buffer()?
+            .send(e3_events::FlushPendingSnapshots)
+            .await??;
+        assert_eq!(
+            store
+                .scope(e3_events::StoreKeys::aggregate_seq(aggregate))
+                .read::<u64>()
+                .await?,
+            None,
+            "advanced the snapshot past undelivered work"
+        );
+        let error = cold
+            .recover(
+                &system.eventstore_reader()?.seq(),
+                &[aggregate],
+                HashSet::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(reason), "{error:#}");
         let delivered = subscribers.send(e3_events::GetEvents::new()).await?;
         assert!(
             matches!(delivered.as_slice(), [event] if matches!(event.get_data(), InterfoldEventData::Shutdown(_))),

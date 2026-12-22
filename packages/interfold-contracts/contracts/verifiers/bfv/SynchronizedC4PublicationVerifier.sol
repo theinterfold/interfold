@@ -109,21 +109,21 @@ contract SynchronizedC4PublicationVerifier is
         }
     }
 
-    function _inactive(
+    function _allInactive(
         uint256 e3Id,
         uint256 removed
     ) private view returns (bool) {
         for (uint256 i; removed != 0; ++i) {
             if (
                 (removed & 1) != 0 &&
-                !REGISTRY.isCommitteeMemberActive(
+                REGISTRY.isCommitteeMemberActive(
                     e3Id,
                     REGISTRY.canonicalCommitteeNodeAt(e3Id, i)
                 )
-            ) return true;
+            ) return false;
             removed >>= 1;
         }
-        return false;
+        return true;
     }
 
     struct Proposal {
@@ -173,8 +173,9 @@ contract SynchronizedC4PublicationVerifier is
             (active & round.retired) != 0
         ) revert InvalidRoster();
         uint256 removed = round.active & ~active;
-        if (block.timestamp < round.replaceAfter && !_inactive(e3Id, removed))
-            revert TooEarly();
+        if (
+            block.timestamp < round.replaceAfter && !_allInactive(e3Id, removed)
+        ) revert TooEarly();
         bytes32 digest = _digest(e3Id, deadline, parent, proposal);
         for (uint256 i; i < H; ++i) {
             uint256 id = proposal.dealers[i];

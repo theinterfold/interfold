@@ -480,6 +480,77 @@ async fn forged_c4_share_cannot_reserve_dealer_slot() -> Result<()> {
 }
 
 #[actix::test]
+async fn ss_c4_reordered_dispatches_deliver_one_keyshare() -> Result<()> {
+    let size = CiphernodesCommitteeSize::Micro;
+    let (h, mut actor) = AdmissionHarness::with_committee(false, size).await?;
+    let roster = BTreeSet::from([0, 1, 2, 3, 5]);
+    actor.state.try_mutate_without_context(|mut state| {
+        state.state = KeyshareState::ReadyForDecryption(ReadyForDecryption {
+            signed_pk_generation_proof: Some(signed_proof(&h.e3_id, 0, ProofType::C1PkGeneration)),
+            ..ready_for_c4_test()
+        });
+        state.honest_parties = Some(roster.clone());
+        state.dkg_roster_fixed = true;
+        Ok(state)
+    })?;
+    let actor = h.start(actor).await?;
+    let history = h.bus.history();
+
+    let parties = [1, 2, 3, 5];
+    let mut proofs = parties.map(|party| PartyShareDecryptionProofsToVerify {
+        sender_party_id: party,
+        signed_sk_decryption_proof: signed_proof(&h.e3_id, party, ProofType::C4aSkShareDecryption),
+        signed_e_sm_decryption_proofs: vec![signed_proof(
+            &h.e3_id,
+            party,
+            ProofType::C4bESmShareDecryption,
+        )],
+    });
+    // A rebuilt SS collector can iterate its HashMap in a different order.
+    for _ in 0..2 {
+        h.history.send(ResetHistory).await?;
+        h.bus.publish_without_context(ShareVerificationDispatched {
+            e3_id: h.e3_id.clone(),
+            kind: VerificationKind::DecryptionProofs,
+            share_proofs: vec![],
+            decryption_proofs: proofs.to_vec(),
+            pre_dishonest: BTreeSet::new(),
+            params_profile: BfvProfile::SsInsecure64,
+            committee_size: size,
+        })?;
+        h.verify_collected_shares(&parties).await?;
+        let dispatch = h
+            .event(|data| matches!(data, InterfoldEventData::ShareVerificationDispatched(_)))
+            .await?;
+        let saved = wait_for_record(&h.recovery, |r| {
+            r.decryption_verification_complete
+                .as_ref()
+                .is_some_and(|v| v.causation_id() == dispatch.event_id())
+        })
+        .await?;
+        let verdict = saved.decryption_verification_complete.unwrap().into_inner();
+        assert!(verdict.dishonest_parties.is_empty());
+        h.bus.publish(verdict, dispatch.get_ctx().clone())?;
+        proofs.reverse();
+    }
+    actor.send(Die).await?;
+    h.bus.flush_event_pipeline().await?;
+    let events = history.send(GetEvents::<InterfoldEvent>::new()).await?;
+    let count = |kind: EventType| {
+        events
+            .iter()
+            .filter(|e| e.event_type() == kind.as_str())
+            .count()
+    };
+    assert_eq!(count(EventType::ShareVerificationComplete), 2);
+    assert_eq!(count(EventType::KeyshareCreated), 1);
+    let state = h.state.read().await?.unwrap();
+    assert_eq!(state.honest_parties, Some(roster));
+    assert!(state.keyshare_published);
+    Ok(())
+}
+
+#[actix::test]
 async fn empty_precheck_batch_completes_and_accepts_growth_after_restart() -> Result<()> {
     for restart in [false, true] {
         let (h, actor) = AdmissionHarness::new(true).await?;

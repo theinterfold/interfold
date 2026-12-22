@@ -67,15 +67,22 @@ bounded disk-backed external merge runs with bounded file-descriptor fan-in. It 
 EventBus handler acceptance; unavailable/timed-out replay listeners fail recovery. This does not
 make every downstream asynchronous snapshot edge durable at each step.
 
-Snapshot admission precedes domain dedup even for source/forked buses. Delivery occurrence identity
-keeps equal EVM facts from different logs and equal local verdicts/errors from different causal
-dispatches deliverable, while redelivery of one occurrence remains idempotent. Do not collapse that
-identity into only payload equality when changing the event pipeline.
+Snapshot admission precedes domain dedup even for source/forked buses. Delivery identity keeps equal
+EVM facts from different logs and equal local verdicts/errors from different causes deliverable. For
+every `ShareVerificationComplete` kind, including SS, the bus pairs the payload ID with the
+causation ID. The verifier must preserve the dispatch context: distinct proof batches must have
+distinct dispatch IDs, and retries of a batch must reproduce its ordered inputs and ID. The verdict
+payload already includes the E3 and verification kind. This leaves logical IDs and durable encodings
+unchanged.
 
-For [C4 reserves](dkg.md#pre-publication-c4-reserves), a gap in confirmed authority is fatal. The
-key projection rejects the observation before acknowledging it. After infrastructure admission, the
-bus withholds that event and later events from domain subscribers, returns the error to replay and
-still delivers `Shutdown`. The durable log retains the rejected observation for reconciliation.
+For [C4 reserves](dkg.md#pre-publication-c4-reserves), a gap in confirmed authority stops the
+**whole node**. The key projection checks confirmed history before snapshot admission. If it rejects
+an advance or publication, the bus withholds that event and all queued work, including unrelated
+requests, from snapshots and domain subscribers. Admission closes, replay returns the error and
+`Shutdown` still reaches subscribers. Settling queued receipts releases capacity only. The durable
+log retains the rejected observation. Cold startup checks the full log and will fail again until the
+history or reader configuration is reconciled. Preserve the store and logs; skipping a row or
+resetting one request could leave workers using the previous roster.
 
 EventStore append/index/flush errors call `report_fatal_failure` and stop the store before dispatch.
 An event with no configured aggregate store sets the same failure signal without dispatch or

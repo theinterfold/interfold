@@ -186,27 +186,41 @@ impl<E: Event> EventBus<E> {
         listeners
     }
 
-    fn pre_fanout_recipients(&self) -> Vec<Recipient<E>> {
-        self.pre_fanout
-            .iter()
-            .map(|subscriber| subscriber.listener.clone())
-            .collect()
-    }
-
-    // A unit mailbox response acknowledges delivery even when the projection rejected the
-    // fact. Check after all acknowledgments and before deduplication on both delivery paths.
-    fn check_pre_fanout(&self, event: E) -> anyhow::Result<E> {
-        if let Some(reason) = self
-            .pre_fanout
-            .iter()
-            .find_map(|subscriber| subscriber.rejection.as_ref()?.get())
-        {
-            anyhow::ensure!(
-                event.event_type() == EventType::Shutdown.as_str(),
-                "{reason}"
-            );
+    // Opening a snapshot batch also records the replay cursor. Validate first so a rejected
+    // fact and any queued events behind it stay replayable, including on other aggregates.
+    fn admit(&self, event: E) -> impl std::future::Future<Output = anyhow::Result<E>> + 'static {
+        let mut projections = Vec::new();
+        let mut rejections = Vec::new();
+        let mut observers = Vec::new();
+        for subscriber in &self.pre_fanout {
+            if let Some(reason) = &subscriber.rejection {
+                projections.push(subscriber.listener.clone());
+                rejections.push(reason.clone());
+            } else {
+                observers.push(subscriber.listener.clone());
+            }
         }
-        Ok(event)
+        async move {
+            let label = format!("{} pre-fanout", event.event_type());
+            tokio::time::timeout(FANOUT_ACCEPT_TIMEOUT, async {
+                if !projections.is_empty() {
+                    fanout(event.clone(), label.clone(), projections).await?;
+                    // A unit mailbox response alone does not imply acceptance.
+                    if let Some(reason) = rejections.iter().find_map(|r| r.get()) {
+                        anyhow::ensure!(
+                            event.event_type() == EventType::Shutdown.as_str(),
+                            "{reason}"
+                        );
+                    }
+                }
+                fanout(event.clone(), label, observers).await
+            })
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("EventBus pre-fanout timed out for {}", event.event_type())
+            })??;
+            Ok(event)
+        }
     }
 
     fn record_pre_fanout_failure(&self, error: &anyhow::Error) {
@@ -242,45 +256,35 @@ impl<E: Event> EventBus<E> {
     /// Fans `event` out to pre-fanout recipients and then to subscribers, one event at a time.
     /// The receipt is settled when the fanout ends, whatever its outcome.
     fn dispatch(&mut self, event: E, receipt: EventReceipt, ctx: &mut Context<Self>) {
-        let admission_label = format!("{} pre-fanout", event.event_type());
-        let pre_fanout = self.pre_fanout_recipients();
-
-        // Admit the event to infrastructure before deduplication and domain delivery. Snapshot
-        // admission must observe every durable sequence, including replay, source-bus, and
-        // forked-bus events that do not pass through this node's Sequencer.
+        // Snapshot admission precedes deduplication even for source and forked buses.
         ctx.wait(
-            async move {
-                fanout(event.clone(), admission_label, pre_fanout)
-                    .await
-                    .map(|()| event)
-            }
-            .into_actor(self)
-            .map(|result, actor, _| result.and_then(|event| actor.check_pre_fanout(event)))
-            .map(|result, actor, _| match result {
-                Ok(event) => actor
-                    .prepare_fanout(&event)
-                    .map(|(event_type, listeners)| (event, event_type, listeners)),
-                Err(error) => {
-                    actor.record_pre_fanout_failure(&error);
-                    tracing::error!(%error, "EventBus pre-fanout did not complete");
-                    None
-                }
-            })
-            .then(|prepared, actor, _| {
-                async move {
-                    let Some((event, event_type, listeners)) = prepared else {
-                        return Ok(());
-                    };
-                    fanout(event, event_type, listeners).await
-                }
-                .into_actor(actor)
-            })
-            .map(move |result, _, _| {
-                receipt.settle();
-                if let Err(error) = result {
-                    tracing::error!(%error, "EventBus fanout did not complete");
-                }
-            }),
+            self.admit(event)
+                .into_actor(self)
+                .map(|result, actor, _| match result {
+                    Ok(event) => actor
+                        .prepare_fanout(&event)
+                        .map(|(event_type, listeners)| (event, event_type, listeners)),
+                    Err(error) => {
+                        actor.record_pre_fanout_failure(&error);
+                        tracing::error!(%error, "EventBus pre-fanout did not complete");
+                        None
+                    }
+                })
+                .then(|prepared, actor, _| {
+                    async move {
+                        let Some((event, event_type, listeners)) = prepared else {
+                            return Ok(());
+                        };
+                        fanout(event, event_type, listeners).await
+                    }
+                    .into_actor(actor)
+                })
+                .map(move |result, _, _| {
+                    receipt.settle();
+                    if let Err(error) = result {
+                        tracing::error!(%error, "EventBus fanout did not complete");
+                    }
+                }),
         );
     }
 }
@@ -355,36 +359,28 @@ impl<E: Event> Handler<EventBusFanout<E>> for EventBus<E> {
     type Result = AtomicResponse<Self, anyhow::Result<()>>;
 
     fn handle(&mut self, msg: EventBusFanout<E>, _: &mut Context<Self>) -> Self::Result {
-        let event = msg.0;
-        let admission_label = format!("{} pre-fanout", event.event_type());
-        let pre_fanout = self.pre_fanout_recipients();
         AtomicResponse::new(Box::pin(
-            async move {
-                fanout(event.clone(), admission_label, pre_fanout)
-                    .await
-                    .map(|()| event)
-            }
-            .into_actor(self)
-            .map(|result, actor, _| result.and_then(|event| actor.check_pre_fanout(event)))
-            .map(|result, actor, _| {
-                if let Err(error) = &result {
-                    actor.record_pre_fanout_failure(error);
-                }
-                result.map(|event| {
-                    actor
-                        .prepare_fanout(&event)
-                        .map(|(event_type, listeners)| (event, event_type, listeners))
+            self.admit(msg.0)
+                .into_actor(self)
+                .map(|result, actor, _| {
+                    if let Err(error) = &result {
+                        actor.record_pre_fanout_failure(error);
+                    }
+                    result.map(|event| {
+                        actor
+                            .prepare_fanout(&event)
+                            .map(|(event_type, listeners)| (event, event_type, listeners))
+                    })
                 })
-            })
-            .then(|prepared, actor, _| {
-                async move {
-                    let Some((event, event_type, listeners)) = prepared? else {
-                        return Ok(());
-                    };
-                    fanout(event, event_type, listeners).await
-                }
-                .into_actor(actor)
-            }),
+                .then(|prepared, actor, _| {
+                    async move {
+                        let Some((event, event_type, listeners)) = prepared? else {
+                            return Ok(());
+                        };
+                        fanout(event, event_type, listeners).await
+                    }
+                    .into_actor(actor)
+                }),
         ))
     }
 }
@@ -440,8 +436,8 @@ impl<E: Event> SubscribePreFanout<E> {
         }
     }
 
-    /// A fatal projection error blocks this occurrence and all later domain delivery except
-    /// Shutdown. The projection must set the reason before acknowledging the offending event.
+    /// Run before snapshot admission. A fatal projection error blocks this occurrence and all
+    /// later delivery except Shutdown. Set the reason before acknowledging the offending event.
     pub fn with_rejection(mut self, reason: Arc<OnceLock<String>>) -> Self {
         self.rejection = Some(reason);
         self

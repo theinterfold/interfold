@@ -136,6 +136,7 @@ impl ThresholdKeyshare {
         ensure!(
             self.effects_enabled
                 && !self.ended
+                && !self.bus.is_shutting_down()
                 && self.params_profile.is_sync_x3()
                 && !self.synchronized_dkg_published(&state.e3_id)
                 && matches!(
@@ -151,6 +152,40 @@ impl ThresholdKeyshare {
             "C4 window closed"
         );
         Ok(())
+    }
+
+    // EffectsEnabled can be the last input after restart. A failed flush must retry
+    // even for an already fixed roster whose persisted proof job needs redelivery.
+    fn retry_c4_start(&mut self, msg: StartC4, ctx: &mut actix::Context<Self>) {
+        if self.pending.c4_start_retry.is_some() {
+            return;
+        }
+        let Some(state) = self.state.get() else {
+            return;
+        };
+        let Some(round) = self.canonical_keys.c4_round(&state.e3_id) else {
+            return;
+        };
+        if self.c4_window(&state, round.proposal.deadline).is_err()
+            || round
+                .proposal
+                .dealers
+                .iter()
+                .any(|d| state.expelled_parties.contains(&d.party_id))
+        {
+            return;
+        }
+        let delay = e3_utils::backoff_delay(
+            std::time::Duration::from_secs(1),
+            self.pending.c4_start_failures,
+            std::time::Duration::from_secs(30),
+        );
+        self.pending.c4_start_failures = self.pending.c4_start_failures.saturating_add(1);
+        self.pending.c4_start_retry = Some(ctx.run_later(delay, move |actor, ctx| {
+            actor.pending.c4_start_retry = None;
+            // StartC4 reloads the confirmed round and flushes its own authority slot.
+            ctx.notify(msg);
+        }));
     }
 
     fn ready_c4(
@@ -597,14 +632,10 @@ impl Handler<ProposeC4> for ThresholdKeyshare {
         let recovery = self.recovery.try_get()?;
         let mut ready = self.ready_c4(&state, &recovery)?;
         let mut unavailable = msg.unavailable;
+        let mut active = BTreeSet::new();
         if let Some(round) = &prior {
             ensure!(deadline == round.proposal.deadline, "C4 deadline changed");
-            let active = round
-                .proposal
-                .dealers
-                .iter()
-                .map(|d| d.party_id)
-                .collect::<BTreeSet<_>>();
+            active.extend(round.proposal.dealers.iter().map(|d| d.party_id));
             if active.iter().all(|id| !state.expelled_parties.contains(id)) {
                 if msg.window.timestamp < round.replace_after {
                     return Ok(None);
@@ -645,14 +676,20 @@ impl Handler<ProposeC4> for ThresholdKeyshare {
             ready.retain(|id, _| !round.retired.contains(id));
         }
         ready.retain(|id, _| !unavailable.contains(id));
-        let Some(dealers) = select_ready_roster(&ready, state.committee_h()?) else {
+        let Some(dealers) =
+            crate::domain::select_ready_roster_preferring(&ready, state.committee_h()?, &active)
+        else {
             return Ok(None);
         };
-        if prior
-            .as_ref()
-            .is_some_and(|p| p.proposal.dealers == dealers)
-        {
-            return Ok(None);
+        if let Some(round) = prior {
+            if round.proposal.dealers == dealers
+                || (msg.window.timestamp < round.replace_after
+                    && round.proposal.dealers.iter().any(|d| {
+                        !state.expelled_parties.contains(&d.party_id) && !dealers.contains(d)
+                    }))
+            {
+                return Ok(None);
+            }
         }
         let proposal = C4Proposal {
             parent: msg.window.parent,
@@ -709,9 +746,17 @@ impl Handler<StartC4> for ThresholdKeyshare {
             }
             .into_actor(self)
             .map(move |round, actor, ctx| {
-                round
-                    .and_then(|round| actor.start_c4(round, msg.0, ctx))
-                    .inspect_err(|error| warn!(%error, "Cannot start confirmed C4 round"))
+                let result = round.and_then(|round| actor.start_c4(round, msg.0.clone(), ctx));
+                if let Err(error) = &result {
+                    warn!(%error, "Cannot start confirmed C4 round");
+                    actor.retry_c4_start(msg, ctx);
+                } else {
+                    actor.pending.c4_start_failures = 0;
+                    if let Some(retry) = actor.pending.c4_start_retry.take() {
+                        ctx.cancel_future(retry);
+                    }
+                }
+                result
             }),
         ))
     }

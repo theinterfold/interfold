@@ -136,13 +136,26 @@ pub(crate) fn select_ready_roster(
     ready: &BTreeMap<u64, Vec<DkgDealer>>,
     h: usize,
 ) -> Option<Vec<DkgDealer>> {
+    select_ready_roster_preferring(ready, h, &BTreeSet::new())
+}
+
+/// Search incumbents first so a lower-ID reserve cannot displace an existing
+/// member when a mutually ready extension exists. The signed order stays canonical.
+pub(crate) fn select_ready_roster_preferring(
+    ready: &BTreeMap<u64, Vec<DkgDealer>>,
+    h: usize,
+    incumbents: &BTreeSet<u64>,
+) -> Option<Vec<DkgDealer>> {
     if h == 0 || ready.len() < h {
         return None;
     }
 
-    let ids: Vec<u64> = ready.keys().copied().collect();
+    let mut ids: Vec<u64> = ready.keys().copied().collect();
+    ids.sort_by_key(|id| !incumbents.contains(id));
     let mut selected = Vec::with_capacity(h);
-    select_from(ready, &ids, h, 0, &mut selected)
+    let mut roster = select_from(ready, &ids, h, 0, &mut selected)?;
+    roster.sort_by_key(|dealer| dealer.party_id);
+    Some(roster)
 }
 
 fn select_from(

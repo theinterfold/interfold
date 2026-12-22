@@ -160,6 +160,8 @@ pub type DkgTimingReader = Arc<dyn Fn(E3id) -> DkgTimingFuture + Send + Sync>;
 struct PendingKeyshareWork {
     c4_relay: Option<crate::synchronized::C4Relay>,
     c4_attempt: Option<SpawnHandle>,
+    c4_start_retry: Option<SpawnHandle>,
+    c4_start_failures: u32,
     c4_calculation: Option<CorrelationId>,
     c4_dispatch: Option<EventId>,
     c4_resume: Option<CorrelationId>,
