@@ -58,6 +58,10 @@ contract SynchronizedDecryptionControllerHarness is
         return deadlines[id];
     }
 
+    function setDecryptionDeadline(uint256 id, uint256 deadline) external {
+        deadlines[id].decryptionDeadline = deadline;
+    }
+
     function getE3TimeoutConfig(
         uint256
     ) external pure returns (IInterfold.E3TimeoutConfig memory config) {

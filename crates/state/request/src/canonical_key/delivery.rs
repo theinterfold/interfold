@@ -115,7 +115,9 @@ pub struct AttemptDelivery {
     commitments: BTreeMap<usize, SynchronizedDecryptionMessage>,
     conflicts: BTreeMap<usize, SynchronizedDecryptionMessage>,
     verified: u64,
-    votes: BTreeMap<usize, Vec<(DecryptionReady, ArcBytes)>>,
+    // Per signer, phase and missing count: each repair narrows the mask, so
+    // two expiry intervals per count cover renewal without evicting wider votes.
+    votes: BTreeMap<(usize, u8, u32), Vec<(DecryptionReady, ArcBytes)>>,
     pub checked_through: u64,
 }
 
@@ -148,17 +150,13 @@ impl AttemptDelivery {
                 }
             }
             DecryptionStatement::Ready(r) => {
-                let votes = self.votes.entry(i).or_default();
+                let votes = self
+                    .votes
+                    .entry((i, r.phase as u8, r.removed.count_ones()))
+                    .or_default();
                 if !votes.iter().any(|(old, _)| *old == r) {
                     votes.push((r, message.signature.clone()));
-                    // A renewed vote or stronger evidence may supersede an earlier observation.
-                    votes.sort_by_key(|(r, _)| {
-                        (
-                            r.valid_until,
-                            r.phase as u8,
-                            std::cmp::Reverse(r.removed.count_ones()),
-                        )
-                    });
+                    votes.sort_by_key(|(r, _)| r.valid_until);
                     if votes.len() > 2 {
                         votes.remove(0);
                     }
@@ -300,13 +298,14 @@ impl AttemptDelivery {
             return None;
         }
         // Retain parent deliverers first, then spares. Encode signatures in roster order.
-        let mut signers: Vec<_> = self
-            .votes
-            .iter()
-            .filter_map(|(&i, votes)| {
+        let mut signers: Vec<_> = (0..plan.authority().party_ids.len())
+            .filter_map(|i| {
                 if active & a.eligible & !ready.removed & (1 << i) == 0 {
                     return None;
                 }
+                let votes = self
+                    .votes
+                    .get(&(i, ready.phase as u8, ready.removed.count_ones()))?;
                 let (_, signature) = votes.iter().find(|(r, _)| *r == ready)?;
                 Some((i, signature.clone()))
             })
@@ -408,18 +407,36 @@ impl CanonicalPublicKeys {
         &self,
         plan: &SynchronizedDecryptionPlan,
     ) -> Option<(AttemptDelivery, FailoverTiming, u64)> {
+        self.preflight_synchronized_failover(plan).ok().flatten()
+    }
+
+    /// A writer holding a live certificate must distinguish pending verification
+    /// from a completed batch or superseded attempt, under the same read lock.
+    pub fn preflight_synchronized_failover(
+        &self,
+        plan: &SynchronizedDecryptionPlan,
+    ) -> Result<Option<(AttemptDelivery, FailoverTiming, u64)>> {
         let state = self.0.read().expect("canonical key lock");
-        let p = state.synchronized_outputs.get(plan.e3_id())?;
-        let timing = p.timing?;
-        let evidence = p.delivery.get(&plan.attempt().number)?;
+        let Some(p) = state.synchronized_outputs.get(plan.e3_id()) else {
+            return Ok(None);
+        };
+        let (Some(timing), Some((_, through))) = (p.timing, p.candidates) else {
+            return Ok(None);
+        };
         if p.attempts.len() != plan.attempt().number as usize
             || p.delivery
                 .values()
                 .any(|d| d.verified.count_ones() as usize == plan.designated().len())
-            || evidence.checked_through < p.candidates?.1
         {
-            return None;
+            return Ok(None);
         }
+        let evidence = p
+            .delivery
+            .get(&plan.attempt().number)
+            .filter(|d| d.checked_through >= through)
+            .ok_or_else(|| {
+                anyhow::anyhow!("collector has not verified through sequence {through}")
+            })?;
         let active = plan
             .authority()
             .party_ids
@@ -435,6 +452,6 @@ impl CanonicalPublicKeys {
                     mask
                 }
             });
-        Some((evidence.clone(), timing, active))
+        Ok(Some((evidence.clone(), timing, active)))
     }
 }

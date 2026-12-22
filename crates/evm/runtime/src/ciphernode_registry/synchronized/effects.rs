@@ -6,6 +6,7 @@ use alloy::sol_types::SolValue;
 use e3_evm_transactions::{RPC_RETRY_ATTEMPTS, RPC_RETRY_FIRST_DELAY_MS};
 use e3_request::canonical_key::CanonicalDkgAnchors;
 use e3_utils::{retry_with_backoff, RetryError};
+use std::sync::OnceLock;
 
 impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter<P> {
     /// Explicit qualification boundary. Preflight can suppress a duplicate transaction, but
@@ -20,10 +21,11 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
             "wrong attempt chain"
         );
         // A transport failure can come after broadcast. Recheck settlement, the current
-        // certificate and its expiry on every try, including a retry after a lost receipt.
+        // certificate and its expiry on every try, keeping one wait budget across retries.
+        let collector_wait = OnceLock::new();
         retry_with_backoff(
             || async {
-                Self::try_advance(&provider, keys, intent)
+                Self::try_advance(&provider, keys, intent, &collector_wait)
                     .await
                     .map_err(|error| {
                         let encoded = format!("{error:?}");
@@ -51,6 +53,7 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
         provider: &EthProvider<P>,
         keys: &CanonicalPublicKeys,
         intent: &e3_events::SynchronizedAdvanceReady,
+        collector_wait: &OnceLock<(tokio::time::Instant, Duration)>,
     ) -> Result<Option<TransactionReceipt>> {
         let e3 = &intent.e3_id;
         let key = keys.get(e3).context("missing confirmed decryption key")?;
@@ -64,12 +67,7 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
         let id = e3.clone().try_into()?;
         let registry = plan.authority().context.registry;
         let contract = ISynchronizedDkgPublication::new(registry, provider.provider());
-        if plan.attempt().number != intent.parent
-            || contract
-                .isAuthorizedDecryptionSet(id, intent.designated)
-                .call()
-                .await?
-        {
+        if plan.attempt().number != intent.parent {
             return Ok(None);
         }
         let sender = provider.provider().default_signer_address();
@@ -80,6 +78,55 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
             .copied()
             .find(|&p| plan.roster_signer(p).ok() == Some(sender))
             .context("proposer outside confirmed roster")?;
+        // Keyshare emits each certificate once. Allow verification to catch up without
+        // spending transport retries, bounded by the remaining TTL even if the head stalls.
+        loop {
+            if contract
+                .isAuthorizedDecryptionSet(id, intent.designated)
+                .call()
+                .await?
+            {
+                return Ok(None);
+            }
+            let (deadline, now) = provider
+                .read_synchronized_window(key.interfold_address, e3, keys)
+                .await?;
+            let expires = intent.ready.valid_until.min(deadline);
+            if now >= expires || plan.check_current(keys, &ct).is_err() {
+                return Ok(None);
+            }
+            match keys.preflight_synchronized_failover(&plan) {
+                Ok(None) => return Ok(None),
+                Ok(Some((delivery, timing, active))) => {
+                    if timing.deadline != deadline
+                        || delivery
+                            .certificate(&plan, timing, now, active, proposer)
+                            .as_ref()
+                            != Some(intent)
+                    {
+                        return Ok(None);
+                    }
+                    break;
+                }
+                Err(error) => {
+                    let (start, budget) = collector_wait.get_or_init(|| {
+                        (
+                            tokio::time::Instant::now(),
+                            Duration::from_secs(expires - now),
+                        )
+                    });
+                    let remaining = budget.saturating_sub(start.elapsed());
+                    if remaining.is_zero() {
+                        return Ok(None);
+                    }
+                    debug!(%error, "Waiting for synchronized collector");
+                    tokio::time::sleep(
+                        remaining.min(Duration::from_millis(RPC_RETRY_FIRST_DELAY_MS)),
+                    )
+                    .await;
+                }
+            }
+        }
         let certificate = ISynchronizedDkgPublication::Certificate {
             parent: intent.parent,
             removed: intent.ready.removed,
@@ -93,21 +140,6 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
                 .collect(),
         }
         .abi_encode();
-        let (deadline, now) = provider
-            .read_synchronized_window(key.interfold_address, e3, keys)
-            .await?;
-        plan.check_current(keys, &ct)?;
-        let Some((delivery, timing, active)) = keys.synchronized_failover(&plan) else {
-            return Ok(None);
-        };
-        if timing.deadline != deadline
-            || delivery
-                .certificate(&plan, timing, now, active, proposer)
-                .as_ref()
-                != Some(intent)
-        {
-            return Ok(None);
-        }
         let pending = send_with_next_nonce(
             provider,
             contract.advanceDecryptionAttempt(id, certificate.into()),

@@ -238,6 +238,14 @@ fn publication_selection_requires_confirmed_finalization_and_is_immutable() -> R
     Ok(())
 }
 
+fn small_signers() -> Vec<alloy::signers::local::PrivateKeySigner> {
+    let mut signers = (1..=CiphernodesCommitteeSize::Small.values().n as u8)
+        .map(|i| alloy::signers::local::PrivateKeySigner::from_slice(&[i; 32]).unwrap())
+        .collect::<Vec<_>>();
+    signers.sort_by_key(|s| s.address());
+    signers
+}
+
 fn small_output() -> Result<(Fixture, e3_events::CiphertextOutputPublished)> {
     let profile = BfvProfile::SyncDecX3Insecure64;
     let f = Fixture::for_profile(profile, CiphernodesCommitteeSize::Small)?;
@@ -260,10 +268,17 @@ fn small_output() -> Result<(Fixture, e3_events::CiphertextOutputPublished)> {
 #[actix::test]
 async fn advance_retries_a_transient_preflight_without_granting_authority() -> Result<()> {
     use alloy::{
-        providers::ProviderBuilder, signers::local::PrivateKeySigner, sol_types::SolError,
-        transports::mock::Asserter,
+        providers::ProviderBuilder,
+        rpc::{client::RpcClient, json_rpc::RequestPacket, types::Block},
+        sol_types::SolError,
+        transports::mock::{Asserter, MockTransport},
     };
-    use e3_events::{DecryptionReady, DeliveryPhase, SynchronizedAdvanceReady};
+    use e3_events::DecryptionStatement;
+    use e3_evm_transactions::{RPC_RETRY_ATTEMPTS, RPC_RETRY_FIRST_DELAY_MS};
+    use e3_request::canonical_key::{AttemptDelivery, FailoverTiming};
+    use std::time::Duration;
+    use tower::Service;
+    tokio::time::pause();
     let (f, output) = small_output()?;
     let (keys, mut projection) = f.projection();
     for fact in f.facts() {
@@ -276,23 +291,59 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     let parent = keys
         .synchronized_decryption_definition(id, f.request.params_profile, &bytes)?
         .context("missing initial plan")?;
-    let intent = SynchronizedAdvanceReady {
-        e3_id: id.clone(),
-        parent: 0,
-        designated: parent.attempt().designated << 1,
-        ready: DecryptionReady {
-            phase: DeliveryPhase::Commitment,
-            removed: 1,
-            valid_until: 300,
-        },
-        signatures: vec![],
+    let timing = FailoverTiming {
+        opened_at: 10,
+        deadline: 1000,
+        commitment_window: 20,
+        proof_window: 60,
+        ready_ttl: 30,
+        proposer_stagger: 2,
+        completion_reserve: 90,
     };
+    keys.configure_synchronized_failover(id, timing)?;
+    let signers = small_signers();
+    let sign = |party: u32, statement| {
+        parent.vote(party, statement).sign(
+            parent.authority().context.registry,
+            parent.scope(),
+            &signers[party as usize],
+        )
+    };
+    let mut delivery = AttemptDelivery::default();
+    for &party in &parent.designated()[1..] {
+        delivery.observe(
+            &parent,
+            &sign(party, DecryptionStatement::Commitment([1; 32]))?,
+        )?;
+    }
+    let now = 285;
+    let active = parent.attempt().eligible;
+    let ready = delivery.ready(&parent, timing, now, active).unwrap();
+    let parties = &parent.authority().party_ids;
+    let k = parent.designated().len();
+    for &party in &parties[1..=k] {
+        delivery.observe(&parent, &sign(party, DecryptionStatement::Ready(ready))?)?;
+    }
+    let intent = delivery
+        .certificate(&parent, timing, now, active, parties[1])
+        .unwrap();
+    delivery.checked_through = 1;
+    keys.note_synchronized_candidate(id, 1);
+    keys.record_synchronized_delivery(&parent, delivery.clone());
     let rpc = Asserter::new();
     rpc.push_success(&"0x1");
+    let (estimate, mut estimates) = tokio::sync::mpsc::unbounded_channel();
+    let mut mock = MockTransport::new(rpc.clone());
+    let transport = tower::service_fn(move |packet: RequestPacket| {
+        if matches!(&packet, RequestPacket::Single(req) if req.method() == "eth_estimateGas") {
+            estimate.send(()).unwrap();
+        }
+        mock.call(packet)
+    });
     let provider = crate::EthProvider::new(
         ProviderBuilder::new()
-            .wallet(PrivateKeySigner::random())
-            .connect_mocked_client(rpc.clone()),
+            .wallet(signers[parties[1] as usize].clone())
+            .connect_client(RpcClient::new(transport, true)),
     )
     .await?;
     // The rebroadcast would be redundant: a competing proposer mined during the outage.
@@ -308,14 +359,68 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
         .is_none()
     );
     parent.check_current(&keys, &bytes[0])?;
-    // Contract rejection is final for this certificate, even if a subsequent read succeeds.
+    // A late spare vote advances the journal during preflight. The certificate is
+    // still live, so retry settlement even if keyshare never emits it a second time.
+    keys.note_synchronized_candidate(id, 2);
+    delivery.observe(
+        &parent,
+        &sign(parties[k + 1], DecryptionStatement::Ready(ready))?,
+    )?;
+    assert_eq!(
+        delivery.certificate(&parent, timing, now, active, parties[1]),
+        Some(intent.clone())
+    );
+    let preflight = |timestamp| {
+        let mut head: Block = Block::default();
+        head.header.inner.timestamp = timestamp;
+        rpc.push_success(&Bytes::from(false.abi_encode()));
+        rpc.push_success(&head);
+        rpc.push_success(&Bytes::from(
+            (U256::ZERO, U256::ZERO, U256::from(1000)).abi_encode(),
+        ));
+    };
+    // Both an expired vote and a stalled head bound the wait for verification.
+    for next in [ready.valid_until, ready.valid_until - 1] {
+        preflight(ready.valid_until - 1);
+        if next < ready.valid_until {
+            // A transport retry against the stalled head cannot renew the wait.
+            rpc.push_failure_msg("connection reset");
+        }
+        preflight(next);
+        assert!(
+            crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
+                provider.clone(),
+                &keys,
+                &intent,
+            )
+            .await?
+            .is_none()
+        );
+    }
+    assert!(estimates.try_recv().is_err());
+    // Slow verification can take longer than the entire transport retry budget.
+    for _ in 0..=RPC_RETRY_ATTEMPTS {
+        preflight(now);
+    }
+    let catch_up = async {
+        let delay = u64::from(RPC_RETRY_ATTEMPTS) * RPC_RETRY_FIRST_DELAY_MS;
+        tokio::time::sleep(Duration::from_millis(delay - RPC_RETRY_FIRST_DELAY_MS / 2)).await;
+        delivery.checked_through = 2;
+        keys.record_synchronized_delivery(&parent, delivery);
+    };
+    // Once caught up, this same certificate must reach transaction estimation.
+    // A competing advance there is final, even if a subsequent read would succeed.
     let stale = hex::encode(ISynchronizedDkgPublication::StaleDecryptionAttempt::SELECTOR);
     rpc.push_failure_msg(format!("execution reverted: 0x{stale}"));
     rpc.push_success(&Bytes::from(true.abi_encode()));
-    let error =
+    let ((), result) = tokio::join!(
+        catch_up,
         crate::CiphernodeRegistrySolWriter::advance_decryption_definition(provider, &keys, &intent)
-            .await
-            .unwrap_err();
+    );
+    estimates
+        .try_recv()
+        .context("lost the live certificate during verification")?;
+    let error = result.unwrap_err();
     assert!(format!("{error:?}").contains(&stale));
     parent.check_current(&keys, &bytes[0])
 }
@@ -522,7 +627,11 @@ impl Fixture {
             params: ArcBytes::from_bytes(&e3_fhe_params::encode_bfv_params(&params)),
             ..Default::default()
         };
-        let committee: Vec<_> = (1..=shape.n as u8).map(Address::repeat_byte).collect();
+        let committee: Vec<_> = if size == CiphernodesCommitteeSize::Small {
+            small_signers().iter().map(|s| s.address()).collect()
+        } else {
+            (1..=shape.n as u8).map(Address::repeat_byte).collect()
+        };
         let interfold = Address::repeat_byte(9);
         let binding = DkgSetupContext {
             interfold_address: interfold,

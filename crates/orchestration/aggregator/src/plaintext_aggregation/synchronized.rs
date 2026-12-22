@@ -102,9 +102,10 @@ impl Collection {
                 let Some((saved, slot)) = pins.get(&(k, bundle.party_id)) else {
                     continue;
                 };
-                // A pinned batch can still answer late READY requests. Do not start
-                // checking another set's proofs after the winner has been selected.
-                if winner.is_some_and(|selected| selected != k) {
+                // Reopen only previously verified rows of other attempts for peer repair.
+                // Recheck the exact journal body; a pin alone never authorizes a relay.
+                let repair_only = winner.is_some_and(|selected| selected != k);
+                if repair_only && *saved != Some(seq) {
                     continue;
                 }
                 let rows = pending.rows.entry(k).or_default();
@@ -166,6 +167,9 @@ impl Collection {
                             }
                             winner = Some(k);
                         }
+                    }
+                    Ok(None) if repair_only => {
+                        tracing::warn!(seq, "discarding invalid C6 repair body");
                     }
                     Ok(None) => {
                         ensure!(saved.is_none(), "previously verified C6 no longer verifies")
@@ -369,7 +373,12 @@ impl FixedSetPlaintext {
                                     }
                                     actor.pending = pending;
                                     actor.checked = retry.map_or(through, |seq| seq - 1);
-                                    if retry.is_none() || actor.rows.len() == pinned_count {
+                                    // A repair retry must neither block the winner nor spin
+                                    // a waiting standby on an unavailable verifier.
+                                    let can_finish = actor.rows.len() == pinned_count
+                                        && !actor.published
+                                        && (!actor.standby_waiting || actor.active);
+                                    if retry.is_none() || can_finish {
                                         actor.failures = 0;
                                         actor.wake(ctx);
                                     } else {
@@ -462,7 +471,10 @@ impl FixedSetPlaintext {
                                 .check_authorized(&actor.keys, &ct)
                                 .and_then(|_| actor.bus.publish(intent, ec));
                             match result {
-                                Ok(()) => actor.published = true,
+                                Ok(()) => {
+                                    actor.published = true;
+                                    actor.wake(ctx);
+                                }
                                 Err(error) => actor.defer(ctx, error),
                             }
                         }

@@ -107,6 +107,21 @@ pub fn authenticate(
     validate_row(plan, owner, &signed.payload.proof, share)
 }
 
+// The backend checks the executable against this same pin. A toolchain upgrade
+// needs a reviewed encoding before any peer's proof can be classified as malformed.
+fn recursive_proof_bytes(bb_version: &str) -> Result<usize> {
+    match bb_version {
+        "6.0.0" => Ok(458 * 32),
+        _ => anyhow::bail!("unknown recursive C6 proof encoding for bb {bb_version}"),
+    }
+}
+
+#[test]
+fn recursive_proof_format_requires_a_known_backend_pin() {
+    assert!(recursive_proof_bytes(&crate::ZkConfig::default().required_bb_version).is_ok());
+    assert!(recursive_proof_bytes("unrecognized").is_err());
+}
+
 /// A completed invalid verification frees the slot; backend errors leave the candidate retryable.
 pub fn verify_contribution(
     prover: &ZkProver,
@@ -120,8 +135,9 @@ pub fn verify_contribution(
     let proof = &signed.payload.proof;
     // bb 6's recursive UltraHonkZKProof is a fixed array of fields. Reject malformed
     // encodings here: a backend abort would leave the journal waiting for a retry.
-    const RECURSIVE_ZK_PROOF_FIELDS: usize = 458;
-    if proof.data.len() != RECURSIVE_ZK_PROOF_FIELDS * 32
+    static BB_VERSION: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| crate::ZkConfig::default().required_bb_version);
+    if proof.data.len() != recursive_proof_bytes(&BB_VERSION)?
         || !proof
             .data
             .chunks_exact(32)

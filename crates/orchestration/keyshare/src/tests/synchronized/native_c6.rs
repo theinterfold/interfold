@@ -643,7 +643,7 @@ async fn repair_and_finish_prior_attempt(size: CiphernodesCommitteeSize) -> Resu
             collector,
         })
     };
-    let a = peer("incomplete-headers")?;
+    let mut a = peer("incomplete-headers")?;
     let b = peer("complete-headers")?;
     let mut worker = unavailable(dir.path());
     let mut contributions = Vec::new();
@@ -737,17 +737,38 @@ async fn repair_and_finish_prior_attempt(size: CiphernodesCommitteeSize) -> Resu
     }
     assert_eq!(ready(&a), ready(&b));
     let first = plan.attempt();
-    a.keys.remember_synchronized_attempt(
-        id,
-        1,
-        DecryptionAttempt {
-            number: 1,
-            designated: first.designated << 1,
-            eligible: first.eligible & !1,
-            activated_at: 92,
-        },
-        None,
-    )?;
+    let next = DecryptionAttempt {
+        number: 1,
+        designated: first.designated << 1,
+        eligible: first.eligible & !1,
+        activated_at: 92,
+    };
+    a.keys.remember_synchronized_attempt(id, 1, next, None)?;
+    inputs
+        .keys
+        .remember_synchronized_attempt(id, 1, next, None)?;
+    let successor = a
+        .keys
+        .synchronized_decryption_definition(id, PROFILE, &inputs.ciphertext)?
+        .unwrap();
+    // A checkpoints one real successor proof before the parent wins.
+    let mut successor_rows = Vec::new();
+    for &party in successor.designated() {
+        let owner = party as usize;
+        let (saved, sk) = local_setup_for(&setup, &dealers, owner)?;
+        let data = DataStore::from_in_mem(&InMemStore::new(false).start());
+        let store = store(&setup, &data, &inputs, &saved)?;
+        store.reserve().await?;
+        ensure!(matches!(
+            worker.run_definition(&store, &a.keys, ct, &sk).await?,
+            LocalContribution::Commitment
+        ));
+        let header = store.signed_commitment(&setup.signers[owner]).await?;
+        a.receive(&successor, header.clone()).await?;
+        successor_rows.push((store, sk, header));
+    }
+    let spare = release(&a.keys, successor_rows.pop().unwrap()).await?;
+    a.receive(&successor, spare.clone()).await?;
     // The removed owner returns after the advance. It must finish C6 with the
     // already flushed parent allocation even though that set is no longer current.
     assert!(plan.check_current(&a.keys, ct).is_err());
@@ -774,6 +795,58 @@ async fn repair_and_finish_prior_attempt(size: CiphernodesCommitteeSize) -> Resu
     assert_eq!(message.0, late);
     b.receive(&plan, message.0).await?;
     ensure!(b.keys.synchronized_delivery(&plan).unwrap().complete(&plan));
+
+    // A cold collector must still answer a proof repair for the other attempt.
+    a.collector
+        .send(keyshare_event(e3_events::Shutdown, 500, EventSource::Local))
+        .await?;
+    let through = a.keys.synchronized_candidates(id).unwrap().1;
+    for p in [&plan, &successor] {
+        a.keys.record_synchronized_delivery(p, Default::default());
+    }
+    a.collector = FixedSetPlaintext::new(
+        a.bus.clone(),
+        id.clone(),
+        a.keys.clone(),
+        DecryptionRuntime {
+            pool: TaskPool::new(1, 1),
+            prover: prover.clone(),
+            task_scope: "reopened-repair".into(),
+            timing: Arc::new(|_| Box::pin(async { Ok((1000, 200)) })),
+        },
+        a.journal.eventstore_reader()?.seq(),
+        a.journal.store()?.scope("standby"),
+        false,
+        true,
+    )
+    .start();
+    a.checked(&plan, through).await?;
+    ensure!(a.keys.synchronized_delivery(&plan).unwrap().complete(&plan));
+    let request = successor
+        .vote(
+            2,
+            DecryptionStatement::Ready(e3_events::DecryptionReady {
+                phase: DeliveryPhase::Proof,
+                removed: 1 << successor.designated_position(spare.vote.party_id)?,
+                valid_until: 202,
+            }),
+        )
+        .sign(
+            successor.authority().context.registry,
+            successor.scope(),
+            &setup.signers[2],
+        )?;
+    let repair = a.bus.wait_for(EventType::SynchronizedDecryptionRelay);
+    a.receive(&successor, request).await?;
+    let InterfoldEventData::SynchronizedDecryptionRelay(repaired) =
+        actix::clock::timeout(Duration::from_secs(5), repair)
+            .await
+            .context("lost the non-winning proof after restart")??
+            .into_data()
+    else {
+        anyhow::bail!("missing successor repair");
+    };
+    assert_eq!(repaired.0, spare);
 
     // Equivocation learned after pinning must stay late even if the first verification
     // fails locally during recovery. The collector must still reverify the pinned body.

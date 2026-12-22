@@ -328,6 +328,28 @@ mod binding_tests {
                 (DeliveryPhase::Proof, 1)
             );
             let ready = |i, r| sign(i, DecryptionStatement::Ready(r));
+            // A signer can narrow its missing set several times within one expiry
+            // interval. The collector can still need that signer's first vote.
+            let mut lagging = AttemptDelivery::default();
+            for h in &headers[3..] {
+                lagging.observe(&plan, h)?;
+            }
+            let vote = lagging.ready(&plan, timing, 31, active).unwrap();
+            for i in 3..=last + 3 {
+                lagging.observe(&plan, &ready(i, vote)?)?;
+            }
+            for removed in [0b110, 0b100] {
+                lagging.observe(
+                    &plan,
+                    &ready(3, e3_events::DecryptionReady { removed, ..vote })?,
+                )?;
+            }
+            assert!(
+                lagging
+                    .certificate(&plan, timing, 31, active, plan.designated()[3])
+                    .is_some(),
+                "dropped an unexpired matching READY after two repairs"
+            );
             let early = ready(1, missed_header)?;
             b.observe(&plan, &early)?;
             assert_eq!(b.repairs(), vec![(headers[last].clone(), false)]);

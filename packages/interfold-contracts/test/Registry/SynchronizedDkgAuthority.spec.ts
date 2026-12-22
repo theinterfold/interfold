@@ -464,6 +464,17 @@ describe("Synchronized DKG registry authority", function () {
             advance(next, bit(k), signed, expiry - 1n),
           ).to.be.revertedWithCustomError(registry, "InvalidDecryptionReady");
           const checkpoint = await networkHelpers.takeSnapshot();
+          await controller.setDecryptionDeadline(e3Id, 3599n);
+          await expect(advance()).to.be.revertedWithCustomError(
+            registry,
+            "InvalidDecryptionAttempt",
+          );
+          await checkpoint.restore();
+          for (const malformed of ["0x01", "0x" + "00".repeat(65)]) {
+            await expect(
+              advance(next, bit(k), [malformed, ...signed.slice(1)]),
+            ).to.be.revertedWithCustomError(registry, "InvalidDecryptionReady");
+          }
           await networkHelpers.time.increaseTo(expiry);
           await expect(advance()).to.be.revertedWithCustomError(
             registry,

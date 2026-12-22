@@ -110,10 +110,14 @@ library SynchronizedDecryptionLib {
             uint256 reserve
         ) = ISynchronizedAttemptTiming(verifier).attemptTiming();
         uint256 deadline = controller.getDeadlines(ready.id).decryptionDeadline;
-        uint256 start = ready.parent == 0
-            ? deadline -
-                controller.getE3TimeoutConfig(ready.id).decryptionWindow
-            : activated;
+        uint256 start = activated;
+        if (ready.parent == 0) {
+            uint256 window = controller
+                .getE3TimeoutConfig(ready.id)
+                .decryptionWindow;
+            if (deadline < window) revert Dec.InvalidDecryptionAttempt();
+            start = deadline - window;
+        }
         uint256 cutoff = start + commitment + (ready.phase == 1 ? proof : 0);
         // The entire successor, including reconstruction and publication, must still fit.
         if (
@@ -180,13 +184,14 @@ library SynchronizedDecryptionLib {
             bytes32 statement = keccak256(abi.encode(READY, ready, party));
             if (
                 index >= cert.signatures.length ||
-                committee.memberStatus[node] != Registry.MemberStatus.Active ||
-                ECDSA.recover(
-                    keccak256(abi.encodePacked("\x19\x01", domain, statement)),
-                    cert.signatures[index]
-                ) !=
-                node
+                committee.memberStatus[node] != Registry.MemberStatus.Active
             ) revert Dec.InvalidDecryptionReady();
+            (address signer, ECDSA.RecoverError err, ) = ECDSA.tryRecover(
+                keccak256(abi.encodePacked("\x19\x01", domain, statement)),
+                cert.signatures[index]
+            );
+            if (err != ECDSA.RecoverError.NoError || signer != node)
+                revert Dec.InvalidDecryptionReady();
             ++index;
         }
         if (index != cert.signatures.length)
