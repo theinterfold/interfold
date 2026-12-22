@@ -2,7 +2,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { compileSynchronized, saveVerifier } from "./synchronizedSolidity";
+import {
+  compileSynchronized,
+  saveVerifier,
+} from "../test/fixtures/synchronizedSolidity";
 
 // The request needs a real verifier before the first roster, before a proof exists.
 const directory = process.argv[2]!;

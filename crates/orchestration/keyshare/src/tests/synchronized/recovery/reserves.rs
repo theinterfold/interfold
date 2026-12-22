@@ -1481,7 +1481,7 @@ async fn exercise_reserves(real: bool, mined: bool) -> Result<()> {
             .args([
                 "exec",
                 "tsx",
-                "packages/interfold-contracts/test/fixtures/prepareC4Verifier.ts",
+                "packages/interfold-contracts/scripts/prepareC4Verifier.ts",
             ])
             .arg(dir))?;
         for role in &circuits {
