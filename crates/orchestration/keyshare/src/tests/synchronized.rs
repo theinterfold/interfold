@@ -43,7 +43,7 @@ mod contribution;
 mod publication;
 #[path = "synchronized/recovery.rs"]
 mod recovery;
-pub(super) use recovery::{real_recovery, x3_actor_request};
+pub(super) use recovery::{real_c4_reserve, real_recovery, x3_actor_request};
 
 const PROFILE: BfvProfile = BfvProfile::SyncDecX3Insecure64;
 const COMMITTEE: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Minimum;
@@ -160,6 +160,7 @@ struct Setup {
     encryption_keys: Vec<Arc<EncryptionKey>>,
     /// Wall-clock DKG window that `Node::from_store` gives each actor.
     dkg_window_secs: u64,
+    frozen_dkg_deadline: Option<u64>,
 }
 
 fn signed(
@@ -379,6 +380,7 @@ impl Setup {
             encryption_keys: public,
             c2: BTreeMap::new(),
             dkg_window_secs: 7200,
+            frozen_dkg_deadline: None,
         })
     }
 

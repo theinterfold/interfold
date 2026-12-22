@@ -247,7 +247,8 @@ impl ThresholdKeyshare {
                 self.maybe_accept_pending_roster(ec.clone())?;
             }
             DkgCoordinationKind::Roster => {
-                if state.expelled_parties.contains(&message.party_id)
+                if self.canonical_keys.uses_c4_rounds(&state.e3_id)
+                    || state.expelled_parties.contains(&message.party_id)
                     || message.dealers.len() != committee_h
                     || message
                         .dealers
@@ -404,13 +405,18 @@ impl ThresholdKeyshare {
     ) -> Result<()> {
         let state = self.state.try_get()?;
         // A later phase has no roster to settle; a saved failure must be redriven unhindered.
-        if !matches!(
-            state.state,
-            KeyshareState::Init
-                | KeyshareState::CollectingEncryptionKeys(_)
-                | KeyshareState::GeneratingThresholdShare(_)
-                | KeyshareState::AggregatingDecryptionKey(_)
-        ) {
+        let replacing = self.canonical_keys.uses_c4_rounds(&state.e3_id)
+            && !self.synchronized_dkg_published(&state.e3_id)
+            && matches!(state.state, KeyshareState::ReadyForDecryption(_));
+        if !replacing
+            && !matches!(
+                state.state,
+                KeyshareState::Init
+                    | KeyshareState::CollectingEncryptionKeys(_)
+                    | KeyshareState::GeneratingThresholdShare(_)
+                    | KeyshareState::AggregatingDecryptionKey(_)
+            )
+        {
             return Ok(());
         }
         let recovery = self.recovery.try_get()?;
@@ -528,6 +534,7 @@ impl ThresholdKeyshare {
         if !self.effects_enabled
             || !self.is_aggregator
             || self.roster_proposal_pending
+            || self.canonical_keys.uses_c4_rounds(&state.e3_id)
             || self.synchronized_dkg_published(&state.e3_id)
             || !matches!(state.state, KeyshareState::AggregatingDecryptionKey(_))
         {
@@ -582,7 +589,9 @@ impl ThresholdKeyshare {
         ec: EventContext<Sequenced>,
     ) -> Result<()> {
         let state = self.state.try_get()?;
-        if self.synchronized_dkg_published(&state.e3_id) {
+        if self.synchronized_dkg_published(&state.e3_id)
+            || self.canonical_keys.uses_c4_rounds(&state.e3_id)
+        {
             return Ok(());
         }
         let party_ids: BTreeSet<u64> = roster
@@ -653,6 +662,7 @@ impl ThresholdKeyshare {
     fn maybe_start_c4_for_accepted_roster(&mut self, ec: EventContext<Sequenced>) -> Result<()> {
         let state = self.state.try_get()?;
         if !self.effects_enabled
+            || self.canonical_keys.uses_c4_rounds(&state.e3_id)
             || !matches!(state.state, KeyshareState::AggregatingDecryptionKey(_))
             || self.pending.share_decryption_data.is_some()
         {

@@ -66,8 +66,9 @@ contract SynchronizedDkgPublicationVerifier {
         bytes32 dealerBatch,
         bytes calldata proof
     )
-        external
+        public
         view
+        virtual
         returns (
             bytes32[] memory sk,
             bytes32[] memory bundles,

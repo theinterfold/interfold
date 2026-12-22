@@ -72,6 +72,11 @@ keeps equal EVM facts from different logs and equal local verdicts/errors from d
 dispatches deliverable, while redelivery of one occurrence remains idempotent. Do not collapse that
 identity into only payload equality when changing the event pipeline.
 
+For [C4 reserves](dkg.md#pre-publication-c4-reserves), a gap in confirmed authority is fatal. The
+key projection rejects the observation before acknowledging it. After infrastructure admission, the
+bus withholds that event and later events from domain subscribers, returns the error to replay and
+still delivers `Shutdown`. The durable log retains the rejected observation for reconciliation.
+
 EventStore append/index/flush errors call `report_fatal_failure` and stop the store before dispatch.
 An event with no configured aggregate store sets the same failure signal without dispatch or
 misrouting. EventSystem connects the health watch, builder fails startup, and the CLI monitors it

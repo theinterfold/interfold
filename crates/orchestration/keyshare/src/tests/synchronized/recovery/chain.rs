@@ -35,6 +35,7 @@ use tokio::sync::mpsc;
 sol! {
     #[sol(rpc)]
     interface FixtureController {
+        function finalizeDkg(uint256 id, uint256 deadline, uint256 inputEnd) external;
         function configure(uint256 e3Id, address registry, address verifier, bytes32 configId) external;
     }
     #[sol(rpc)]
@@ -229,10 +230,21 @@ impl Chain {
         logs: &[alloy::rpc::types::Log],
         contract: Address,
     ) -> Result<Vec<InterfoldEvent<Unsequenced>>> {
+        self.decode_watched(logs, contract, false).await
+    }
+
+    async fn decode_watched(
+        &self,
+        logs: &[alloy::rpc::types::Log],
+        contract: Address,
+        c4: bool,
+    ) -> Result<Vec<InterfoldEvent<Unsequenced>>> {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let collector = Decoded(tx).start();
         let next = collector.clone().recipient();
-        let reader = if contract == self.controller {
+        let reader = if c4 {
+            e3_evm::canonical_key::c4_reader(&next)
+        } else if contract == self.controller {
             e3_evm::InterfoldSolReader::setup(&next).recipient()
         } else {
             CiphernodeRegistrySolReader::setup_with_factory(
@@ -287,6 +299,7 @@ impl Chain {
         selected: &CiphernodeSelected,
         committee: &[Address],
         directory: &Path,
+        c4_deadline: Option<u64>,
     ) -> Result<(Address, Address, Vec<InterfoldEvent<Unsequenced>>)> {
         let id = &selected.e3_id;
         let numeric_id: U256 = id.clone().try_into()?;
@@ -333,23 +346,53 @@ impl Chain {
             &libraries,
         )
         .await?;
-        let fixture: Value =
-            serde_json::from_slice(&fs::read(directory.join("publication.json"))?)?;
-        let tree: U256 = fixture["setup_tree"]
-            .as_str()
-            .context("missing setup VK pin")?
-            .parse()?;
-        let c5: U256 = fixture["c5_key_hash"]
-            .as_str()
-            .context("missing C5 VK pin")?
-            .parse()?;
-        let shape =
-            CiphernodesCommitteeSize::from_threshold(selected.threshold_m, selected.threshold_n)?
-                .values();
-        let wrapper = deploy(&self.provider,
-            &artifact("contracts/verifiers/bfv/SynchronizedDkgPublicationVerifier.sol/SynchronizedDkgPublicationVerifier.json")?,
-            (verifier, self.controller, B256::from(selected.crypto_config_id), tree, c5, U256::from(shape.n), U256::from(shape.h)).abi_encode_params(),
-            &HashMap::new()).await?;
+        let size =
+            CiphernodesCommitteeSize::from_threshold(selected.threshold_m, selected.threshold_n)?;
+        let shape = size.values();
+        let (tree, c5) = if c4_deadline.is_some() {
+            let pins = e3_zk_config::synchronized::verifier::X3RequestPins::for_profile(
+                selected.params_profile,
+                size,
+            )?
+            .dkg;
+            (pins.tree, pins.c5)
+        } else {
+            let fixture: Value =
+                serde_json::from_slice(&fs::read(directory.join("publication.json"))?)?;
+            (
+                fixture["setup_tree"]
+                    .as_str()
+                    .context("missing setup VK pin")?
+                    .parse::<B256>()?,
+                fixture["c5_key_hash"]
+                    .as_str()
+                    .context("missing C5 VK pin")?
+                    .parse::<B256>()?,
+            )
+        };
+        let mut args = (
+            verifier,
+            self.controller,
+            B256::from(selected.crypto_config_id),
+            tree,
+            c5,
+            U256::from(shape.n),
+            U256::from(shape.h),
+        )
+            .abi_encode_params();
+        let name = if c4_deadline.is_some() {
+            args.extend((registry, U256::from(1)).abi_encode_params());
+            "SynchronizedC4PublicationVerifier"
+        } else {
+            "SynchronizedDkgPublicationVerifier"
+        };
+        let wrapper = deploy(
+            &self.provider,
+            &artifact(&format!("contracts/verifiers/bfv/{name}.sol/{name}.json"))?,
+            args,
+            &HashMap::new(),
+        )
+        .await?;
         let configured = FixtureController::new(self.controller, &self.provider)
             .configure(
                 numeric_id,
@@ -363,6 +406,15 @@ impl Chain {
             .get_receipt()
             .await?;
         ensure!(configured.status());
+        if let Some(deadline) = c4_deadline {
+            ensure!(FixtureController::new(self.controller, &self.provider)
+                .finalizeDkg(numeric_id, U256::from(deadline), U256::from(deadline + 1))
+                .send()
+                .await?
+                .get_receipt()
+                .await?
+                .status());
+        }
         let receipt = FixtureRegistry::new(registry, &self.provider)
             .seed(numeric_id, self.controller, committee.to_vec())
             .send()
@@ -432,8 +484,9 @@ impl Chain {
             .map(|member| member.parse::<Address>())
             .collect::<Result<Vec<_>, _>>()?;
         let start = std::time::Instant::now();
-        let (registry, wrapper, mut history) =
-            self.seeded_history(selected, &committee, directory).await?;
+        let (registry, wrapper, mut history) = self
+            .seeded_history(selected, &committee, directory, None)
+            .await?;
         let prefix =
             EventSystem::new()
                 .with_fresh_bus()
@@ -823,6 +876,9 @@ impl Chain {
 mod decryption;
 #[path = "late_setup.rs"]
 mod late_setup;
+#[path = "reserves.rs"]
+mod reserves;
+pub(in super::super::super) use reserves::real_c4_reserve;
 
 /// Reopen both the commit log and the Sled stores (sequence index, snapshots and plaintext pins).
 struct DiskJournal {

@@ -20,6 +20,14 @@ pub use contribution::{
 pub use publication::ConfirmedSynchronizedDkgSetup;
 mod setup;
 pub use setup::SynchronizedSetupIntent;
+mod relay;
+pub(crate) use relay::ProposeC4;
+pub use relay::{ApproveC4, C4Relay, C4RelayIo};
+
+/// Resume only the latest confirmed round, including after a cold restart.
+#[derive(actix::Message)]
+#[rtype(result = "Result<()>")]
+pub(crate) struct StartC4(pub e3_events::EventContext<e3_events::Sequenced>);
 
 pub fn decode_statement(
     config: &e3_zk_config::synchronized::Configs,

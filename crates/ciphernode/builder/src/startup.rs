@@ -376,6 +376,15 @@ impl CiphernodeBuilder {
                     key_chains.insert(chain_id, chain.config().contracts.interfold.address()?);
                 }
             }
+            // The registry context must select the same path during replay and live ingestion.
+            #[cfg(feature = "test-helpers")]
+            for &(chain, wrapper) in &self.c4_wrappers {
+                anyhow::ensure!(
+                    key_chains.contains_key(&chain),
+                    "C4 wrapper has no enabled chain"
+                );
+                canonical_keys.watch_c4_wrapper(chain, wrapper)?;
+            }
             let aggregates = storage
                 .eventstore_aggregate_config
                 .indexed_ids()

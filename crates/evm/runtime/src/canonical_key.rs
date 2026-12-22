@@ -18,10 +18,13 @@ use e3_events::{
 use e3_request::canonical_key::{CanonicalDkgAnchors, CanonicalPublicKey, CanonicalPublicKeys};
 use e3_utils::{actix::channel, ArcBytes};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use crate::{actors::data_availability::KeyAssembly, ICiphernodeRegistry};
 
+mod c4;
 mod early_shares;
+pub use c4::{c4_reader, prepare_c4_advance, read_c4_window, relay_c4_advance};
 mod synchronized;
 use early_shares::EarlyShares;
 use synchronized::SynchronizedPublicationObservation;
@@ -30,6 +33,7 @@ type Candidate = (E3id, String, [u8; 32]);
 
 pub struct CanonicalKeyProjection {
     bus: Option<BusHandle>,
+    rejection: Arc<OnceLock<String>>,
     keys: CanonicalPublicKeys,
     interfold_addresses: HashMap<u64, Address>,
     requests: HashMap<E3id, E3Requested>,
@@ -48,6 +52,7 @@ impl CanonicalKeyProjection {
     pub fn new(keys: CanonicalPublicKeys, interfold_addresses: HashMap<u64, Address>) -> Self {
         Self {
             bus: None,
+            rejection: Arc::default(),
             keys,
             interfold_addresses,
             requests: HashMap::new(),
@@ -108,8 +113,9 @@ impl CanonicalKeyProjection {
 
     pub async fn attach(mut self, bus: &BusHandle) -> Result<()> {
         self.bus = Some(bus.clone());
+        let rejection = self.rejection.clone();
         bus.event_bus()
-            .send(SubscribePreFanout::new(self.start().recipient()))
+            .send(SubscribePreFanout::new(self.start().recipient()).with_rejection(rejection))
             .await?;
         Ok(())
     }
@@ -150,6 +156,9 @@ impl CanonicalKeyProjection {
         event: &InterfoldEvent,
         io: &mut Option<early_shares::SpillIo>,
     ) -> Result<()> {
+        if self.rejection.get().is_some() {
+            return Ok(());
+        }
         // Only the configured chain ingestion pipeline can establish authority. Its EVM events
         // have already passed the chain's confirmation policy and watched-contract filter.
         let chain_fact = event.source() == EventSource::Evm && event.block().is_some();
@@ -317,6 +326,11 @@ impl CanonicalKeyProjection {
                         )?;
                     }
                 }
+            }
+            InterfoldEventData::EvmLogObserved(log)
+                if chain_fact && log.event_name == "C4RosterAccepted" =>
+            {
+                self.record_c4_round(event, log)?;
             }
             InterfoldEventData::EvmLogObserved(log)
                 if chain_fact
@@ -567,13 +581,19 @@ impl Handler<InterfoldEvent> for CanonicalKeyProjection {
     type Result = AtomicResponse<Self, ()>;
     fn handle(&mut self, event: InterfoldEvent, _: &mut Self::Context) -> Self::Result {
         AtomicResponse::new(Box::pin(self.observe_ordered(&event).into_actor(self).map(
-            |result, actor, _| {
+            move |result, actor, _| {
                 if let Err(error) = result {
+                    let c4 = actor.is_c4_authority_fact(&event);
                     if error.is::<synchronized::UnsupportedVersion>()
                         || error.is::<early_shares::SpillFailure>()
+                        || c4
                     {
+                        let reason = format!("canonical key projection: {error:#}");
+                        if c4 {
+                            let _ = actor.rejection.set(reason.clone());
+                        }
                         if let Some(bus) = &actor.bus {
-                            bus.fail_event_pipeline(format!("canonical key projection: {error:#}"));
+                            bus.fail_event_pipeline(reason);
                         }
                     }
                     tracing::warn!(%error, "Rejected canonical key observation");

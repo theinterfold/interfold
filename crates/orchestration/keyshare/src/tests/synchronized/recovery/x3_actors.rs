@@ -4,7 +4,7 @@
 //! keep their private DKG state and sign their own consents and decryption contributions.
 
 #[path = "x3_actors/benchmark.rs"]
-mod benchmark;
+pub(super) mod benchmark;
 
 use super::super::publication::DriveSetup;
 use super::*;
@@ -126,16 +126,7 @@ pub(in super::super::super) async fn x3_actor_request(
     );
     let checked = actix::clock::timeout(
         plaintext_timeout,
-        decrypt_sum(
-            profile,
-            committee,
-            &nodes,
-            &id,
-            keys,
-            &rt,
-            &pk,
-            &mut timings,
-        ),
+        decrypt_sum(|id| &nodes[id], &id, keys, &rt, &pk, &mut timings),
     )
     .await
     .with_context(|| {
@@ -334,16 +325,17 @@ async fn prepared_c4_must_match_the_actor_anchored_dealer_messages() -> Result<(
     Ok(())
 }
 
-async fn decrypt_sum(
-    profile: BfvProfile,
-    committee: CiphernodesCommitteeSize,
-    nodes: &[Node],
+pub(super) async fn decrypt_sum<'a>(
+    node_for: impl Fn(usize) -> &'a Node,
     id: &E3id,
     keys: CanonicalPublicKeys,
     rt: &DecryptionRuntime,
     pk: &PublicKey,
     timings: &mut Timings,
 ) -> Result<CheckedPlaintext> {
+    let confirmed = keys.get(id).context("missing confirmed DKG key")?;
+    let profile = confirmed.params_profile;
+    let committee = confirmed.committee_size;
     let encrypt = Instant::now();
     let ciphertext = encrypted_sum(pk)?;
     timings.record("Encrypt operands and add ciphertexts", encrypt.elapsed());
@@ -378,7 +370,7 @@ async fn decrypt_sum(
     let mut bundles = Vec::new();
     let opening_start = Instant::now();
     for &owner in plan.designated() {
-        let node = &nodes[owner as usize];
+        let node = node_for(owner as usize);
         let signed = node.bus.wait_for(EventType::DecryptionshareCreated);
         node.actor.send(opening.clone()).await?;
         node.actor.send(DriveDefinition).await??;

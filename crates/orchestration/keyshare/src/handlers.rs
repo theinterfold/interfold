@@ -21,6 +21,10 @@ impl ThresholdKeyshare {
         if self.ended || state.e3_id != *e3_id || self.canonical_key_published {
             return Ok(false);
         }
+        if self.canonical_keys.c4_round(e3_id).is_some() {
+            // Only confirmed timeout can close the replacement window.
+            return Ok(false);
+        }
 
         Ok(match phase {
             DkgTimeoutPhase::EncryptionKeyCollection => matches!(
@@ -166,6 +170,14 @@ impl Handler<TypedEvent<ComputeRequestError>> for ThresholdKeyshare {
         let ComputeRequestErrorKind::TrBFV(error_kind) = msg.get_err() else {
             return;
         };
+        if matches!(error_kind, e3_trbfv::TrBFVError::CalculateDecryptionKey(_))
+            && self.canonical_keys.uses_c4_rounds(&state.e3_id)
+        {
+            if self.pending.c4_calculation.as_ref() != Some(msg.correlation_id()) {
+                return;
+            }
+            self.pending.c4_calculation = None;
+        }
         let owned = matches!(
             error_kind,
             e3_trbfv::TrBFVError::GenPkShareAndSkSss(_)
@@ -266,7 +278,7 @@ impl Handler<TypedEvent<ShareVerificationComplete>> for ThresholdKeyshare {
     fn handle(
         &mut self,
         msg: TypedEvent<ShareVerificationComplete>,
-        _: &mut Self::Context,
+        ctx: &mut Self::Context,
     ) -> Self::Result {
         if self
             .state
@@ -282,7 +294,13 @@ impl Handler<TypedEvent<ShareVerificationComplete>> for ThresholdKeyshare {
                 if !self.share_verification_applies(&msg)? {
                     return Ok(());
                 }
-                self.apply_share_verification(msg)
+                let ready = msg.kind == VerificationKind::ShareProofs;
+                let ec = msg.get_ctx().clone();
+                self.apply_share_verification(msg)?;
+                if ready {
+                    self.reconcile_c4(ec, ctx);
+                }
+                Ok(())
             },
         )
     }
@@ -394,6 +412,27 @@ impl Handler<TypedEvent<AllDecryptionKeySharesCollected>> for ThresholdKeyshare 
             &self.bus.with_ec(msg.get_ctx()),
             || {
                 let (msg, ec) = msg.into_components();
+                let state = self.state.try_get()?;
+                if let Some(round) = self.canonical_keys.c4_round(&state.e3_id) {
+                    let recovery = self.recovery.try_get()?;
+                    let external = round
+                        .proposal
+                        .dealers
+                        .iter()
+                        .filter(|d| d.party_id != state.party_id)
+                        .count();
+                    if !self.current_c4(&round)?
+                        || msg.shares.len() != external
+                        || msg.shares.iter().any(|(id, share)| {
+                            recovery
+                                .decryption_key_shares
+                                .get(id)
+                                .is_none_or(|saved| **saved != *share)
+                        })
+                    {
+                        return Ok(());
+                    }
+                }
                 self.decryption_key_shared_collector = None;
                 self.dispatch_c4_verification(msg.shares, ec, ctx.address())
             },
@@ -447,6 +486,7 @@ impl Handler<TypedEvent<E3RequestComplete>> for ThresholdKeyshare {
         // No event, collector result or deadline, or selection starts work and no decryption
         // work is redelivered after the end, also while the cleanup below retries.
         self.ended = true;
+        self.drive_c4_relay(ctx);
         if let Some(handle) = self.contribution_running.take() {
             ctx.cancel_future(handle);
         }
@@ -466,6 +506,16 @@ impl Handler<TypedEvent<E3RequestComplete>> for ThresholdKeyshare {
         }
         // The BFV keypair lives until the E3 ends. The actor stops only once its removal is on disk.
         let keys = self.bfv_keys.clone();
+        let rounds = self
+            .state
+            .get()
+            .filter(|_| self.params_profile.is_sync_x3())
+            .and_then(|state| state.committee_size().ok())
+            .map(|size| size.values().n - size.values().h + 1)
+            .unwrap_or(0);
+        let c4 = (0..rounds)
+            .map(|i| self.recovery_payloads.c4_store(i))
+            .collect::<Vec<_>>();
         let setup = (self.params_profile.protocol()
             == e3_fhe_params::BfvDecryptionProtocol::Synchronized)
             .then(|| {
@@ -478,6 +528,10 @@ impl Handler<TypedEvent<E3RequestComplete>> for ThresholdKeyshare {
         ctx.wait(
             async move {
                 keys.settle().await.context("BFV keypair removal failed")?;
+                for round in c4 {
+                    round.scope("setup").remove_sync().await?;
+                    round.scope("authority").remove_sync().await?;
+                }
                 if let Some((setup, repos, id)) = setup {
                     crate::synchronized::ContributionStore::retire(&repos, &id)
                         .await

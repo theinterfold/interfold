@@ -13,7 +13,13 @@ use e3_fhe_params::BfvProfile;
 use e3_request::canonical_key::SynchronizedDkgSelection;
 
 fn fixture() -> Result<(CanonicalPublicKeys, SynchronizedDkgPublicationReady)> {
-    let profile = BfvProfile::SyncDecInsecure64;
+    publication_for(BfvProfile::SyncDecInsecure64, 2)
+}
+
+fn publication_for(
+    profile: BfvProfile,
+    last: u32,
+) -> Result<(CanonicalPublicKeys, SynchronizedDkgPublicationReady)> {
     let size = CiphernodesCommitteeSize::Minimum;
     let mut signers = (1..=3)
         .map(|id| format!("{id:064x}").parse())
@@ -46,7 +52,7 @@ fn fixture() -> Result<(CanonicalPublicKeys, SynchronizedDkgPublicationReady)> {
         params.moduli().to_vec(),
     )?;
     let expected = SynchronizedPublicationExpectation {
-        dealers: vec![0, 2],
+        dealers: vec![0, last],
         threshold_keys: vec![[1; 32], [2; 32]],
         dealer_batch: [3; 32],
         sk_commitments: vec![[4; 32], [5; 32]],
@@ -59,7 +65,7 @@ fn fixture() -> Result<(CanonicalPublicKeys, SynchronizedDkgPublicationReady)> {
         U256::from_be_slice(&binding[..16]).to_be_bytes::<32>(),
         U256::from_be_slice(&binding[16..]).to_be_bytes::<32>(),
         [0; 32],
-        U256::from(2).to_be_bytes::<32>(),
+        U256::from(last).to_be_bytes::<32>(),
         expected.dealer_batch,
     ];
     fields.extend(&expected.threshold_keys);
@@ -112,6 +118,147 @@ fn fixture() -> Result<(CanonicalPublicKeys, SynchronizedDkgPublicationReady)> {
         },
     )?;
     Ok((keys, intent))
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+struct ReplaceDuringSubmit {
+    first: SynchronizedDkgPublicationReady,
+    second: SynchronizedDkgPublicationReady,
+    child: e3_request::canonical_key::C4Proposal,
+}
+
+impl<P: Provider + WalletProvider + Clone + 'static> Handler<ReplaceDuringSubmit>
+    for CiphernodeRegistrySolWriter<P>
+{
+    type Result = ResponseActFuture<Self, ()>;
+
+    fn handle(&mut self, msg: ReplaceDuringSubmit, ctx: &mut Self::Context) -> Self::Result {
+        // Validate and start the parent. Delay its RPC outcome until the child owns the gate.
+        let id = msg.first.e3_id.clone();
+        let completion = self.handle(SubmitSynchronizedPublication(msg.first.clone()), ctx);
+        let wrapper = self
+            .canonical_keys
+            .synchronized_context(&id)
+            .unwrap()
+            .verifying_contract;
+        let digest = self
+            .canonical_keys
+            .c4_approval_digest(&id, &msg.child)
+            .unwrap();
+        self.canonical_keys
+            .remember_c4_round(id.clone(), wrapper, msg.child, digest, 102)
+            .unwrap();
+        self.accept_synchronized_definition(msg.second.clone(), EventSource::Local)
+            .unwrap();
+        assert!(self
+            .accept_synchronized_definition(msg.first, EventSource::Local)
+            .is_err());
+        assert_eq!(
+            self.synchronized_publication.start(&id),
+            Some(msg.second.clone())
+        );
+        Box::pin(completion.map(move |(), actor, _| {
+            assert_eq!(
+                actor.synchronized_publication.pending(&id),
+                Some(&msg.second)
+            );
+            assert!(actor.synchronized_publication.start(&id).is_none());
+            assert!(!actor.synchronized_settled.contains(&id));
+        }))
+    }
+}
+
+#[actix::test]
+async fn c4_writer_replaces_in_flight_parent_and_replays_only_the_confirmed_roster() -> Result<()> {
+    use e3_data::{InMemEventLog, InMemSequenceIndex};
+    use e3_request::canonical_key::C4Proposal;
+    let profile = BfvProfile::SyncDecX3Insecure64;
+    let (keys, first) = publication_for(profile, 1)?;
+    let (_, second) = publication_for(profile, 2)?;
+    let id = first.e3_id.clone();
+    let wrapper = keys.synchronized_context(&id).unwrap().verifying_contract;
+    keys.watch_c4_wrapper(1, wrapper)?;
+    let proposal = |last| C4Proposal {
+        parent: keys.c4_round(&id).map(|p| p.digest).unwrap_or_default(),
+        deadline: 1000,
+        dealers: [0, last]
+            .into_iter()
+            .map(|party_id| DkgDealer {
+                party_id,
+                contribution_hash: [1 + party_id as u8; 32],
+            })
+            .collect(),
+    };
+    let EventFixture { bus, .. } = EventFixture::new()?;
+    let rpc = Asserter::new();
+    rpc.push_success(&"0x1");
+    rpc.push_failure_msg(format!(
+        "execution reverted: 0x{}",
+        hex::encode(crate::contracts::ISynchronizedDkgPublication::InvalidPublication::SELECTOR)
+    ));
+    let provider = EthProvider::new(
+        ProviderBuilder::new()
+            .wallet(EthereumWallet::from(PrivateKeySigner::random()))
+            .connect_mocked_client(rpc),
+    )
+    .await?;
+    let mut writer = CiphernodeRegistrySolWriter::new_with_recovery(
+        &bus,
+        provider,
+        Address::repeat_byte(99),
+        HashMap::new(),
+        HashMap::new(),
+        keys.clone(),
+        vec![],
+    )?;
+    assert!(writer
+        .accept_synchronized_definition(first.clone(), EventSource::Local)
+        .is_err());
+    let parent = proposal(1);
+    let digest = keys.c4_approval_digest(&id, &parent)?;
+    keys.remember_c4_round(id.clone(), wrapper, parent, digest, 101)?;
+    writer.accept_synchronized_definition(first.clone(), EventSource::Local)?;
+    writer.effects_enabled = true;
+    writer.synchronized_publication.enable_effects();
+    assert_eq!(
+        writer.synchronized_publication.start(&id),
+        Some(first.clone())
+    );
+    assert!(writer
+        .accept_synchronized_definition(second.clone(), EventSource::Local)
+        .is_err());
+    let writer = writer.start();
+    writer
+        .send(ReplaceDuringSubmit {
+            first: first.clone(),
+            second: second.clone(),
+            child: proposal(2),
+        })
+        .await?;
+    writer.send(Shutdown).await?;
+    let mut store = EventStore::new(InMemSequenceIndex::new(), InMemEventLog::new())?;
+    for (index, intent) in [first.clone(), second.clone(), first]
+        .into_iter()
+        .enumerate()
+    {
+        store.store_event(InterfoldEvent::<Unsequenced>::new_with_timestamp(
+            intent.into(),
+            None,
+            index as u128 + 1,
+            None,
+            EventSource::Local,
+        ))?;
+    }
+    let reader = EventStoreRouter::new(HashMap::from([(1, store.start())]))
+        .start()
+        .recipient();
+    assert_eq!(
+        recover_synchronized_publications(&reader, 1, &keys).await?,
+        [second]
+    );
+    assert!(keys.get(&id).is_none());
+    Ok(())
 }
 
 fn event(data: impl Into<InterfoldEventData>, source: EventSource) -> InterfoldEvent {

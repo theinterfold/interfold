@@ -14,7 +14,9 @@ impl ThresholdKeyshare {
         let state = self.state.try_get()?;
 
         // Only accept proof for our own party
-        if msg.party_id != state.party_id {
+        if msg.party_id != state.party_id
+            || (state.dkg_roster_fixed && self.canonical_keys.uses_c4_rounds(&state.e3_id))
+        {
             return Ok(());
         }
         if self.params_profile.protocol() == e3_fhe_params::BfvDecryptionProtocol::Synchronized {
@@ -61,7 +63,9 @@ impl ThresholdKeyshare {
         let (msg, ec) = msg.into_components();
         let state = self.state.try_get()?;
 
-        if msg.party_id != state.party_id {
+        if msg.party_id != state.party_id
+            || (state.dkg_roster_fixed && self.canonical_keys.uses_c4_rounds(&state.e3_id))
+        {
             return Ok(());
         }
 

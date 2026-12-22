@@ -16,6 +16,16 @@ contract SynchronizedDecryptionControllerHarness is
 {
     mapping(uint256 => IInterfold.E3Deadlines) private deadlines;
 
+    function finalizeDkg(
+        uint256 id,
+        uint256 deadline,
+        uint256 inputEnd
+    ) external {
+        require(getE3Stage(id) == IInterfold.E3Stage.Requested);
+        deadlines[id].dkgDeadline = deadline;
+        _requests[id].inputWindow[1] = inputEnd;
+    }
+
     function seedCiphertext(
         uint256 id,
         bytes32 contentHash,
@@ -49,6 +59,10 @@ contract SynchronizedDecryptionControllerHarness is
             return IInterfold.E3Stage.Complete;
         if (deadlines[id].decryptionDeadline != 0)
             return IInterfold.E3Stage.CiphertextReady;
+        if (
+            deadlines[id].dkgDeadline != 0 &&
+            _requests[id].committeePublicKey == bytes32(0)
+        ) return IInterfold.E3Stage.CommitteeFinalized;
         return super.getE3Stage(id);
     }
 

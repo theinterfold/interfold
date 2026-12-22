@@ -22,15 +22,24 @@ impl ThresholdKeyshare {
         dishonest_parties: Option<HashSet<u64>>,
     ) -> Result<DecryptionKeyPlan> {
         let state = self.state.try_get()?;
-        let e3_id = state.get_e3_id();
-        let trbfv_config = state.get_trbfv_config();
-
         // Rebuild the exact verified batch from durable input after a restart.
         let current: AggregatingDecryptionKey = state.clone().try_into()?;
         let selected_party_ids = state
             .honest_parties
             .as_ref()
             .ok_or_else(|| anyhow!("DKG roster is not selected"))?;
+        self.plan_for_dealers(&state, &current, selected_party_ids, dishonest_parties)
+    }
+
+    pub(super) fn plan_for_dealers(
+        &self,
+        state: &ThresholdKeyshareState,
+        current: &AggregatingDecryptionKey,
+        selected_party_ids: &BTreeSet<u64>,
+        dishonest_parties: Option<HashSet<u64>>,
+    ) -> Result<DecryptionKeyPlan> {
+        let e3_id = state.get_e3_id();
+        let trbfv_config = state.get_trbfv_config();
         let recovery = self.recovery.try_get()?;
         let verified = recovery
             .verified_dealer_ids
@@ -80,7 +89,7 @@ impl ThresholdKeyshare {
             state.party_id,
             state.committee_size()?,
             trbfv_config,
-            &current,
+            current,
             shares,
             dishonest_parties,
             selected_party_ids,
@@ -145,6 +154,10 @@ impl ThresholdKeyshare {
                     CorrelationId::new(),
                     e3_id.clone(),
                 );
+                let correlation = self
+                    .canonical_keys
+                    .uses_c4_rounds(e3_id)
+                    .then_some(event.correlation_id);
                 self.state.try_mutate(&ec, |mut s| {
                     s.honest_parties = Some(honest_party_ids.clone());
                     s.dkg_roster_fixed = true;
@@ -152,6 +165,7 @@ impl ThresholdKeyshare {
                 })?;
                 self.pending.share_decryption_data = Some((sk_request, esm_requests));
                 self.bus.publish(event, ec.clone())?;
+                self.pending.c4_calculation = correlation;
             }
         }
 
@@ -167,6 +181,20 @@ impl ThresholdKeyshare {
         self_addr: Addr<Self>,
     ) -> Result<()> {
         let (res, ec) = res.into_components();
+        let id = self.state.try_get()?.e3_id;
+        if self.canonical_keys.uses_c4_rounds(&id) {
+            let round = self
+                .canonical_keys
+                .c4_round(&id)
+                .context("unconfirmed C4 calculation")?;
+            anyhow::ensure!(
+                res.e3_id == id
+                    && ec.source() == e3_events::EventSource::Local
+                    && self.pending.c4_calculation.as_ref() == Some(&res.correlation_id)
+                    && self.current_c4(&round)?,
+                "stale synchronized calculation"
+            );
+        }
         let output: CalculateDecryptionKeyResponse = res
             .try_into()
             .context("Error extracting data from compute process")?;
@@ -265,22 +293,26 @@ impl ThresholdKeyshare {
         })?;
 
         self.stop_threshold_share_collector()?;
-        let party_count = self.state.try_get()?.threshold_n;
-        self.recovery.try_mutate(&ec, |mut recovery| {
-            recovery.threshold_share_refs.clear();
-            recovery.collected_threshold_share_ids = None;
-            recovery.share_dispatch_ids.clear();
-            recovery.last_ec = Some(ec.clone());
-            Ok(recovery)
-        })?;
         self.pending.parked_share_verdicts.clear();
-        if let Err(error) = self
-            .recovery_payloads
-            .write_all_share_tombstones(party_count, &ec)
-        {
-            warn!(%error, "Could not retire completed DKG dealer payloads");
+        self.pending.c4_calculation = None;
+        // A confirmed round may still need the exact original verification batch for reserves.
+        if self.canonical_keys.c4_round(e3_id).is_none() {
+            let party_count = self.state.try_get()?.threshold_n;
+            self.recovery.try_mutate(&ec, |mut recovery| {
+                recovery.threshold_share_refs.clear();
+                recovery.collected_threshold_share_ids = None;
+                recovery.share_dispatch_ids.clear();
+                recovery.last_ec = Some(ec.clone());
+                Ok(recovery)
+            })?;
+            if let Err(error) = self
+                .recovery_payloads
+                .write_all_share_tombstones(party_count, &ec)
+            {
+                warn!(%error, "Could not retire completed DKG dealer payloads");
+            }
+            self.recovery_payloads.forget_shares();
         }
-        self.recovery_payloads.forget_shares();
 
         // Publish DecryptionShareProofsPending to ProofRequestActor.
         self.publish_synchronized_recipient_inputs(ec.clone())?;

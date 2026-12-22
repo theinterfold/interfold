@@ -5,6 +5,61 @@
 use super::*;
 
 impl ThresholdKeyshare {
+    // The confirmed log can precede both EffectsEnabled and the actor's roster write. Keep
+    // authenticated rows in the existing snapshot, without handing them to the old collector.
+    // The replacement plan checks the full batch before using any of them.
+    fn hold_confirmed_c4(
+        &mut self,
+        round: &e3_request::canonical_key::C4Round,
+        data: DecryptionKeyShared,
+        ec: EventContext<Sequenced>,
+    ) -> Result<()> {
+        let state = self.state.try_get()?;
+        let ids = round
+            .dealers()
+            .into_iter()
+            .map(u64::from)
+            .collect::<BTreeSet<_>>();
+        if !data.external
+            || state.e3_id != data.e3_id
+            || state.party_id == data.party_id
+            || !ids.contains(&data.party_id)
+            || self.synchronized_dkg_published(&data.e3_id)
+            || crate::domain::timeout_policy::now_unix_secs() >= round.proposal.deadline
+            || ids.iter().any(|id| state.expelled_parties.contains(id))
+        {
+            return Ok(());
+        }
+        let selected = self
+            .recovery
+            .try_get()?
+            .ciphernode_selected
+            .context("missing C4 selection")?;
+        let check = |row: &DecryptionKeyShared| {
+            crate::synchronized::validate_c4_message(
+                &selected,
+                self.interfold_address,
+                row,
+                Some(&ids),
+                None,
+            )
+        };
+        check(&data)?;
+        self.recovery.try_mutate(&ec, |mut recovery| {
+            if recovery
+                .decryption_key_shares
+                .get(&data.party_id)
+                .is_none_or(|old| check(old).is_err())
+            {
+                recovery
+                    .decryption_key_shares
+                    .insert(data.party_id, TypedEvent::new(data, ec.clone()));
+                recovery.last_ec = Some(ec.clone());
+            }
+            Ok(recovery)
+        })
+    }
+
     /// Early authenticated C4 messages are provisional until the complete accepted C2 batch exists.
     /// An invalid provisional message must not reserve its owner's slot across restart.
     pub(in crate::actors::threshold_keyshare) fn discard_unanchored_synchronized_c4(
@@ -67,6 +122,17 @@ impl ThresholdKeyshare {
         ec: EventContext<Sequenced>,
         self_addr: Addr<Self>,
     ) {
+        if self.canonical_keys.uses_c4_rounds(&data.e3_id) {
+            let Some(round) = self.canonical_keys.c4_round(&data.e3_id) else {
+                return;
+            };
+            if !self.current_c4(&round).unwrap_or(false) {
+                if let Err(error) = self.hold_confirmed_c4(&round, data, ec) {
+                    warn!(%error, "Could not retain early C4 delivery");
+                }
+                return;
+            }
+        }
         if !data.external {
             return self.handle_own_decryption_key_share(data, ec);
         }
@@ -292,7 +358,7 @@ impl ThresholdKeyshare {
         // one C4b proof per smudging noise index.
         let expected_esm = ready.es_poly_sum.len();
         let mut c4_count_dishonest: HashSet<u64> = HashSet::new();
-        let party_proofs: Vec<PartyShareDecryptionProofsToVerify> = collected_shares
+        let mut party_proofs: Vec<PartyShareDecryptionProofsToVerify> = collected_shares
             .iter()
             .filter_map(|(&party_id, share)| {
                 if share.signed_e_sm_decryption_proofs.len() != expected_esm {
@@ -365,18 +431,66 @@ impl ThresholdKeyshare {
         );
 
         let committee_size = state.committee_size()?;
-        self.bus.publish(
-            ShareVerificationDispatched {
-                e3_id: e3_id.clone(),
-                kind: VerificationKind::DecryptionProofs,
-                share_proofs: Vec::new(),
-                decryption_proofs: party_proofs,
-                pre_dishonest,
-                params_profile: self.params_profile,
-                committee_size,
-            },
-            ec,
-        )?;
+        let reserve = self.canonical_keys.uses_c4_rounds(e3_id);
+        if reserve {
+            // The dispatch ID must survive a new collector's HashMap iteration order.
+            party_proofs.sort_unstable_by_key(|row| row.sender_party_id);
+        }
+        let dispatch = InterfoldEventData::from(ShareVerificationDispatched {
+            e3_id: e3_id.clone(),
+            kind: VerificationKind::DecryptionProofs,
+            share_proofs: Vec::new(),
+            decryption_proofs: party_proofs,
+            pre_dishonest,
+            params_profile: self.params_profile,
+            committee_size,
+        });
+        if !reserve {
+            return self.bus.publish(dispatch, ec);
+        }
+        let id = EventId::hash(&dispatch);
+        // The snapshot cursor can already be past the verdict. Apply it under a fresh
+        // event on this E3's chain, retaining the original dispatch as evidence.
+        if let Some(verdict) = self.pending.replayed_c4_verdicts.get(&id) {
+            let correlation_id = CorrelationId::new();
+            self.bus.publish(
+                e3_events::AggregationResumed {
+                    e3_id: e3_id.clone(),
+                    phase: AggregationPhase::DkgRoster,
+                    correlation_id,
+                },
+                verdict.get_ctx().clone(),
+            )?;
+            self.pending.c4_resume = Some(correlation_id);
+        } else {
+            self.bus.publish(dispatch, ec)?;
+        }
+        self.pending.c4_dispatch = Some(id);
+        Ok(())
+    }
+
+    pub(super) fn resume_c4_verification(
+        &mut self,
+        resume: e3_events::AggregationResumed,
+        ec: EventContext<Sequenced>,
+    ) -> Result<()> {
+        if !self.effects_enabled
+            || ec.source() != e3_events::EventSource::Local
+            || self.pending.c4_resume != Some(resume.correlation_id)
+            || self.state.try_get()?.e3_id != resume.e3_id
+        {
+            return Ok(());
+        }
+        let Some(dispatch) = self.pending.c4_dispatch else {
+            return Ok(());
+        };
+        let Some(verdict) = self.pending.replayed_c4_verdicts.remove(&dispatch) else {
+            return Ok(());
+        };
+        if self.share_verification_applies(&verdict)? {
+            self.record_share_verification(&verdict, &ec)?;
+            self.handle_share_verification_complete(TypedEvent::new(verdict.into_inner(), ec))?;
+        }
         Ok(())
     }
 

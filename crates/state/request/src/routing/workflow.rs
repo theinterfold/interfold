@@ -78,9 +78,10 @@ impl RequestRouter {
         if let InterfoldEventData::EvmLogObserved(log) = msg.get_data() {
             if has_context
                 && msg.source() == EventSource::Evm
-                && log.contract == "CiphernodeRegistry"
-                && log.event_name == "CommitteeProofPublished"
-                && !log.e3_id.as_ref().is_some_and(|id| completed.contains(id))
+                && ((log.contract == "CiphernodeRegistry"
+                    && log.event_name == "CommitteeProofPublished")
+                    || (log.event_name == "C4RosterAccepted" && msg.block().is_some()))
+                && log.e3_id.as_ref().is_some_and(|id| !completed.contains(id))
             {
                 return RoutingDecision::Process {
                     e3_id: log.e3_id.clone().expect("admitted E3 observation"),

@@ -235,8 +235,8 @@ impl<S: SeqState> Event for InterfoldEvent<S> {
                 self.ctx.block(),
                 self.ctx.ts(),
             )),
-            // Equal C1, C2/C3, C6 or l-BFV generation verdicts can belong to different batches or
-            // re-dispatches: a share batch grows, C1 rosters and C6 batches are replaced, and an
+            // Equal C1–C4, C6 or l-BFV generation verdicts can belong to different batches or
+            // re-dispatches: a share batch grows, C1/C4 rosters and C6 batches are replaced, and an
             // identical l-BFV generation request may be dispatched again deliberately. An error's
             // ID is its payload, so the same failure of two different events has one ID. The cause
             // tells such occurrences apart without changing persisted or network event payloads; a
@@ -247,6 +247,7 @@ impl<S: SeqState> Event for InterfoldEvent<S> {
                     InterfoldEventData::ShareVerificationComplete(ShareVerificationComplete {
                         kind: VerificationKind::PkGenerationProofs
                             | VerificationKind::ShareProofs
+                            | VerificationKind::DecryptionProofs
                             | VerificationKind::ThresholdDecryptionProofs,
                         ..
                     }) | InterfoldEventData::LbfvShareVerificationComplete(
@@ -463,11 +464,16 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn local_batch_verdicts_distinguish_batches_but_deduplicate_retries() {
+    #[actix::test]
+    async fn local_batch_verdicts_distinguish_batches_but_deduplicate_retries() -> anyhow::Result<()>
+    {
+        use crate::{EventBus, EventBusBarrier, EventBusConfig, GetEvents};
+        use actix::Actor;
+
         for kind in [
             VerificationKind::PkGenerationProofs,
             VerificationKind::ShareProofs,
+            VerificationKind::DecryptionProofs,
             VerificationKind::ThresholdDecryptionProofs,
         ] {
             let outcome: InterfoldEventData = ShareVerificationComplete {
@@ -493,8 +499,16 @@ mod tests {
             let replacement = make_result("replacement", 2);
             let replay = make_result("first", 3);
             assert_eq!(first.event_id(), replacement.event_id(), "{kind:?}");
-            assert_ne!(first.delivery_id(), replacement.delivery_id(), "{kind:?}");
-            assert_eq!(first.delivery_id(), replay.delivery_id(), "{kind:?}");
+            let bus = EventBus::new(EventBusConfig::default()).start();
+            let history = EventBus::history(&bus);
+            for (seq, event) in [first, replacement, replay].into_iter().enumerate() {
+                bus.send(event.into_sequenced(seq as u64)).await?;
+            }
+            bus.send(EventBusBarrier).await?;
+            let delivered = history.send(GetEvents::<InterfoldEvent>::new()).await?;
+            assert_eq!(delivered.len(), 2, "{kind:?}");
+            assert_ne!(delivered[0].causation_id(), delivered[1].causation_id());
         }
+        Ok(())
     }
 }

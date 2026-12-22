@@ -23,7 +23,7 @@ pub(super) fn plaintext_flow_timeout() -> Result<Duration> {
     Ok(Duration::from_secs(seconds.get()))
 }
 
-pub(super) struct CheckedPlaintext {
+pub(in super::super) struct CheckedPlaintext {
     pub value: u64,
     pub owners: Vec<u32>,
     pub ciphertext_commitment: [u8; 32],
@@ -31,7 +31,7 @@ pub(super) struct CheckedPlaintext {
 }
 
 #[derive(Default)]
-pub(super) struct Timings(Vec<Value>);
+pub(in super::super) struct Timings(Vec<Value>);
 
 impl Timings {
     pub fn record(&mut self, label: &str, duration: Duration) {

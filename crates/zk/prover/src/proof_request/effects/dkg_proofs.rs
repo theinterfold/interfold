@@ -3,6 +3,7 @@
 //! Dispatch C0 and threshold-share proof work and route compute results.
 
 use crate::utils::total_expected_for_profile;
+use e3_events::EventContextAccessors;
 
 use super::*;
 
@@ -258,10 +259,12 @@ impl ProofRequestActor {
             }
             ComputeResponseKind::Zk(ZkResponse::DkgShareDecryption(resp)) => {
                 // Try C4 decryption proof first, then fall back to C1/C2/C3 threshold
-                if self
-                    .decryption_correlation
-                    .contains_key(&msg.correlation_id)
-                {
+                if let Some((id, _, _)) = self.decryption_correlation.get(&msg.correlation_id) {
+                    if self.canonical_keys.uses_c4_rounds(id)
+                        && (*id != msg.e3_id || ec.source() != e3_events::EventSource::Local)
+                    {
+                        return;
+                    }
                     self.handle_decryption_proof_response(
                         &msg.correlation_id,
                         resp.proof.clone(),

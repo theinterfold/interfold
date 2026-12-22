@@ -20,6 +20,7 @@ use std::path::Path;
 
 #[path = "recovery/chain.rs"]
 mod chain;
+pub(in super::super) use chain::real_c4_reserve;
 #[path = "recovery/publication.rs"]
 mod publication;
 #[path = "recovery/replay.rs"]
@@ -560,8 +561,9 @@ impl Node {
                 selection.params.clone(),
                 setup.signers[owner].address().to_string(),
             );
-            state.dkg_deadline_unix_secs =
-                Some(crate::domain::timeout_policy::now_unix_secs() + setup.dkg_window_secs);
+            state.dkg_deadline_unix_secs = Some(setup.frozen_dkg_deadline.unwrap_or_else(|| {
+                crate::domain::timeout_policy::now_unix_secs() + setup.dkg_window_secs
+            }));
             state.dkg_window_secs = Some(setup.dkg_window_secs);
             state_repo.write_sync(&state).await?;
             root_repo

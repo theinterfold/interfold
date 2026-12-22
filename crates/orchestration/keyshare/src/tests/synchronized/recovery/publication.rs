@@ -97,7 +97,20 @@ pub(super) async fn prove(
     controller: Address,
     signers: &[PrivateKeySigner],
 ) -> Result<ProvenPublication> {
-    let selected = recovered[0]
+    // Keep full-N coordinates even when only the replacement H stores are online.
+    let recovered = recovered
+        .iter()
+        .map(|row| {
+            let owner = row
+                .0
+                .ciphernode_selected
+                .as_ref()
+                .context("missing selection")?
+                .party_id;
+            Ok((usize::try_from(owner)?, row))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let selected = recovered[&0]
         .0
         .ciphernode_selected
         .as_ref()
@@ -108,7 +121,7 @@ pub(super) async fn prove(
     let context = proof_context(selected, controller)?;
     let e3 = &selected.e3_id;
     let binding = setup_binding(&context, e3)?;
-    let roster = recovered[0]
+    let roster = recovered[&0]
         .0
         .dkg_roster
         .as_ref()
@@ -124,10 +137,13 @@ pub(super) async fn prove(
         .iter()
         .map(|d| d.party_id)
         .collect::<BTreeSet<_>>();
-    ensure!(ids.len() == committee.values().h && recovered.len() == committee.values().n);
+    let n = committee.values().n;
     ensure!(
-        roster.kind == DkgCoordinationKind::Roster && roster.has_canonical_dealers(recovered.len())
+        ids.len() == committee.values().h
+            && ids.iter().all(|&id| recovered.contains_key(&(id as usize)))
     );
+    ensure!(recovered.len() == n || (local_c4.is_empty() && recovered.len() == ids.len()));
+    ensure!(roster.kind == DkgCoordinationKind::Roster && roster.has_canonical_dealers(n));
     ensure!(
         roster.recover_address()?
             == selected.committee[roster.party_id as usize].parse::<Address>()?
@@ -135,7 +151,7 @@ pub(super) async fn prove(
     let contributions = ids
         .iter()
         .map(|&id| {
-            let state = &recovered[id as usize].1;
+            let state = &recovered[&(id as usize)].1;
             crate::domain::dealer_identity_for_profile(
                 config.profile,
                 e3,
@@ -153,19 +169,28 @@ pub(super) async fn prove(
     let namespace = config
         .profile
         .artifacts_dir_for_committee(config.committee)?;
-    let mut c0 = Vec::new();
-    let mut c2 = Vec::new();
-    let mut c4 = Vec::new();
-    let mut material = Vec::new();
-    let mut shares = Vec::new();
+    let mut c0 = BTreeMap::new();
+    let mut c2 = BTreeMap::new();
+    let mut c4 = BTreeMap::new();
+    let mut material = BTreeMap::new();
+    let mut shares = BTreeMap::new();
     let crp = create_deterministic_crp_from_default_seed(&config.threshold);
-    for (owner, (root, state)) in recovered.iter().enumerate() {
+    for (&owner, (root, state)) in &recovered {
         let selection = root
             .ciphernode_selected
             .as_ref()
             .context("lost selection")?;
         ensure!(selection.committee == selected.committee && selection.e3_id == *e3);
-        ensure!(root.dkg_roster.as_ref() == Some(roster));
+        let included = dealers.contains(&(owner as u64));
+        let local = root.dkg_roster.as_ref().context("missing local roster")?;
+        ensure!(
+            local.dealers == roster.dealers
+                && local.e3_id == roster.e3_id
+                && local.interfold_address == controller
+                && local.kind == DkgCoordinationKind::Roster
+                && local.recover_address()?
+                    == selected.committee[local.party_id as usize].parse::<Address>()?
+        );
         let saved = root.synchronized.as_ref().context("lost sealed material")?;
         ensure!(saved.context == proof_context(selection, controller)?);
         let key = root.encryption_keys[&(owner as u64)]
@@ -173,30 +198,32 @@ pub(super) async fn prove(
             .signed_payload
             .as_ref()
             .context("lost C0")?;
-        c0.push(authenticated(
-            selection,
-            owner as u32,
-            ProofType::C0PkBfv,
-            key,
-        )?);
-        c2.push(authenticated(
-            selection,
-            owner as u32,
-            ProofType::C2aSkShareComputation,
-            state
-                .signed_sk_share_computation_proof
-                .as_ref()
-                .context("lost C2")?,
-        )?);
+        c0.insert(
+            owner,
+            authenticated(selection, owner as u32, ProofType::C0PkBfv, key)?,
+        );
+        c2.insert(
+            owner,
+            authenticated(
+                selection,
+                owner as u32,
+                ProofType::C2aSkShareComputation,
+                state
+                    .signed_sk_share_computation_proof
+                    .as_ref()
+                    .context("lost C2")?,
+            )?,
+        );
         // Selected C4 artifacts come from peers' reopened snapshots. The outside-H C4 was
         // produced from its disk-restored request and has no publication slot in the H-roster.
         let persisted = recovered
-            .iter()
+            .values()
             .find_map(|(root, _)| root.decryption_key_shares.get(&(owner as u64)));
-        ensure!(!dealers.contains(&(owner as u64)) || persisted.is_some());
+        ensure!(!included || persisted.is_some());
         let message = persisted
             .map(|message| &**message)
-            .unwrap_or(&local_c4[owner]);
+            .or_else(|| local_c4.get(owner))
+            .context("missing C4")?;
         crate::synchronized::validate_c4_message(
             selection,
             controller,
@@ -204,26 +231,32 @@ pub(super) async fn prove(
             Some(&dealers),
             Some(saved),
         )?;
-        c4.push(message.signed_sk_decryption_proof.payload.proof.clone());
-        shares.push(PublicKeyShare::deserialize(
-            &state.pk_share,
-            &config.threshold,
-            crp.clone(),
-        )?);
-        material.push(saved);
+        c4.insert(
+            owner,
+            message.signed_sk_decryption_proof.payload.proof.clone(),
+        );
+        shares.insert(
+            owner,
+            PublicKeyShare::deserialize(&state.pk_share, &config.threshold, crp.clone())?,
+        );
+        material.insert(owner, saved);
     }
     // Check pair agreement using only the newly opened stores/ciphers, not the original setup.
-    let mut outgoing = Vec::new();
-    for (owner, saved) in material.iter().enumerate() {
-        outgoing.push(saved.outgoing_keys.open(
-            config.profile,
-            binding,
-            owner as u32,
-            recovered.len(),
-            &*cipher(owner).await?,
-        )?);
+    let mut outgoing = BTreeMap::new();
+    for &id in &ids {
+        let owner = id as usize;
+        outgoing.insert(
+            owner,
+            material[&owner].outgoing_keys.open(
+                config.profile,
+                binding,
+                owner as u32,
+                n,
+                &*cipher(owner).await?,
+            )?,
+        );
     }
-    for (owner, saved) in material.iter().enumerate() {
+    for (&owner, saved) in &material {
         let incoming = saved
             .incoming_keys
             .as_ref()
@@ -237,7 +270,7 @@ pub(super) async fn prove(
             )?;
         for (row, &dealer) in ids.iter().enumerate() {
             ensure!(
-                incoming[row].as_bytes() == outgoing[dealer as usize][owner].as_bytes(),
+                incoming[row].as_bytes() == outgoing[&(dealer as usize)][owner].as_bytes(),
                 "reopened directed keys disagree for dealer {dealer}, recipient {owner}"
             );
         }
@@ -245,7 +278,7 @@ pub(super) async fn prove(
     let mut native_shares = BTreeMap::new();
     let mut nodes = Vec::new();
     for &id in &ids {
-        let (root, state) = &recovered[id as usize];
+        let (root, state) = recovered[&(id as usize)];
         let selection = root.ciphernode_selected.as_ref().unwrap();
         let c1 = authenticated(
             selection,
@@ -273,7 +306,7 @@ pub(super) async fn prove(
         );
         let plan =
             e3_zk_prover::synchronized::dealer::DealerPlan::from_pending(&pending[id as usize])?;
-        let proofs = [c1, c2[id as usize].clone()]
+        let proofs = [c1, c2[&(id as usize)].clone()]
             .into_iter()
             .chain(c3)
             .enumerate()
@@ -314,7 +347,10 @@ pub(super) async fn prove(
             })
             .collect::<Vec<_>>(),
     )?;
-    let selected_shares: Vec<_> = ids.iter().map(|&id| shares[id as usize].clone()).collect();
+    let selected_shares: Vec<_> = ids
+        .iter()
+        .map(|&id| shares[&(id as usize)].clone())
+        .collect();
     let public_key = PublicKey::from_shares(selected_shares.clone())?;
     let data = PkAggregationCircuitData {
         public_key: public_key.clone(),
@@ -329,14 +365,6 @@ pub(super) async fn prove(
         .iter()
         .map(commitment_field)
         .collect::<Result<Vec<_>>>()?;
-    let sk = material
-        .iter()
-        .map(|saved| saved.sk_commitment.context("lost SK"))
-        .collect::<Result<Vec<_>>>()?;
-    let bundles = material
-        .iter()
-        .map(|saved| saved.key_bundle.context("lost bundle"))
-        .collect::<Result<Vec<_>>>()?;
     let mut recipients = BTreeMap::new();
     let mut outside = Vec::new();
     let dealers = ids
@@ -345,7 +373,7 @@ pub(super) async fn prove(
         .map(|(&id, proof)| {
             let signed = e3_events::SynchronizedDkgProofPublished::sign(
                 e3.clone(),
-                material[id as usize].context.clone(),
+                material[&(id as usize)].context.clone(),
                 e3_events::SynchronizedDkgProofRole::Dealer,
                 proof.clone(),
                 &signers[id as usize],
@@ -358,14 +386,14 @@ pub(super) async fn prove(
             Ok((id, signed))
         })
         .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-    for owner in 0..recovered.len() {
+    for (&owner, proof) in &c4 {
         use fhe_traits::DeserializeParametrized;
-        let root = &recovered[owner].0;
+        let root = &recovered[&owner].0;
         let transport = PublicKey::from_bytes(
             &root.encryption_keys[&(owner as u64)].key.pk_bfv,
             &config.transport,
         )?;
-        let inputs = material[owner].recipient_inputs(
+        let inputs = material[&owner].recipient_inputs(
             root.ciphernode_selected.as_ref().unwrap(),
             controller,
             &transport,
@@ -373,12 +401,9 @@ pub(super) async fn prove(
         )?;
         let plan = RecipientPlan::new(inputs)?;
         let leaves = [
-            (0, c0[owner].clone()),
-            (2, c2[owner].clone()),
-            (
-                3 + (recovered.len() - 1) * config.threshold.moduli().len(),
-                c4[owner].clone(),
-            ),
+            (0, c0[&owner].clone()),
+            (2, c2[&owner].clone()),
+            (3 + (n - 1) * config.threshold.moduli().len(), proof.clone()),
         ]
         .into_iter()
         .map(|(seq, proof)| {
@@ -413,14 +438,14 @@ pub(super) async fn prove(
         let setup = verify_recipient(
             prover,
             &config,
-            &material[owner].context,
+            &material[&owner].context,
             e3,
             &ExpectedSetup {
                 dealers: &ids,
                 threshold_keys: &keys,
                 dealer_batch: batch,
-                sk_commitment: sk[owner],
-                key_bundle: bundles[owner],
+                sk_commitment: material[&owner].sk_commitment.context("lost SK")?,
+                key_bundle: material[&owner].key_bundle.context("lost bundle")?,
             },
             &result.proof,
             "restored-recipient",
@@ -443,7 +468,7 @@ pub(super) async fn prove(
                 id,
                 e3_events::SynchronizedDkgProofPublished::sign(
                     e3.clone(),
-                    material[id as usize].context.clone(),
+                    material[&(id as usize)].context.clone(),
                     e3_events::SynchronizedDkgProofRole::Recipient,
                     recipients[&id].proof.clone(),
                     &signers[id as usize],
@@ -453,8 +478,14 @@ pub(super) async fn prove(
         .collect::<Result<BTreeMap<_, _>>>()?;
     let c5 = prove_c5(prover, &config, &data, "restored-c5")?;
     ensure!(prover.verify_fold_proof(&c5, "restored-c5", 0, &namespace)?);
-    let selected_sk: Vec<_> = ids.iter().map(|&id| sk[id as usize]).collect();
-    let selected_bundles: Vec<_> = ids.iter().map(|&id| bundles[id as usize]).collect();
+    let selected_sk = ids
+        .iter()
+        .map(|&id| material[&(id as usize)].sk_commitment.context("lost SK"))
+        .collect::<Result<Vec<_>>>()?;
+    let selected_bundles = ids
+        .iter()
+        .map(|&id| material[&(id as usize)].key_bundle.context("lost bundle"))
+        .collect::<Result<Vec<_>>>()?;
     let request = plan.publication_request(&native_request, &c5, &recipient_messages)?;
     let SynchronizedDkgProofResponse::Publication { proof: publication } =
         execute_definition(prover, e3, &request, "restored-publication")?

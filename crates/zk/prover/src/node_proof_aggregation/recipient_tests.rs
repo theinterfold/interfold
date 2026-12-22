@@ -31,7 +31,10 @@ struct Fixture {
 }
 
 fn fixture(bus: &BusHandle, recipient: u32) -> Result<Fixture> {
-    let profile = BfvProfile::SyncDecInsecure64;
+    fixture_for(bus, recipient, BfvProfile::SyncDecInsecure64, 2)
+}
+
+fn fixture_for(bus: &BusHandle, recipient: u32, profile: BfvProfile, last: u32) -> Result<Fixture> {
     let size = CiphernodesCommitteeSize::Minimum;
     let config = Configs::for_profile(profile, size)?;
     let mut signers = (1..=3)
@@ -67,7 +70,7 @@ fn fixture(bus: &BusHandle, recipient: u32) -> Result<Fixture> {
         }
         if circuit == CircuitName::DkgShareDecryption {
             fields[3] = field(0);
-            fields[4] = field(2);
+            fields[4] = field(last);
             let end = fields.len();
             fields[end - 2] = field(12);
             fields[end - 1] = field(13);
@@ -94,11 +97,11 @@ fn fixture(bus: &BusHandle, recipient: u32) -> Result<Fixture> {
         params_profile: profile,
         committee_size: size,
         context: context.clone(),
-        dealers: vec![0, 2],
+        dealers: vec![0, last],
         transport_key: field(11),
         sk_commitment: field(12),
         key_bundle: field(13),
-        c2_statements: [0, 2, recipient]
+        c2_statements: [0, last, recipient]
             .into_iter()
             .map(|owner| {
                 (
@@ -121,7 +124,7 @@ fn fixture(bus: &BusHandle, recipient: u32) -> Result<Fixture> {
         proof: make(circuit, recipient),
     })
     .collect();
-    let dealers = [0, 2]
+    let dealers = [0, last]
         .into_iter()
         .map(|owner| {
             let mut context = context.clone();
@@ -188,6 +191,135 @@ fn collect(f: &mut Fixture) -> Result<()> {
         accept(&mut f.actor, leaf.clone())?;
     }
     accept(&mut f.actor, f.plan.inputs.clone())
+}
+
+#[actix::test]
+async fn c4_new_recipient_leaf_and_plan_supersede_early_pending_and_completed_parents() -> Result<()>
+{
+    use e3_events::{DkgDealer, SynchronizedDkgContext};
+    use e3_request::canonical_key::{C4Proposal, SynchronizedDkgSelection};
+    let EventFixture { bus, .. } = EventFixture::new()?;
+    let profile = BfvProfile::SyncDecX3Insecure64;
+    let next = fixture_for(&bus, 0, profile, 2)?;
+    for phase in 0..4 {
+        let mut f = fixture_for(&bus, 0, profile, 1)?;
+        let id = f.plan.inputs.e3_id.clone();
+        let keys = f.actor.canonical_keys.clone();
+        let wrapper = Address::repeat_byte(6);
+        keys.watch_c4_wrapper(1, wrapper)?;
+        keys.remember_synchronized_selection(
+            id.clone(),
+            SynchronizedDkgSelection {
+                params_profile: profile,
+                committee_size: f.plan.inputs.committee_size,
+                interfold_address: f.plan.inputs.context.setup.interfold_address,
+                committee: f.signers.iter().map(|s| s.address()).collect(),
+            },
+        )?;
+        keys.remember_synchronized_context(
+            id.clone(),
+            SynchronizedDkgContext {
+                registry: Address::repeat_byte(5),
+                verifying_contract: wrapper,
+                crypto_config_id: f.plan.inputs.context.setup.crypto_config_id.0,
+            },
+        )?;
+        let advance = |last| -> Result<()> {
+            let proposal = C4Proposal {
+                parent: keys.c4_round(&id).map(|p| p.digest).unwrap_or_default(),
+                deadline: 500,
+                dealers: [0, last]
+                    .into_iter()
+                    .map(|party_id| DkgDealer {
+                        party_id,
+                        contribution_hash: field(party_id as u32 + 1),
+                    })
+                    .collect(),
+            };
+            let digest = keys.c4_approval_digest(&id, &proposal)?;
+            keys.remember_c4_round(id.clone(), wrapper, proposal, digest, 100 + last)
+        };
+        assert!(accept(&mut f.actor, f.plan.inputs.clone()).is_err());
+        advance(1)?;
+        // A reserve's authenticated dealer join may only be delivered once, even across
+        // a roster change. Exercise arrival before fixation, during work and after success.
+        let reserve = next.dealers[1].clone();
+        if phase < 2 {
+            accept(&mut f.actor, reserve.clone())?;
+        }
+        let old_job = if phase == 0 {
+            for leaf in &f.leaves {
+                accept(&mut f.actor, leaf.clone())?;
+            }
+            None
+        } else {
+            collect(&mut f)?;
+            f.actor.dealer.effects = true;
+            f.actor.publish_recipient_work(&id)?;
+            let job = f.actor.recipient.in_flight[&id].clone();
+            if phase == 3 {
+                accept(&mut f.actor, response(&job))?;
+                assert!(f.actor.recipient.records[&id].completed.is_some());
+            }
+            if phase >= 2 {
+                accept(&mut f.actor, reserve.clone())?;
+            }
+            Some(job)
+        };
+        let saved = &f.actor.recipient.records[&id];
+        f.actor.validate_recipient_record(&id, saved)?;
+        assert_eq!(saved.dealers.get(&2), Some(&reserve), "phase {phase}");
+        if phase == 3 {
+            // Exercise the exclusive store below the x3 startup admission guard.
+            let repo = repository(f.actor.recovery_repositories.as_ref().unwrap(), &id);
+            repo.write_sync(saved).await?;
+            let reopened = e3_data::DataStore::from(repo)
+                .read_checked()
+                .await?
+                .unwrap();
+            f.actor.validate_recipient_record(&id, &reopened)?;
+            f.actor.recipient = RecipientCollection::from_records(
+                HashMap::from([(id.clone(), reopened)]),
+                HashSet::new(),
+            );
+            // Even another correctly signed deployment must not evict this reserve.
+            let other = different_controller(reserve.clone(), &next)?;
+            assert!(accept(&mut f.actor, other).is_err());
+        }
+        advance(2)?;
+        accept(&mut f.actor, next.leaves[2].clone())?;
+        assert!(accept(&mut f.actor, f.leaves[2].clone()).is_err());
+        assert!(accept(&mut f.actor, f.plan.inputs.clone()).is_err());
+        if phase == 0 {
+            accept(&mut f.actor, next.dealers[0].clone())?;
+        }
+        accept(&mut f.actor, next.plan.inputs.clone())?;
+        let record = &f.actor.recipient.records[&id];
+        assert!(record.completed.is_none() && record.leaves.len() == 3);
+        f.actor.validate_recipient_record(&id, record)?;
+        f.actor.recipient.unflushed.remove(&id);
+        f.actor.dealer.effects = true;
+        f.actor.publish_recipient_work(&id)?;
+        let fresh = f.actor.recipient.in_flight[&id].clone();
+        if let Some(old) = old_job {
+            assert!(accept(&mut f.actor, response(&old)).is_err());
+            let mut mixed = response(&old);
+            mixed.correlation_id = fresh.correlation_id;
+            assert!(accept(&mut f.actor, mixed).is_err());
+        }
+        accept(&mut f.actor, response(&fresh))?;
+        assert_eq!(
+            f.actor.recipient.records[&id]
+                .completed
+                .as_ref()
+                .unwrap()
+                .setup
+                .dealers,
+            [0, 2]
+        );
+    }
+    bus.flush_event_pipeline().await?;
+    Ok(())
 }
 
 fn response(request: &ComputeRequest) -> ComputeResponse {
@@ -539,35 +671,52 @@ async fn native_c4_fixes_nonprefix_roster_for_all_n_recipients() -> Result<()> {
     Ok(())
 }
 
+fn different_controller(
+    mut dealer: SynchronizedDkgProofPublished,
+    f: &Fixture,
+) -> Result<SynchronizedDkgProofPublished> {
+    let owner = dealer.context.party_id;
+    dealer.context.setup.interfold_address = Address::repeat_byte(99);
+    let binding = crate::synchronized::request_binding(
+        &Configs::for_profile(f.plan.inputs.params_profile, f.plan.inputs.committee_size)?,
+        &dealer.context,
+        &dealer.e3_id,
+    )?;
+    let mut fields = dealer.proof.public_signals.to_vec();
+    fields[..64].fill(0);
+    fields[16..32].copy_from_slice(&binding[0].to_be_bytes());
+    fields[48..64].copy_from_slice(&binding[1].to_be_bytes());
+    dealer.proof.public_signals = ArcBytes::from_bytes(&fields);
+    SynchronizedDkgProofPublished::sign(
+        dealer.e3_id,
+        dealer.context,
+        dealer.role,
+        dealer.proof,
+        &f.signers[owner as usize],
+    )
+}
+
 #[actix::test]
 async fn early_peer_setup_cannot_choose_native_roster_or_poison_replacement() -> Result<()> {
     let EventFixture { bus, .. } = EventFixture::new()?;
     for wrong_controller in [false, true] {
         let mut f = fixture(&bus, 1)?;
         let mut early = f.dealers[0].clone();
-        let mut fields = early.proof.public_signals.to_vec();
         if wrong_controller {
             // Before native intent, the signed controller domain is only a candidate context.
-            early.context.setup.interfold_address = Address::repeat_byte(99);
-            let binding = crate::synchronized::request_binding(
-                &Configs::for_profile(f.plan.inputs.params_profile, f.plan.inputs.committee_size)?,
-                &early.context,
-                &early.e3_id,
-            )?;
-            fields[..64].fill(0);
-            fields[16..32].copy_from_slice(&binding[0].to_be_bytes());
-            fields[48..64].copy_from_slice(&binding[1].to_be_bytes());
+            early = different_controller(early, &f)?;
         } else {
+            let mut fields = early.proof.public_signals.to_vec();
             fields[7 * 32 - 1] = 42; // wrong native C2 messages
+            early.proof.public_signals = ArcBytes::from_bytes(&fields);
+            early = SynchronizedDkgProofPublished::sign(
+                early.e3_id,
+                early.context,
+                early.role,
+                early.proof,
+                &f.signers[0],
+            )?;
         }
-        early.proof.public_signals = ArcBytes::from_bytes(&fields);
-        early = SynchronizedDkgProofPublished::sign(
-            early.e3_id,
-            early.context,
-            early.role,
-            early.proof,
-            &f.signers[0],
-        )?;
         accept(&mut f.actor, early)?;
         accept(&mut f.actor, f.plan.inputs.clone())?;
         assert!(f.actor.recipient.records[&f.plan.inputs.e3_id]

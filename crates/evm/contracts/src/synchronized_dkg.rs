@@ -5,6 +5,26 @@
 alloy_sol_types::sol! {
     #[sol(rpc, abi)]
     #[derive(Debug, PartialEq, Eq)]
+    interface ISynchronizedC4 {
+        struct Proposal {
+            uint256[] dealers;
+            bytes32[] versions;
+            bytes[] approvals;
+        }
+        event C4RosterAccepted(
+            uint256 indexed e3Id, bytes32 parent, bytes32 digest, uint256 deadline,
+            uint256 replaceAfter, uint256[] dealers, bytes32[] versions
+        );
+        function advanceRoster(uint256 e3Id, bytes32 parent, Proposal calldata proposal) external;
+        function currentRoster(uint256 e3Id) external view returns (bytes32);
+        error WrongParent();
+        error InvalidRoster();
+        error ClosedWindow();
+        error TooEarly();
+    }
+
+    #[sol(rpc, abi)]
+    #[derive(Debug, PartialEq, Eq)]
     interface ISynchronizedDkgPublication {
         struct Publication {
             bytes32 pkCommitment;

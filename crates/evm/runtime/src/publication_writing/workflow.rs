@@ -68,6 +68,10 @@ where
         self.pending.contains_key(key)
     }
 
+    pub(crate) fn pending(&self, key: &K) -> Option<&V> {
+        self.pending.get(key)
+    }
+
     /// Finish an attempt. Terminal outcomes remove the intent; retryable outcomes retain it.
     pub(crate) fn finish(&mut self, key: &K, terminal: bool) {
         self.in_flight.remove(key);

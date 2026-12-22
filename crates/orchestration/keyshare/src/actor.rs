@@ -158,6 +158,13 @@ pub type DkgTimingReader = Arc<dyn Fn(E3id) -> DkgTimingFuture + Send + Sync>;
 /// Process-local bridge data rebuilt from the versioned keyshare recovery record.
 #[derive(Default)]
 struct PendingKeyshareWork {
+    c4_relay: Option<crate::synchronized::C4Relay>,
+    c4_attempt: Option<SpawnHandle>,
+    c4_calculation: Option<CorrelationId>,
+    c4_dispatch: Option<EventId>,
+    c4_resume: Option<CorrelationId>,
+    /// Local verdicts replayed before the C4 collector is rebuilt at EffectsEnabled.
+    replayed_c4_verdicts: HashMap<EventId, TypedEvent<ShareVerificationComplete>>,
     synchronized_result: Option<TypedEvent<e3_events::SynchronizedRecipientProofReady>>,
     synchronized_consent: Option<e3_events::SynchronizedDkgConsentPublished>,
     /// Replayed key-generation output waiting for encryption-key recovery.

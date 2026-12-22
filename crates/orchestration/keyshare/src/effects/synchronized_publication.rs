@@ -51,6 +51,31 @@ impl ThresholdKeyshare {
                 && u64::from(result.context.party_id) == state.party_id,
             "setup verdict has another source, request or owner"
         );
+        if self.canonical_keys.uses_c4_rounds(&state.e3_id) {
+            let round = self
+                .canonical_keys
+                .c4_round(&state.e3_id)
+                .context("missing C4 round")?;
+            ensure!(
+                round.matches(&result.setup.dealers),
+                "stale C4 recipient verdict"
+            );
+            if self
+                .pending
+                .synchronized_result
+                .as_ref()
+                .is_some_and(|r| !round.matches(&r.setup.dealers))
+            {
+                self.pending.synchronized_result = None;
+            }
+            if self
+                .synchronized_setup
+                .as_ref()
+                .is_some_and(|s| !round.matches(&s.result().setup.dealers))
+            {
+                self.synchronized_setup = None;
+            }
+        }
         if let Some(saved) = &self.synchronized_setup {
             ensure!(
                 **saved.result() == *result,
@@ -104,12 +129,21 @@ impl ThresholdKeyshare {
         let Some(selected) = recovery.ciphernode_selected else {
             return Ok(());
         };
-        let candidate = self.pending.synchronized_result.clone().zip(
-            recovery
-                .synchronized
-                .filter(|material| material.incoming_keys.is_some()),
-        );
-        let store = self.recovery_payloads.synchronized_setup();
+        let round = self.canonical_keys.c4_round(&selected.e3_id);
+        if round.is_none() && self.canonical_keys.uses_c4_rounds(&selected.e3_id) {
+            return Ok(());
+        }
+        let candidate = self
+            .pending
+            .synchronized_result
+            .clone()
+            .zip(recovery.synchronized.filter(|material| {
+                material.incoming_keys.is_some()
+                    && round
+                        .as_ref()
+                        .is_none_or(|r| r.matches(&material.dealer_ids))
+            }));
+        let store = self.recovery_payloads.setup_for_round(round.as_ref());
         let interfold = self.interfold_address;
         let cipher = self.cipher.clone();
         let published = self.canonical_key_published;
@@ -160,6 +194,11 @@ impl ThresholdKeyshare {
                         )?
                     }
                 };
+                if let Some(round) = round {
+                    ensure!(round.matches(&intent.result().setup.dealers)
+                        && keys.c4_round(&selected.e3_id).as_ref() == Some(&round),
+                        "saved setup differs from confirmed C4");
+                }
                 if let Err(error) = store.record(&intent).await {
                     return Ok(setup_store_failure(error));
                 }
@@ -185,6 +224,12 @@ impl ThresholdKeyshare {
                 self.synchronized_setup_failures = 0;
                 self.cancel_synchronized_setup_retry(ctx);
                 if let Some(intent) = intent {
+                    if !self
+                        .canonical_keys
+                        .accepts_c4_roster(&intent.selected().e3_id, &intent.result().setup.dealers)
+                    {
+                        return;
+                    }
                     self.synchronized_setup = Some(*intent);
                     self.pending.synchronized_result = None;
                     if let Err(error) = self.publish_synchronized_consent_definition(ctx) {
@@ -231,7 +276,7 @@ impl ThresholdKeyshare {
         }
     }
 
-    fn cancel_synchronized_setup_retry(&mut self, ctx: &mut actix::Context<Self>) {
+    pub(super) fn cancel_synchronized_setup_retry(&mut self, ctx: &mut actix::Context<Self>) {
         if let Some(retry) = self.synchronized_setup_retry.take() {
             ctx.cancel_future(retry);
         }
@@ -279,6 +324,12 @@ impl ThresholdKeyshare {
             return Ok(());
         };
         let e3 = &intent.selected().e3_id;
+        if let Some(round) = self.canonical_keys.c4_round(e3) {
+            if !round.matches(&intent.result().setup.dealers) || !self.current_c4(&round)? {
+                self.discard_synchronized_consent(ctx);
+                return Ok(());
+            }
+        }
         // A canonical publication ends consent work, but keeps the local setup for every recipient.
         if self.canonical_key_published || self.canonical_keys.get(e3).is_some() {
             self.discard_synchronized_consent(ctx);

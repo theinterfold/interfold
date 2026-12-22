@@ -13,6 +13,8 @@ use std::{
     sync::{Arc, RwLock},
 };
 
+mod c4;
+pub use c4::{C4Progress, C4Proposal, C4Round, C4Window};
 mod synchronized;
 pub use synchronized::{SynchronizedDkgAuthority, SynchronizedDkgSelection};
 mod synchronized_output;
@@ -82,6 +84,8 @@ struct CanonicalKeyState {
     ciphertext_hashes: HashMap<E3id, Vec<B256>>,
     synchronized_contexts: HashMap<E3id, e3_events::SynchronizedDkgContext>,
     synchronized_selections: HashMap<E3id, SynchronizedDkgSelection>,
+    c4_wrappers: std::collections::HashSet<(u64, Address)>,
+    c4: HashMap<E3id, Vec<C4Round>>,
     synchronized_outputs: HashMap<E3id, synchronized_output::Publication>,
 }
 
@@ -127,6 +131,20 @@ impl CanonicalPublicKeys {
 
     fn insert_authority(&self, id: E3id, key: CanonicalPublicKey) -> Result<()> {
         let mut keys = self.0.write().expect("canonical key lock");
+        if keys.uses_c4_rounds(&id) {
+            let Some(round) = keys.c4.get(&id).and_then(|history| history.last()) else {
+                anyhow::bail!("missing confirmed C4 history at publication");
+            };
+            ensure!(
+                matches!(&key.dkg_anchors, CanonicalDkgAnchors::Synchronized(authority)
+                    if round.matches(&authority.party_ids))
+                    && keys
+                        .synchronized_selections
+                        .get(&id)
+                        .is_some_and(|s| s.committee == key.committee),
+                "publication differs from confirmed C4 roster"
+            );
+        }
         if let Some(existing) = keys.authority.get(&id) {
             ensure!(
                 existing == &key,
@@ -145,6 +163,7 @@ impl CanonicalPublicKeys {
         keys.ciphertext_hashes.remove(id);
         keys.synchronized_contexts.remove(id);
         keys.synchronized_selections.remove(id);
+        keys.c4.remove(id);
         keys.synchronized_outputs.remove(id);
     }
 

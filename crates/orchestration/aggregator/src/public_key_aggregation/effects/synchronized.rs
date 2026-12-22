@@ -135,7 +135,10 @@ impl PublicKeyAggregator {
                 "recovered publication selection differs from finalized committee"
             );
         }
-        record.validate(runtime.interfold)?;
+        record.validate(runtime.interfold, &runtime.keys)?;
+        if record.superseded(&runtime.keys) {
+            record.reset_c4();
+        }
         // The mutable SS snapshot cursor may have passed inputs delivered before local C4
         // fixation. Scan the complete E3 history, including that prefix, with effects fenced.
         crate::history::visit_e3_history(history, &id, |event| {
@@ -147,14 +150,14 @@ impl PublicKeyAggregator {
                     | InterfoldEventData::SynchronizedDkgProofPublished(_)
                     | InterfoldEventData::SynchronizedDkgConsentPublished(_)
             ) {
+                if let Some(round) = runtime.keys.c4_round(&id) {
+                    if record.check_c4_input(&round, data).is_err() {
+                        return Ok(());
+                    }
+                }
                 let mut next = record.clone();
                 if next
-                    .intake(
-                        data,
-                        event.get_ctx(),
-                        runtime.interfold,
-                        runtime.keys.synchronized_context(&id),
-                    )
+                    .intake(data, event.get_ctx(), runtime.interfold, &runtime.keys)
                     .is_ok()
                 {
                     *record = next;
@@ -164,7 +167,7 @@ impl PublicKeyAggregator {
         })
         .await?;
         record.prune_consents(runtime.keys.synchronized_context(&id))?;
-        record.validate(runtime.interfold)?;
+        record.validate(runtime.interfold, &runtime.keys)?;
         runtime.repository.write_sync(record).await?;
         Ok(())
     }
@@ -193,6 +196,39 @@ impl PublicKeyAggregator {
         ec: &EventContext<Sequenced>,
         ctx: &mut Context<Self>,
     ) -> Result<()> {
+        if let Some(runtime) = &mut self.synchronized {
+            if let Some(record) = &mut runtime.record {
+                if record.superseded(&runtime.keys) {
+                    record.reset_c4();
+                    runtime.published = false;
+                    runtime.in_flight = None;
+                    runtime.invalid_work = false;
+                    runtime.retry_delay = Duration::from_secs(1);
+                    for timer in [
+                        runtime.outcome_timer.take(),
+                        runtime.retry.take(),
+                        runtime.flush_retry.take(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        ctx.cancel_future(timer);
+                    }
+                }
+                if let Some(round) = runtime.keys.c4_round(&self.e3_id) {
+                    record.check_c4_input(&round, data)?;
+                } else if runtime.keys.uses_c4_rounds(&self.e3_id)
+                    && matches!(
+                        data,
+                        InterfoldEventData::SynchronizedDkgConsentPublished(_)
+                            | InterfoldEventData::SynchronizedRecipientProofReady(_)
+                            | InterfoldEventData::SynchronizedDkgProofPublished(_)
+                    )
+                {
+                    return Ok(());
+                }
+            }
+        }
         // Many capabilities share this E3's compute mailbox. Only our current correlation can
         // answer this phase; unrelated and superseded outcomes are not aggregation errors.
         let pending = self
@@ -388,12 +424,7 @@ impl PublicKeyAggregator {
                     ctx.cancel_future(timer);
                 }
             }
-            _ => next.intake(
-                data,
-                ec,
-                runtime.interfold,
-                runtime.keys.synchronized_context(&self.e3_id),
-            )?,
+            _ => next.intake(data, ec, runtime.interfold, &runtime.keys)?,
         }
         self.flush_synchronized_publication(next, ctx)
     }
@@ -408,7 +439,7 @@ impl PublicKeyAggregator {
             .as_mut()
             .context("missing publication owner")?;
         next.prune_consents(runtime.keys.synchronized_context(&self.e3_id))?;
-        next.validate(runtime.interfold)?;
+        next.validate(runtime.interfold, &runtime.keys)?;
         if self.effects_enabled && self.is_aggregator && next.native()?.is_some() {
             next.started = true;
         }
@@ -585,6 +616,9 @@ impl PublicKeyAggregator {
         let Some(record) = &runtime.record else {
             return Ok(());
         };
+        if record.superseded(&runtime.keys) {
+            return Ok(());
+        }
         let Some(native) = record.native()? else {
             return Ok(());
         };

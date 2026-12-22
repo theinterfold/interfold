@@ -3,6 +3,12 @@
 //! Generate, correlate, sign, and publish C4 proof bundles.
 
 use super::*;
+use crate::workflow::proof_request::C4Dispatch;
+use e3_events::EventContextAccessors;
+use e3_zk_config::{
+    synchronized::{public_signals::PublicSignals, Configs},
+    CircuitName,
+};
 
 impl ProofRequestActor {
     /// Handle DecryptionShareProofsPending: dispatch C4 proof generation.
@@ -25,6 +31,82 @@ impl ProofRequestActor {
             );
             return;
         }
+        self.dispatch_decryption_proofs(msg);
+    }
+
+    pub(in crate::actors::proof_request) fn dispatch_decryption_proofs(
+        &mut self,
+        msg: TypedEvent<DecryptionShareProofsPending>,
+    ) {
+        let c4_round = if self.canonical_keys.uses_c4_rounds(&msg.e3_id) {
+            let Some(round) = self.canonical_keys.c4_round(&msg.e3_id) else {
+                return;
+            };
+            let Some(selection) = self.canonical_keys.synchronized_selection(&msg.e3_id) else {
+                return;
+            };
+            let Some(sync) = &msg.sk_request.synchronized else {
+                return;
+            };
+            if msg.get_ctx().source() != e3_events::EventSource::Local
+                || self.canonical_keys.get(&msg.e3_id).is_some()
+                || msg.sk_request.params_profile != selection.params_profile
+                || msg.sk_request.committee_size != selection.committee_size
+                || msg.node.parse::<alloy::primitives::Address>().ok()
+                    != Some(self.signer.address())
+                || selection.committee.get(msg.party_id as usize) != Some(&self.signer.address())
+                || sync.context.party_id as u64 != msg.party_id
+                || sync.context.setup.interfold_address != selection.interfold_address
+                || sync.context.setup.committee_hash
+                    != e3_committee_hash::hash_committee_addresses(&selection.committee)
+                || !msg.esm_requests.is_empty()
+                || !round.matches(&sync.dealer_ids)
+            {
+                return;
+            }
+            let Ok(config) =
+                Configs::for_profile(selection.params_profile, selection.committee_size)
+            else {
+                return;
+            };
+            let Ok(binding) =
+                crate::synchronized::request_binding(&config, &sync.context, &msg.e3_id)
+            else {
+                return;
+            };
+            if sync.expected_commitments.len() != sync.dealer_ids.len()
+                || sync
+                    .expected_commitments
+                    .iter()
+                    .any(|row| row.len() != config.threshold.moduli().len())
+            {
+                return;
+            }
+            // A cold restart can have every signed C0-C3 row and no process-local sequence map.
+            // The synchronized layout fixes the single C4 slot without reproving a dealer.
+            let Ok(seq) = crate::synchronized::recipient::leaf_sequence(
+                &config,
+                CircuitName::DkgShareDecryption,
+            ) else {
+                return;
+            };
+            self.node_agg_meta.insert(
+                msg.e3_id.clone(),
+                NodeAggregationMeta {
+                    party_id: msg.party_id,
+                    total_expected: seq + 1,
+                    c4_proofs: 1,
+                },
+            );
+            Some(C4Dispatch {
+                digest: round.digest.0,
+                binding,
+                outgoing_root: sync.expected_outgoing_root,
+                commitments: sync.expected_commitments.concat(),
+            })
+        } else {
+            None
+        };
         // C4 seqs follow C0-C3, whose count `ThresholdSharePending` sets; it releases this hold.
         // Without proof aggregation the seqs are unused, so the request does not wait.
         let c4_base_seq = match self.node_agg_meta.get(&msg.e3_id) {
@@ -40,7 +122,9 @@ impl ProofRequestActor {
         let e3_id = msg.e3_id.clone();
         let esm_count = msg.esm_requests.len();
 
-        if self.pending_decryption.contains_key(&e3_id) {
+        if self.pending_decryption.get(&e3_id).is_some_and(|p| {
+            p.c4_round.as_ref().map(|r| r.digest) == c4_round.as_ref().map(|r| r.digest)
+        }) {
             warn!(
                 "Duplicate DecryptionShareProofsPending for E3 {} — ignoring",
                 e3_id
@@ -48,9 +132,13 @@ impl ProofRequestActor {
             return;
         }
 
+        // The shared E3 and C4 sequence slot survive advancement; the correlation cannot.
+        self.decryption_correlation
+            .retain(|_, (id, _, _)| *id != e3_id);
         self.pending_decryption.insert(
             e3_id.clone(),
             PendingDecryptionProofs {
+                c4_round,
                 party_id: msg.party_id,
                 node: msg.node,
                 ec: ec.clone(),
@@ -89,7 +177,8 @@ impl ProofRequestActor {
         proof: Proof,
         ec: &EventContext<Sequenced>,
     ) {
-        let Some((e3_id, kind, seq)) = self.decryption_correlation.remove(correlation_id) else {
+        let Some((e3_id, kind, seq)) = self.decryption_correlation.get(correlation_id).cloned()
+        else {
             return;
         };
 
@@ -100,6 +189,39 @@ impl ProofRequestActor {
             );
             return;
         };
+        if let Some(expected) = &pending.c4_round {
+            let Some(round) = self.canonical_keys.c4_round(&e3_id) else {
+                return;
+            };
+            if round.digest.0 != expected.digest || self.canonical_keys.get(&e3_id).is_some() {
+                return;
+            }
+            let Some(selection) = self.canonical_keys.synchronized_selection(&e3_id) else {
+                return;
+            };
+            let Ok(config) =
+                Configs::for_profile(selection.params_profile, selection.committee_size)
+            else {
+                return;
+            };
+            let Ok(public) = PublicSignals::decode(
+                &config,
+                CircuitName::DkgShareDecryption,
+                &proof.public_signals,
+            ) else {
+                return;
+            };
+            if proof.circuit != CircuitName::DkgShareDecryption
+                || public.binding() != Some(expected.binding)
+                || public.outgoing_root() != Some(expected.outgoing_root)
+                || public.message_commitments() != Some(expected.commitments.as_slice())
+                || public.party_id().map(u64::from) != Some(pending.party_id)
+                || public.dealers().is_none_or(|ids| !round.matches(&ids))
+            {
+                return;
+            }
+        }
+        self.decryption_correlation.remove(correlation_id);
 
         let proof_for_agg = proof.clone();
         match kind {

@@ -240,7 +240,10 @@ fn publication_selection_requires_confirmed_finalization_and_is_immutable() -> R
 
 impl Fixture {
     fn new() -> Result<Self> {
-        let profile = BfvProfile::SyncDecInsecure64;
+        Self::for_profile(BfvProfile::SyncDecInsecure64)
+    }
+
+    fn for_profile(profile: BfvProfile) -> Result<Self> {
         let size = CiphernodesCommitteeSize::Minimum;
         let (params, _) = profile.build_pair()?;
         let bytes = e3_bfv_client::client::generate_public_key(
@@ -364,6 +367,165 @@ impl Fixture {
             CanonicalKeyProjection::new(keys.clone(), HashMap::from([(1, self.interfold)]));
         (keys, projection)
     }
+}
+
+#[actix::test]
+async fn c4_history_requires_the_frozen_emitter_and_an_unbroken_parent_chain() -> Result<()> {
+    use e3_event_system::EventSystem;
+    use e3_evm_contracts::synchronized_dkg::ISynchronizedC4::C4RosterAccepted;
+    use e3_request::canonical_key::C4Proposal;
+    use std::time::Duration;
+
+    let f = Fixture::for_profile(BfvProfile::SyncDecX3Insecure64)?;
+    let id = &f.request.e3_id;
+    let wrapper = f.context.context.verifying_contract;
+    let other = Address::repeat_byte(10);
+    let open = || -> Result<_> {
+        let (keys, mut projection) = f.projection();
+        keys.watch_c4_wrapper(1, wrapper)?;
+        keys.watch_c4_wrapper(1, other)?;
+        projection.observe(&event(f.request.clone(), EventSource::Evm, Some(1)))?;
+        projection.observe(&event(f.context.clone(), EventSource::Evm, Some(1)))?;
+        let finalized = e3_events::CommitteeFinalized {
+            e3_id: id.clone(),
+            committee: f.committee.iter().map(ToString::to_string).collect(),
+            scores: Vec::new(),
+            chain_id: 1,
+        };
+        projection.observe(&event(finalized, EventSource::Evm, Some(2)))?;
+        Ok((keys, projection))
+    };
+    let (keys, mut projection) = open()?;
+    let accepted = |last: u64| -> Result<_> {
+        let proposal = C4Proposal {
+            parent: keys.c4_round(id).map(|p| p.digest).unwrap_or_default(),
+            deadline: 100,
+            dealers: [0, last]
+                .map(|party_id| e3_events::DkgDealer {
+                    party_id,
+                    contribution_hash: [1 + party_id as u8; 32],
+                })
+                .to_vec(),
+        };
+        Ok(C4RosterAccepted {
+            e3Id: id.clone().try_into()?,
+            parent: proposal.parent,
+            digest: keys.c4_approval_digest(id, &proposal)?,
+            deadline: U256::from(proposal.deadline),
+            replaceAfter: U256::from(30 * last),
+            dealers: proposal
+                .dealers
+                .iter()
+                .map(|d| U256::from(d.party_id))
+                .collect(),
+            versions: proposal
+                .dealers
+                .iter()
+                .map(|d| d.contribution_hash.into())
+                .collect(),
+        })
+    };
+    let observed = |row: &C4RosterAccepted, emitter: Address| {
+        let mut log = f.raw("C4RosterAccepted", row);
+        log.contract = emitter.to_string();
+        event(log, EventSource::Evm, Some(3))
+    };
+    let mut parent = accepted(1)?;
+    assert!(projection.observe(&observed(&parent, other)).is_err());
+    assert!(keys.c4_round(id).is_none());
+    let initial = observed(&parent, wrapper);
+    projection.observe(&initial)?;
+    parent.replaceAfter += U256::from(1);
+    assert!(projection.observe(&observed(&parent, wrapper)).is_err());
+    let child = accepted(2)?;
+    let successor = observed(&child, wrapper);
+    let (cold, mut incomplete) = open()?;
+    assert!(incomplete.observe(&successor).is_err());
+    assert!(cold.c4_round(id).is_none());
+    // The publication fixture names [0, 2]. The same facts cannot install it under [0, 1].
+    incomplete.observe(&initial)?;
+    incomplete.observe(&event(f.proof(), EventSource::Evm, Some(4)))?;
+    assert!(incomplete
+        .observe(&event(f.authority(), EventSource::Evm, Some(4)))
+        .is_err());
+    assert!(cold.get(id).is_none());
+
+    projection.observe(&successor)?;
+    projection.observe(&initial)?;
+    assert_eq!(keys.c4_round(id).unwrap().digest, child.digest);
+    assert!(keys.get(id).is_none());
+    projection.observe(&event(f.proof(), EventSource::Evm, Some(4)))?;
+    projection.observe(&event(f.authority(), EventSource::Evm, Some(4)))?;
+    assert!(keys.get(id).is_some());
+
+    // Neither peer delivery nor an unconfirmed notification can advance or halt the chain.
+    for (source, block) in [
+        (EventSource::Net, Some(3)),
+        (EventSource::Local, Some(3)),
+        (EventSource::Evm, None),
+    ] {
+        let (keys, mut projection) = open()?;
+        projection.observe(&event(successor.get_data().clone(), source, block))?;
+        assert!(keys.c4_round(id).is_none());
+    }
+
+    // Live ingestion must also stop if either publication row reveals a missing advance.
+    for (first, fact, reason) in [
+        (None, successor.get_data().clone(), "missing C4 history"),
+        (
+            Some(f.proof()),
+            f.authority().into(),
+            "publication differs from confirmed C4 roster",
+        ),
+        (
+            Some(f.authority()),
+            f.proof().into(),
+            "publication differs from confirmed C4 roster",
+        ),
+    ] {
+        let system = EventSystem::new().with_fresh_bus().with_aggregate_config(
+            e3_events::AggregateConfig::new(HashMap::from([(AggregateId::new(1), Duration::ZERO)])),
+        );
+        let mut failure = system.failure_receiver();
+        let bus = system.handle()?.enable("incomplete-c4");
+        let (keys, mut live) = open()?;
+        if let Some(first) = first {
+            live.observe(&initial)?;
+            live.observe(&event(first, EventSource::Evm, Some(4)))?;
+        }
+        let before = keys.c4_round(id);
+        live.attach(&bus).await?;
+        let subscribers = bus.history();
+        bus.publish_from_remote(fact, 1, Some(4), EventSource::Evm)?;
+        actix::clock::timeout(Duration::from_secs(2), failure.changed()).await??;
+        assert!(failure.borrow().as_ref().unwrap().contains(reason));
+        assert_eq!(keys.c4_round(id), before);
+        assert!(keys.get(id).is_none());
+        assert!(bus
+            .publish_from_remote(initial.get_data().clone(), 2, Some(5), EventSource::Evm)
+            .is_err());
+        // A queued replay bypasses live admission. It must see the same failure and cannot
+        // fill the gap after the fact, even with an otherwise valid next row.
+        let next = if before.is_none() {
+            &initial
+        } else {
+            &successor
+        };
+        let error = bus
+            .event_bus()
+            .send(e3_events::EventBusFanout(next.clone()))
+            .await?
+            .unwrap_err();
+        assert!(error.to_string().contains(reason));
+        assert_eq!(keys.c4_round(id), before);
+        bus.publish_shutdown_and_wait().await?;
+        let delivered = subscribers.send(e3_events::GetEvents::new()).await?;
+        assert!(
+            matches!(delivered.as_slice(), [event] if matches!(event.get_data(), InterfoldEventData::Shutdown(_))),
+            "rejected authority reached domain subscribers"
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn synchronized_writer_fixture() -> Result<(E3id, Address, CanonicalPublicKeys)> {

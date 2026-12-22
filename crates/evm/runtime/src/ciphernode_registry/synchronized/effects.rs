@@ -21,6 +21,8 @@ pub(super) fn is_terminal(error: &anyhow::Error) -> bool {
         || [
             ISynchronizedDkgPublication::InvalidSynchronizedDkgPublication::SELECTOR,
             ISynchronizedDkgPublication::InvalidPublication::SELECTOR,
+            e3_evm_contracts::synchronized_dkg::ISynchronizedC4::InvalidRoster::SELECTOR,
+            e3_evm_contracts::synchronized_dkg::ISynchronizedC4::ClosedWindow::SELECTOR,
         ]
         .into_iter()
         .any(|selector| contains_error_selector(&format!("{error:?}"), selector))
@@ -90,23 +92,7 @@ pub async fn publish_synchronized_committee_definition<
     keys: &CanonicalPublicKeys,
     intent: &SynchronizedDkgPublicationReady,
 ) -> Result<Vec<TransactionReceipt>> {
-    anyhow::ensure!(
-        provider.chain_id() == intent.e3_id.chain_id(),
-        "publication belongs to another chain"
-    );
-    let selection = keys
-        .synchronized_selection(&intent.e3_id)
-        .context("missing confirmed selection")?;
-    let context = keys
-        .synchronized_context(&intent.e3_id)
-        .context("missing frozen context")?;
-    let candidate = selection.validate_publication(context, intent)?;
-    if let Some(confirmed) = keys.get(&intent.e3_id) {
-        anyhow::ensure!(
-            confirmed == candidate,
-            "publication differs from confirmed authority"
-        );
-    }
+    let candidate = super::validate_synchronized_intent(keys, provider.chain_id(), intent)?;
     publish_validated(provider, intent, &candidate).await
 }
 

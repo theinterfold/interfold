@@ -160,6 +160,7 @@ fn store_proof_dedupes_by_key() {
 #[test]
 fn decryption_completes_when_sk_and_all_esm_present() {
     let mut d = PendingDecryptionProofs {
+        c4_round: None,
         party_id: 7,
         node: "n".into(),
         ec: ec(),
@@ -178,6 +179,7 @@ fn decryption_completes_when_sk_and_all_esm_present() {
 #[test]
 fn decryption_requires_contiguous_esm_indices() {
     let mut d = PendingDecryptionProofs {
+        c4_round: None,
         party_id: 7,
         node: "n".into(),
         ec: ec(),

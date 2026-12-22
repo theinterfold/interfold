@@ -151,9 +151,19 @@ impl PendingThresholdProofs {
     }
 }
 
+/// Public inputs from the accepted native plan. Keep no private opening in the response gate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct C4Dispatch {
+    pub digest: [u8; 32],
+    pub binding: [u128; 2],
+    pub outgoing_root: [u8; 32],
+    pub commitments: Vec<[u8; 32]>,
+}
+
 /// Pending C4 (DkgShareDecryption) proof generation state.
 #[derive(Clone, Debug)]
 pub(crate) struct PendingDecryptionProofs {
+    pub(crate) c4_round: Option<C4Dispatch>,
     pub(crate) party_id: u64,
     pub(crate) node: String,
     pub(crate) ec: EventContext<Sequenced>,

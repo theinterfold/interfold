@@ -222,7 +222,9 @@ impl ThresholdKeyshare {
         let state = self.state.try_get()?;
         // A collector can send its result before it stops; after the decryption-key calculation
         // retired the batch, that result must not restore it.
-        if !state.state.share_collection_is_open() {
+        if !state.state.share_collection_is_open()
+            || (state.dkg_roster_fixed && self.canonical_keys.uses_c4_rounds(&state.e3_id))
+        {
             return Ok(false);
         }
         let expelled = state.expelled_parties;
@@ -349,9 +351,9 @@ impl ThresholdKeyshare {
     pub(in crate::actors::threshold_keyshare) fn record_share_verification(
         &mut self,
         event: &TypedEvent<ShareVerificationComplete>,
+        ec: &EventContext<Sequenced>,
     ) -> Result<()> {
         let event = event.clone();
-        let ec = event.get_ctx().clone();
         let verified_dealer_ids = if event.kind == VerificationKind::ShareProofs {
             let recovery = self.recovery.try_get()?;
             let state = self.state.try_get()?;
@@ -370,7 +372,7 @@ impl ThresholdKeyshare {
         } else {
             None
         };
-        self.recovery.try_mutate(&ec, |mut recovery| {
+        self.recovery.try_mutate(ec, |mut recovery| {
             match event.kind {
                 VerificationKind::ShareProofs => {
                     recovery.verified_dealer_ids = verified_dealer_ids;
@@ -520,6 +522,25 @@ impl ThresholdKeyshare {
             "unsupported threshold-keyshare recovery schema version {}",
             recovery.schema_version
         );
+        let state = self.state.try_get()?;
+        if !self.synchronized_dkg_published(&state.e3_id)
+            && self.canonical_keys.c4_round(&state.e3_id).is_some()
+            && recovery.share_verification_complete.is_some()
+            && matches!(
+                state.state,
+                KeyshareState::AggregatingDecryptionKey(_) | KeyshareState::ReadyForDecryption(_)
+            )
+        {
+            // Reconcile both snapshots against confirmed history before replaying any C4 work.
+            // A crash between their writes can leave the old material with the new honest set.
+            let ec = recovery.last_ec.unwrap_or(effects_context);
+            self.apply_held_ready_updates(ec.clone())?;
+            if let Some(ready) = recovery.dkg_ready {
+                self.bus.publish(ready, ec.clone())?;
+            }
+            self_addr.try_send(crate::synchronized::StartC4(ec))?;
+            return Ok(());
+        }
         if let Some(material) = &recovery.synchronized {
             let selected = recovery
                 .ciphernode_selected

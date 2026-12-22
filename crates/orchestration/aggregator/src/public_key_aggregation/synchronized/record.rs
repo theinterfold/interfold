@@ -3,6 +3,7 @@
 //! Exclusive publication recovery record. No snapshot batching writes this record.
 
 use super::*;
+use e3_request::canonical_key::CanonicalPublicKeys;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PublicationRecord {
@@ -19,6 +20,72 @@ pub struct PublicationRecord {
 }
 
 impl PublicationRecord {
+    /// Scheduling hints from a local flushed record, also available on a promoted standby.
+    pub fn c4_progress(
+        &self,
+        keys: &CanonicalPublicKeys,
+    ) -> Option<e3_request::canonical_key::C4Progress> {
+        let id = &self.selected.e3_id;
+        let round = keys.c4_round(id)?;
+        if keys.get(id).is_some() || !round.matches(&self.plan.as_ref()?.local.setup.dealers) {
+            return None;
+        }
+        Some(e3_request::canonical_key::C4Progress {
+            parent: round.digest,
+            recipients: self.recipients.keys().copied().map(u64::from).collect(),
+            consents: self.consents.keys().copied().map(u64::from).collect(),
+        })
+    }
+
+    /// Old signed rows can arrive before the new local plan, including during a journal scan.
+    /// Never let them occupy the new slots or evict this round's early deliveries.
+    pub(crate) fn check_c4_input(
+        &self,
+        round: &e3_request::canonical_key::C4Round,
+        data: &InterfoldEventData,
+    ) -> Result<()> {
+        let matches = match data {
+            InterfoldEventData::SynchronizedRecipientProofReady(result) => {
+                round.matches(&result.setup.dealers)
+            }
+            InterfoldEventData::SynchronizedDkgConsentPublished(consent) => {
+                let payload = &consent.attestation.payload;
+                let ids = round.dealers();
+                ids.contains(&payload.party_id)
+                    && payload.roster_hash == synchronized_dkg_roster_hash(&ids)
+            }
+            InterfoldEventData::SynchronizedDkgProofPublished(peer)
+                if peer.role == SynchronizedDkgProofRole::Recipient =>
+            {
+                let public = PublicSignals::decode(
+                    &PublicationPlan::config(&self.selected)?,
+                    CircuitName::NodesFold,
+                    &peer.proof.public_signals,
+                )?;
+                public
+                    .dealers()
+                    .is_some_and(|ids| round.matches(&ids) && ids.contains(&peer.context.party_id))
+            }
+            _ => true,
+        };
+        ensure!(matches, "superseded C4 publication input");
+        Ok(())
+    }
+
+    pub(crate) fn superseded(&self, keys: &CanonicalPublicKeys) -> bool {
+        self.plan.as_ref().is_some_and(|plan| {
+            !keys.accepts_c4_roster(&self.selected.e3_id, &plan.local.setup.dealers)
+        })
+    }
+
+    pub(crate) fn reset_c4(&mut self) {
+        // C1 is a dealer contribution, independently signed and checked against the new
+        // verdict on intake. Standbys must not inherit the previous aggregator's started bit.
+        let shares = std::mem::take(&mut self.shares);
+        *self = Self::new(self.selected.clone(), self.ec.clone());
+        self.shares = shares;
+    }
+
     pub(crate) fn new(selected: CiphernodeSelected, ec: EventContext<Sequenced>) -> Self {
         Self {
             version: 1,
@@ -47,7 +114,7 @@ impl PublicationRecord {
         data: &InterfoldEventData,
         ec: &EventContext<Sequenced>,
         interfold: Address,
-        context: Option<SynchronizedDkgContext>,
+        keys: &CanonicalPublicKeys,
     ) -> Result<()> {
         let members = self.members()?;
         let id = &self.selected.e3_id;
@@ -61,7 +128,13 @@ impl PublicationRecord {
                 if let Some(old) = &self.plan {
                     ensure!(*old.local == *local, "conflicting local publication batch");
                 } else {
-                    self.shares.retain(|_, share| plan.keyshare(share).is_ok());
+                    // A C1 can be delivered only once. Keep authenticated reserves in their
+                    // full-N slots; C5 still selects and checks exactly the new plan's H.
+                    let reserves = keys.uses_c4_rounds(id);
+                    self.shares.retain(|owner, share| {
+                        (reserves && !plan.local.setup.dealers.contains(owner))
+                            || plan.keyshare(share).is_ok()
+                    });
                     self.recipients
                         .retain(|_, peer| plan.recipient(peer).is_ok());
                     self.consents
@@ -72,18 +145,21 @@ impl PublicationRecord {
             }
             InterfoldEventData::KeyshareCreated(share) => {
                 let owner = u32::try_from(share.party_id)?;
-                if let Some(plan) = &self.plan {
+                let fixed = self.plan.as_ref().filter(|plan| {
+                    plan.local.setup.dealers.contains(&owner) || !keys.uses_c4_rounds(id)
+                });
+                if let Some(plan) = fixed {
                     plan.keyshare(share)?;
                 } else {
                     PublicationPlan::keyshare_input(&self.selected, interfold, share)?;
                 }
                 if let Some(old) = self.shares.get(&owner) {
                     // Before the local plan binds C1, equal native bytes may carry a corrected proof.
-                    if self.plan.is_some() && old.pubkey == share.pubkey {
+                    if fixed.is_some() && old.pubkey == share.pubkey {
                         return Ok(());
                     }
                     ensure!(
-                        self.plan.is_none(),
+                        fixed.is_none(),
                         "fixed native PK contribution cannot change"
                     );
                 }
@@ -123,7 +199,7 @@ impl PublicationRecord {
             }
             InterfoldEventData::SynchronizedDkgConsentPublished(message) => {
                 let signed = &message.attestation;
-                self.validate_consent_slot(&members, context, signed)?;
+                self.validate_consent_slot(&members, keys.synchronized_context(id), signed)?;
                 if let Some(plan) = &self.plan {
                     if let Some(native) = self.native()? {
                         plan.consent_binding(
@@ -288,7 +364,7 @@ impl PublicationRecord {
         }))
     }
 
-    pub(crate) fn validate(&self, interfold: Address) -> Result<()> {
+    pub(crate) fn validate(&self, interfold: Address, keys: &CanonicalPublicKeys) -> Result<()> {
         ensure!(
             self.version == 1,
             "unsupported synchronized publication record version"
@@ -316,7 +392,7 @@ impl PublicationRecord {
                 &InterfoldEventData::from((*plan.local).clone()),
                 plan.local.get_ctx(),
                 interfold,
-                None,
+                keys,
             )?;
         }
         for (&id, share) in &self.shares {
@@ -328,7 +404,7 @@ impl PublicationRecord {
                 &InterfoldEventData::from(share.clone()),
                 &self.ec,
                 interfold,
-                None,
+                keys,
             )?;
         }
         for (&id, peer) in &self.recipients {
@@ -337,7 +413,7 @@ impl PublicationRecord {
                 &InterfoldEventData::from(peer.clone()),
                 &self.ec,
                 interfold,
-                None,
+                keys,
             )?;
         }
         // The same validated native batch anchors every consent in this pass. Reconstructing the
