@@ -454,6 +454,13 @@ registry slot. The two l-BFV profiles run the l-BFV protocol path. Unknown or
 disabled profiles and unregistered parameter sets stop the task before it sends
 a transaction.
 
+`InterfoldPricing` rejects an `ss-secure-16384` request with
+`InvalidTimeoutWindow` while `dkgWindow` is below 21,600 seconds, and the
+default window is 7,200 seconds. Before you request this profile, the owner must
+call `setTimeoutConfig` with a `dkgWindow` of at least 21,600 seconds. The
+timeout configuration is global, so the new window applies to every later E3 on
+the chain.
+
 After an SS DKG key is confirmed, use that **E3's own key** and encoded
 threshold parameters to produce one level-zero `Enc(19) + Enc(18)` and its SAFE
 commitment. From the repository root, with `CONTROLLER`, `E3_ID` and the local
