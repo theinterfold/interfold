@@ -13,6 +13,9 @@ impl PublicKeyAggregator {
         &mut self,
         ec: &EventContext<Sequenced>,
     ) -> Result<()> {
+        if self.is_lbfv() && self.key_published {
+            return Ok(());
+        }
         let state = self.state.get();
         let Some(PublicKeyAggregatorState::GeneratingC5Proof {
             dkg_node_proofs,

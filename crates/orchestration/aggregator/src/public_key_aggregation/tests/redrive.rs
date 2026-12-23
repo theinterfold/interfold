@@ -273,3 +273,114 @@ async fn v2_dispatch_does_not_wait_for_a_c5_proof() -> Result<()> {
     );
     Ok(())
 }
+
+#[actix::test]
+async fn redrive_dispatches_ready_work_that_has_no_correlation() -> Result<()> {
+    const NOW: u64 = 10_000;
+    let (mut aggregator, history, e3_id, proof_domain) = redrive_fixture(NOW)?;
+    let ec = test_ctx(EffectsEnabled::new());
+    aggregator.recovery = test_state(PublicKeyAggregatorRecoveryState {
+        last_ec: Some(ec),
+        ..Default::default()
+    });
+    // The fold of row zero is ready, but its correlation was lost (a failed publish or snapshot
+    // write). No correlation is left to time out.
+    aggregator.replace_lbfv_aggregation(test_state(fold_row_zero_ready(
+        &e3_id,
+        proof_domain,
+        None,
+    )?));
+
+    aggregator.redrive_lbfv_aggregation()?;
+
+    let state = aggregator.lbfv_aggregation_state()?.expect("sidecar");
+    let Some(new) = state.aggregation_fold_correlation else {
+        anyhow::bail!("the redrive tick did not dispatch the fold without a correlation");
+    };
+    let event = next_event(&history).await?.into_data();
+    assert!(
+        matches!(
+            event,
+            InterfoldEventData::ComputeRequest(request)
+            if matches!(
+                request.request,
+                ComputeRequestKind::Zk(ZkRequest::LbfvAggregationFold(ref fold))
+                if fold.row_index == 0 && request.correlation_id == new
+            )
+        ),
+        "expected the fold row-zero request under the new correlation"
+    );
+
+    // The next tick finds the live correlation and publishes nothing more.
+    aggregator.redrive_lbfv_aggregation()?;
+    let state = aggregator.lbfv_aggregation_state()?.expect("sidecar");
+    assert_eq!(state.aggregation_fold_correlation, Some(new));
+    Ok(())
+}
+
+#[actix::test]
+async fn dispatch_and_redrive_stop_once_the_key_is_published() -> Result<()> {
+    const NOW: u64 = 10_000;
+    let (mut aggregator, history, e3_id, proof_domain) = redrive_fixture(NOW)?;
+    let ec = test_ctx(EffectsEnabled::new());
+    aggregator.recovery = test_state(PublicKeyAggregatorRecoveryState {
+        last_ec: Some(ec.clone()),
+        ..Default::default()
+    });
+    aggregator.replace_lbfv_aggregation(test_state(fold_row_zero_ready(
+        &e3_id,
+        proof_domain,
+        None,
+    )?));
+    // Another aggregator published the canonical key: new proofs cannot settle it.
+    aggregator.key_published = true;
+
+    aggregator.try_dispatch_lbfv_aggregation_rows(&ec)?;
+    aggregator.try_dispatch_lbfv_aggregation_fold(&ec)?;
+    aggregator.try_dispatch_nodes_fold_step(&ec)?;
+    aggregator.try_dispatch_dkg_aggregation(&ec)?;
+    aggregator.redrive_lbfv_aggregation()?;
+
+    let state = aggregator.lbfv_aggregation_state()?.expect("sidecar");
+    assert_eq!(state.aggregation_fold_correlation, None);
+    assert!(history
+        .send(GetEvents::<InterfoldEvent>::new())
+        .await?
+        .is_empty());
+    Ok(())
+}
+
+#[actix::test]
+async fn re_promotion_keeps_the_live_aggregation_correlations() -> Result<()> {
+    const NOW: u64 = 10_000;
+    let (mut aggregator, history, e3_id, proof_domain) = redrive_fixture(NOW)?;
+    let ec = test_ctx(EffectsEnabled::new());
+    let hydrated = CorrelationId::new();
+    aggregator.replace_lbfv_aggregation(test_state(fold_row_zero_ready(
+        &e3_id,
+        proof_domain,
+        Some(hydrated),
+    )?));
+
+    // A restart clears the correlation that storage holds and dispatches the fold again.
+    aggregator.resume_in_flight_work(ec.clone())?;
+    let live = aggregator
+        .lbfv_aggregation_state()?
+        .and_then(|state| state.aggregation_fold_correlation)
+        .expect("the resume dispatched the fold again");
+    assert_ne!(live, hydrated);
+    assert!(matches!(
+        next_event(&history).await?.into_data(),
+        InterfoldEventData::ComputeRequest(request) if request.correlation_id == live
+    ));
+
+    // A promotion in the same process resumes again. The job still runs under `live`.
+    aggregator.resume_in_flight_work(ec)?;
+    assert_eq!(
+        aggregator
+            .lbfv_aggregation_state()?
+            .and_then(|state| state.aggregation_fold_correlation),
+        Some(live)
+    );
+    Ok(())
+}

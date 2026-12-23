@@ -2138,7 +2138,7 @@ async fn restart_redrives_due_lbfv_fetches() -> Result<()> {
         )),
     );
 
-    aggregator.publish_due_lbfv_fetches(test_ctx(EffectsEnabled::new()))?;
+    aggregator.publish_due_lbfv_fetches(0, test_ctx(EffectsEnabled::new()))?;
 
     let first = next_event(&history).await?.into_data();
     let second = next_event(&history).await?.into_data();
@@ -2231,6 +2231,112 @@ async fn lbfv_retry_timer_dispatches_without_another_event() -> Result<()> {
         )
         .await?;
 
+    actix::clock::sleep(Duration::from_millis(1_200)).await;
+
+    for _ in 0..2 {
+        assert!(matches!(
+            next_event(&history).await?.into_data(),
+            InterfoldEventData::LbfvKeyShareDocumentFetchRequested(request)
+                if request.request().attempt == 2
+        ));
+    }
+    Ok(())
+}
+
+/// Reads one second before the retry on its first call and at the retry afterwards.
+struct RetryDueBetweenReads {
+    retry_at: u64,
+    reads: std::sync::atomic::AtomicU32,
+}
+
+impl LbfvRetryClock for RetryDueBetweenReads {
+    fn now_unix_secs(&self) -> u64 {
+        match self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+            0 => self.retry_at - 1,
+            _ => self.retry_at,
+        }
+    }
+}
+
+#[actix::test]
+async fn lbfv_retry_that_falls_due_during_scheduling_is_not_lost() -> Result<()> {
+    use crate::domain::lbfv_contribution_collection::tests::{bundle, failure, fixture};
+
+    let fixture = fixture();
+    let (_, _, manifest) = bundle(&fixture, 0);
+    let mut state = fixture.state.clone();
+    state.admit_manifest(&manifest)?;
+    let retry_at = 1_000;
+    for role in [
+        LbfvKeyShareDocumentRole::PublicKey,
+        LbfvKeyShareDocumentRole::RelinearizationKey,
+    ] {
+        let unavailable = failure(
+            &state,
+            0,
+            role,
+            1,
+            LbfvKeyShareDocumentFetchFailureClass::Unavailable,
+            Some(retry_at),
+        );
+        state.record_fetch_failure(&unavailable)?;
+    }
+    let repositories = Repositories::in_mem();
+    repositories
+        .publickey_lbfv_collection(&state.e3_id)
+        .write_sync(&state)
+        .await?;
+    let loaded = repositories
+        .publickey_lbfv_collection(&state.e3_id)
+        .load()
+        .await?;
+    let (bus, rng, _seed, params, crp, _errors, history) =
+        get_common_setup(Some(BfvPreset::InsecureThreshold64.into()))?;
+    let actor = PublicKeyAggregator::new_with_lbfv_retry_clock(
+        PublicKeyAggregatorParams {
+            fhe: Arc::new(Fhe::new(params, crp, rng)),
+            bus,
+            e3_id: state.e3_id.clone(),
+            params_profile: BfvProfile::SsSecure16384,
+            committee_size: CiphernodesCommitteeSize::Minimum,
+            dkg_fold_attestation_context: None,
+            recovery: test_state(PublicKeyAggregatorRecoveryState::default()),
+            lbfv_collection: Some(loaded),
+            repositories,
+            local_party_id: 0,
+            lbfv_aggregation: None,
+            lbfv_publication: None,
+            initial_is_aggregator: false,
+            initial_stage: E3Stage::None,
+            effects_enabled: false,
+        },
+        test_state(PublicKeyAggregatorState::init(
+            3,
+            1,
+            Seed([0; 32]),
+            HashMap::new(),
+        )),
+        Arc::new(RetryDueBetweenReads {
+            retry_at,
+            reads: Default::default(),
+        }),
+    )
+    .start();
+    let ec = test_ctx(EffectsEnabled::new());
+    actor
+        .send(
+            e3_events::InterfoldEvent::<e3_events::Unsequenced>::new_with_timestamp(
+                EffectsEnabled::new().into(),
+                Some(ec.clone()),
+                ec.ts(),
+                ec.block(),
+                e3_events::EventSource::Local,
+            )
+            .into_sequenced(ec.seq()),
+        )
+        .await?;
+
+    // The scan saw the retry as not yet due. The timer must still fire for it.
     actix::clock::sleep(Duration::from_millis(1_200)).await;
 
     for _ in 0..2 {
@@ -2584,6 +2690,195 @@ async fn sealed_sidecar_recovery_applies_the_exact_accepted_set() -> Result<()> 
     assert!(!events.iter().any(|event| matches!(
         event.get_data(),
         InterfoldEventData::PkAggregationProofPending(_)
+    )));
+    Ok(())
+}
+
+/// Fails one flush, after `n` more succeed.
+struct FlushFault(Option<u32>);
+
+impl Actor for FlushFault {
+    type Context = Context<Self>;
+}
+
+impl Handler<e3_events::Flush> for FlushFault {
+    type Result = Result<()>;
+
+    fn handle(&mut self, _: e3_events::Flush, _: &mut Self::Context) -> Self::Result {
+        match self.0 {
+            Some(0) => {
+                self.0 = None;
+                anyhow::bail!("injected flush failure")
+            }
+            Some(remaining) => {
+                self.0 = Some(remaining - 1);
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+struct FailFlushAfter(u32);
+
+impl Handler<FailFlushAfter> for FlushFault {
+    type Result = ();
+
+    fn handle(&mut self, msg: FailFlushAfter, _: &mut Self::Context) {
+        self.0 = Some(msg.0);
+    }
+}
+
+fn repositories_with_flush_fault() -> (Repositories, Addr<FlushFault>) {
+    let fault = FlushFault(None).start();
+    let store = DataStore::from_in_mem(&InMemStore::new(false).start())
+        .with_flush_recipient(fault.clone().recipient());
+    (Repositories::new(store), fault)
+}
+
+/// An insert that reaches the store but fails its flush leaves the store ahead of the actor. The
+/// actor reloads the stored collection instead of rejecting every later transition against it.
+#[actix::test]
+async fn lbfv_collection_recovers_when_a_manifest_write_lands_but_fails_to_flush() -> Result<()> {
+    use crate::domain::lbfv_contribution_collection::tests::{bundle, fixture};
+
+    let fixture = fixture();
+    let (public_key, rlk, manifest) = bundle(&fixture, 0);
+    let (repositories, fault) = repositories_with_flush_fault();
+    repositories
+        .publickey_lbfv_collection(&fixture.state.e3_id)
+        .write_sync(&fixture.state)
+        .await?;
+    let (aggregator, _history) = lbfv_aggregator(
+        &repositories,
+        &fixture.state,
+        PublicKeyAggregatorState::init(3, 1, Seed([0; 32]), HashMap::new()),
+        false,
+        false,
+    )
+    .await?;
+    let actor = aggregator.start();
+    let ec = test_ctx(EffectsEnabled::new());
+
+    fault.send(FailFlushAfter(0)).await?;
+    actor
+        .send(TypedEvent::new(
+            e3_events::LbfvKeyShareManifestPublished { manifest },
+            ec.clone(),
+        ))
+        .await?;
+    let (pk_result, rlk_result) = futures::join!(
+        actor.send(TypedEvent::new(public_key, ec.clone())),
+        actor.send(TypedEvent::new(rlk, ec))
+    );
+    pk_result?;
+    rlk_result?;
+    actix::clock::sleep(Duration::from_millis(100)).await;
+
+    let stored = repositories
+        .publickey_lbfv_collection(&fixture.state.e3_id)
+        .read()
+        .await?
+        .expect("collection sidecar");
+    assert_eq!(
+        stored.parties[&0].status,
+        crate::LbfvPartyContributionStatusV1::DocumentsDurable
+    );
+    Ok(())
+}
+
+/// The document write is durable and the validation step after it fails: the actor keeps the
+/// stored collection, so a later admission passes the repository's equality check.
+#[actix::test]
+async fn lbfv_collection_keeps_a_durable_document_write_when_validation_then_fails() -> Result<()> {
+    use crate::domain::lbfv_contribution_collection::tests::{bundle, fixture};
+
+    let fixture = fixture();
+    let (public_key, rlk, manifest) = bundle(&fixture, 0);
+    let (_, _, second_manifest) = bundle(&fixture, 1);
+    let (repositories, fault) = repositories_with_flush_fault();
+    repositories
+        .publickey_lbfv_collection(&fixture.state.e3_id)
+        .write_sync(&fixture.state)
+        .await?;
+    let (aggregator, _history) = lbfv_aggregator(
+        &repositories,
+        &fixture.state,
+        lbfv_verifying_state(&fixture.state, &[0, 1]),
+        false,
+        false,
+    )
+    .await?;
+    let actor = aggregator.start();
+    let ec = test_ctx(EffectsEnabled::new());
+    actor
+        .send(TypedEvent::new(
+            e3_events::LbfvKeyShareManifestPublished { manifest },
+            ec.clone(),
+        ))
+        .await?;
+    actor.send(TypedEvent::new(public_key, ec.clone())).await?;
+    // The next flushes: the relinearization artifact, its document slot, then the validation of
+    // the party whose bundle is now complete, which fails.
+    fault.send(FailFlushAfter(2)).await?;
+    actor.send(TypedEvent::new(rlk, ec.clone())).await?;
+    actor
+        .send(TypedEvent::new(
+            e3_events::LbfvKeyShareManifestPublished {
+                manifest: second_manifest,
+            },
+            ec,
+        ))
+        .await?;
+    actix::clock::sleep(Duration::from_millis(100)).await;
+
+    let stored = repositories
+        .publickey_lbfv_collection(&fixture.state.e3_id)
+        .read()
+        .await?
+        .expect("collection sidecar");
+    assert!(stored.parties[&1].manifest.is_some());
+    Ok(())
+}
+
+/// The seal is durable and a later step fails: the retry finishes from the sealed collection and
+/// does not seal a second time.
+#[actix::test]
+async fn an_l_bfv_verdict_resumes_from_the_durable_seal_after_a_later_step_fails() -> Result<()> {
+    let (repositories, fault) = repositories_with_flush_fault();
+    let collection = lbfv_collection_with_documents(&repositories, true).await?;
+    let (aggregator, history) = lbfv_aggregator(
+        &repositories,
+        &collection,
+        lbfv_verifying_state(&collection, &[0, 1]),
+        true,
+        false,
+    )
+    .await?;
+    let actor = aggregator.start();
+    let verdict = lbfv_verdict(&collection)?;
+    let ec = test_ctx(verdict.clone());
+    actor.send(TypedEvent::new(verdict, ec)).await?;
+
+    // The seal and the aggregation sidecar flush, then the generation plan fails to flush.
+    fault.send(FailFlushAfter(2)).await?;
+    actor.send(local_event(EffectsEnabled::new())).await?;
+    actix::clock::sleep(Duration::from_millis(200)).await;
+
+    assert!(lbfv_collection_is_sealed(&repositories, &collection).await?);
+    assert!(matches!(
+        repositories.publickey(&collection.e3_id).read().await?,
+        Some(PublicKeyAggregatorState::GeneratingC5Proof { honest_party_ids, .. })
+            if honest_party_ids == BTreeSet::from([0, 1])
+    ));
+    // The stored plan alone does not show that the actor went on: the row requests do.
+    let events = history.send(GetEvents::<InterfoldEvent>::new()).await?;
+    assert!(events.iter().any(|event| matches!(
+        event.get_data(),
+        InterfoldEventData::ComputeRequest(request)
+            if matches!(request.request, e3_events::ComputeRequestKind::Zk(ZkRequest::LbfvPkAggregation(_)))
     )));
     Ok(())
 }

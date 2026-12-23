@@ -119,6 +119,15 @@ pub trait LbfvContributionRepositoryFactory {
         expected: &LbfvContributionCollectionStateV1,
         updated: &LbfvContributionCollectionStateV1,
     ) -> Result<()>;
+
+    /// Reload the stored collection after a failed persist. A write can reach the store and still
+    /// fail, because its flush or a later local step failed, so the stored state can be ahead of
+    /// the caller's copy. Returns the stored state, made durable again, when it differs from
+    /// `memory`, and `None` when nothing landed.
+    async fn reload_publickey_lbfv_collection(
+        &self,
+        memory: &LbfvContributionCollectionStateV1,
+    ) -> Result<Option<LbfvContributionCollectionStateV1>>;
 }
 
 #[async_trait::async_trait]
@@ -310,6 +319,25 @@ impl LbfvContributionRepositoryFactory for Repositories {
             "persisted l-BFV collection state changed before its transition"
         );
         collection.write_sync(updated).await
+    }
+
+    async fn reload_publickey_lbfv_collection(
+        &self,
+        memory: &LbfvContributionCollectionStateV1,
+    ) -> Result<Option<LbfvContributionCollectionStateV1>> {
+        let collection = self.publickey_lbfv_collection(&memory.e3_id);
+        let Some(stored) = collection.read().await? else {
+            return Ok(None);
+        };
+        if stored == *memory {
+            return Ok(None);
+        }
+        stored.validate_loaded()?;
+        // Flushing again confirms the write that failed before it is built on. Only this actor
+        // writes the collection, so a stored state that differs from the actor's copy is a
+        // successor of it.
+        collection.write_sync(&stored).await?;
+        Ok(Some(stored))
     }
 }
 

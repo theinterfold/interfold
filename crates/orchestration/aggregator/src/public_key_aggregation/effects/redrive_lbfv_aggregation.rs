@@ -82,10 +82,14 @@ impl PublicKeyAggregator {
     /// Clear every l-BFV aggregation correlation older than its timeout and
     /// publish the missing requests again. Rows, fold steps, and the final
     /// aggregation are independent: only timed-out correlations are cleared.
+    /// Every tick also dispatches work that has no correlation at all, such as
+    /// a request whose correlation was lost on a failed publish or snapshot
+    /// write: no later event would send it, and no correlation is left to time
+    /// out. The dispatchers skip work that is complete or already in flight.
     pub(in crate::actors::publickey_aggregator) fn redrive_lbfv_aggregation(
         &mut self,
     ) -> Result<()> {
-        if !self.is_lbfv() || !self.can_continue_aggregation_effects() {
+        if !self.can_dispatch_lbfv_proof_work() {
             return Ok(());
         }
         if !matches!(
@@ -161,13 +165,12 @@ impl PublicKeyAggregator {
         self.lbfv_aggregation_dispatch_at
             .retain(|correlation, _| live.contains(correlation));
 
-        if timed_out.is_empty() {
-            return Ok(());
-        }
         // Write under the newest context that this actor holds: the dispatch-time context of a
         // row is older than the snapshot cursor after many responses, and the store drops such
         // a write.
-        let ec = fallback_ec.unwrap_or_else(|| timed_out[0].1.clone());
+        let Some(ec) = fallback_ec.or_else(|| timed_out.first().map(|(_, ec)| ec.clone())) else {
+            return Ok(());
+        };
         let mut cleared_sidecar = false;
         for (correlation, _) in &timed_out {
             let mut cleared = false;
@@ -249,11 +252,13 @@ impl PublicKeyAggregator {
             // included, so it leaves the dispatch map on the next tick; the re-dispatch below
             // records the new one.
         }
-        warn!(
-            e3_id = %self.e3_id,
-            timed_out = timed_out.len(),
-            "Re-publishing l-BFV aggregation requests with timed-out correlations"
-        );
+        if !timed_out.is_empty() {
+            warn!(
+                e3_id = %self.e3_id,
+                timed_out = timed_out.len(),
+                "Re-publishing l-BFV aggregation requests with timed-out correlations"
+            );
+        }
         self.try_dispatch_lbfv_aggregation_rows(&ec)?;
         self.try_dispatch_lbfv_aggregation_fold(&ec)?;
         self.try_dispatch_nodes_fold_step(&ec)?;

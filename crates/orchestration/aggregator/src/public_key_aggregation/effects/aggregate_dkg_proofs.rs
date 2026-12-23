@@ -183,6 +183,9 @@ impl PublicKeyAggregator {
     }
 
     fn try_dispatch_dkg_aggregation_v2(&mut self, ec: &EventContext<Sequenced>) -> Result<()> {
+        if self.key_published {
+            return Ok(());
+        }
         tracing::debug!(
             e3_id = %self.e3_id,
             effects_enabled = self.effects_enabled,

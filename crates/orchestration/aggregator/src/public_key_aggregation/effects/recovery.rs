@@ -96,12 +96,42 @@ impl PublicKeyAggregator {
             return Ok(());
         };
 
-        if self.is_lbfv() {
+        // Correlations identify process-local workers: a restarted node dispatches again. A
+        // promotion in the same process resumes through here too, and its live correlations
+        // belong to jobs that still run, so only the first resume of a process clears them.
+        if self.is_lbfv() && !self.lbfv_correlations_hydrated {
             if let Some(mut aggregation) = self.lbfv_aggregation_state()? {
-                // Correlations identify process-local workers: a restarted node dispatches again.
                 aggregation.clear_process_correlations();
                 self.set_lbfv_aggregation(aggregation, &effects_context)?;
             }
+            if matches!(
+                state,
+                PublicKeyAggregatorState::GeneratingC5Proof {
+                    nodes_fold_step_correlation: Some(_),
+                    ..
+                } | PublicKeyAggregatorState::GeneratingC5Proof {
+                    dkg_aggregation_correlation: Some(_),
+                    ..
+                }
+            ) {
+                self.state.try_mutate(&effects_context, |mut state| {
+                    if let PublicKeyAggregatorState::GeneratingC5Proof {
+                        dkg_aggregation_correlation,
+                        nodes_fold_step_correlation,
+                        ..
+                    } = &mut state
+                    {
+                        *dkg_aggregation_correlation = None;
+                        *nodes_fold_step_correlation = None;
+                    }
+                    Ok(state)
+                })?;
+                state = self
+                    .state
+                    .get()
+                    .ok_or_else(|| anyhow::anyhow!("public-key aggregation state disappeared"))?;
+            }
+            self.lbfv_correlations_hydrated = true;
         }
 
         if matches!(state, PublicKeyAggregatorState::Collecting { .. }) {
@@ -161,19 +191,22 @@ impl PublicKeyAggregator {
                 let causal_context = last_ec.unwrap_or_else(|| effects_context.clone());
 
                 // Correlations identify process-local workers. A hydrated actor must create new
-                // jobs instead of waiting for responses from workers that no longer exist.
-                self.state.try_mutate(&effects_context, |mut state| {
-                    if let PublicKeyAggregatorState::GeneratingC5Proof {
-                        dkg_aggregation_correlation,
-                        nodes_fold_step_correlation,
-                        ..
-                    } = &mut state
-                    {
-                        *dkg_aggregation_correlation = None;
-                        *nodes_fold_step_correlation = None;
-                    }
-                    Ok(state)
-                })?;
+                // jobs instead of waiting for responses from workers that no longer exist. The
+                // l-BFV path cleared them above, when it hydrated.
+                if !self.is_lbfv() {
+                    self.state.try_mutate(&effects_context, |mut state| {
+                        if let PublicKeyAggregatorState::GeneratingC5Proof {
+                            dkg_aggregation_correlation,
+                            nodes_fold_step_correlation,
+                            ..
+                        } = &mut state
+                        {
+                            *dkg_aggregation_correlation = None;
+                            *nodes_fold_step_correlation = None;
+                        }
+                        Ok(state)
+                    })?;
+                }
 
                 let replayed_c5_proof = self.take_replayed_c5_proof(&keyshare_bytes);
                 // The l-BFV path proves no C5.

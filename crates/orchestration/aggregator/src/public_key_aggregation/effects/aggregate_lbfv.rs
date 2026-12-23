@@ -137,7 +137,7 @@ impl PublicKeyAggregator {
         &mut self,
         ec: &EventContext<Sequenced>,
     ) -> Result<()> {
-        if !self.is_lbfv() || !self.can_continue_aggregation_effects() {
+        if !self.can_dispatch_lbfv_proof_work() {
             return Ok(());
         }
         let Some(mut state) = self.lbfv_aggregation_state()? else {
@@ -332,7 +332,7 @@ impl PublicKeyAggregator {
         &mut self,
         ec: &EventContext<Sequenced>,
     ) -> Result<()> {
-        if !self.is_lbfv() || !self.can_continue_aggregation_effects() {
+        if !self.can_dispatch_lbfv_proof_work() {
             return Ok(());
         }
         let Some(mut state) = self.lbfv_aggregation_state()? else {

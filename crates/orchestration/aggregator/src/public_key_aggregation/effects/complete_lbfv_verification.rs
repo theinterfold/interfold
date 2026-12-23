@@ -220,7 +220,7 @@ impl PublicKeyAggregator {
                 anyhow::Ok((sealed, aggregation, shares, plan))
             }
             .into_actor(self)
-            .map(move |result, actor, _| match result {
+            .map(move |result, actor, ctx| match result {
                 Ok((sealed, aggregation, shares, plan)) => {
                     actor.replace_lbfv_collection(sealed);
                     actor.replace_lbfv_aggregation(aggregation);
@@ -231,7 +231,10 @@ impl PublicKeyAggregator {
                         actor.bus.err(EType::PublickeyAggregation, error);
                     }
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                // The seal may be durable even though a later step failed. The recovery installs
+                // the stored `Sealed` collection, and its progress finishes the aggregation
+                // through `apply_sealed_lbfv_collection` instead of sealing a second time.
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
     }
@@ -389,7 +392,7 @@ impl PublicKeyAggregator {
                     actor.held_lbfv_verification = None;
                     actor.try_progress_lbfv_verification(ec, ctx);
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
     }

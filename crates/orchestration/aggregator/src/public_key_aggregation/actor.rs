@@ -120,6 +120,9 @@ pub struct PublicKeyAggregator {
     lbfv_publication: Option<Persistable<LbfvPublicKeyPublicationStateV1>>,
     /// Dispatch bookkeeping for l-BFV aggregation and fold-step requests.
     lbfv_aggregation_dispatch_at: HashMap<CorrelationId, AggregationDispatch>,
+    /// This process cleared the correlations that it hydrated from storage. Later resumes, such
+    /// as a re-promotion, keep the live correlations of jobs that still run.
+    lbfv_correlations_hydrated: bool,
     /// Periodic redrive of l-BFV aggregation requests whose response was lost.
     lbfv_aggregation_redrive_timer: Option<SpawnHandle>,
     /// The l-BFV generation verdict that this node cannot apply yet: effects are fenced, the
@@ -210,6 +213,7 @@ impl PublicKeyAggregator {
             lbfv_aggregation: params.lbfv_aggregation,
             lbfv_publication: params.lbfv_publication,
             lbfv_aggregation_dispatch_at: HashMap::new(),
+            lbfv_correlations_hydrated: false,
             lbfv_aggregation_redrive_timer: None,
             held_lbfv_verification: None,
             lbfv_shares: None,
@@ -258,6 +262,13 @@ impl PublicKeyAggregator {
     fn can_continue_aggregation_effects(&self) -> bool {
         self.effects_enabled
             && (self.is_aggregator || (self.started_as_aggregator && !self.key_published))
+    }
+
+    /// Whether this node may start new l-BFV proof work. Once another aggregator published the
+    /// canonical key, the proofs can no longer settle it: the registry writer rejects a second
+    /// publication, so further row, fold, or final proofs only burn compute.
+    fn can_dispatch_lbfv_proof_work(&self) -> bool {
+        self.is_lbfv() && !self.key_published && self.can_continue_aggregation_effects()
     }
 
     /// Record that this node, as the active aggregator, starts aggregation work. The record is

@@ -78,14 +78,26 @@ impl PublicKeyAggregator {
             .is_some_and(|submitted| submitted.contains(&party_id))
     }
 
+    /// Publish the fetches that are due at `unix_time`, then arm the timer for the next retry.
+    /// One clock sample serves both: with two samples, a retry that falls due between them is
+    /// neither published by the scan nor scheduled by the timer.
+    fn drive_lbfv_fetch_retries(&mut self, ec: EventContext<Sequenced>, ctx: &mut Context<Self>) {
+        let now = self.lbfv_retry_clock.now_unix_secs();
+        if let Err(error) = self.publish_due_lbfv_fetches(now, ec.clone()) {
+            self.bus.err(EType::PublickeyAggregation, error);
+        }
+        self.arm_lbfv_retry_timer(now, ec, ctx);
+    }
+
     pub(in crate::actors::publickey_aggregator) fn publish_due_lbfv_fetches(
         &self,
+        unix_time: u64,
         ec: EventContext<Sequenced>,
     ) -> Result<()> {
         if !self.effects_enabled || !self.is_lbfv() {
             return Ok(());
         }
-        self.publish_lbfv_fetches_due_at(self.lbfv_retry_clock.now_unix_secs(), ec)
+        self.publish_lbfv_fetches_due_at(unix_time, ec)
     }
 
     fn publish_lbfv_fetches_due_at(
@@ -102,7 +114,12 @@ impl PublicKeyAggregator {
         Ok(())
     }
 
-    fn arm_lbfv_retry_timer(&mut self, ec: EventContext<Sequenced>, ctx: &mut Context<Self>) {
+    fn arm_lbfv_retry_timer(
+        &mut self,
+        now: u64,
+        ec: EventContext<Sequenced>,
+        ctx: &mut Context<Self>,
+    ) {
         if let Some(handle) = self.lbfv_retry_timer.take() {
             ctx.cancel_future(handle);
         }
@@ -120,7 +137,7 @@ impl PublicKeyAggregator {
                 return;
             }
         };
-        let now = self.lbfv_retry_clock.now_unix_secs();
+        // A retry at or before `now` was published by the scan that shares this sample.
         if retry_at <= now {
             return;
         }
@@ -128,7 +145,7 @@ impl PublicKeyAggregator {
             actor.lbfv_retry_timer = None;
             let now = actor.lbfv_retry_clock.now_unix_secs();
             if now < retry_at {
-                actor.arm_lbfv_retry_timer(ec, ctx);
+                actor.arm_lbfv_retry_timer(now, ec, ctx);
                 return;
             }
             if let Err(error) = actor.publish_lbfv_fetches_due_at(now, ec) {
@@ -167,7 +184,7 @@ impl PublicKeyAggregator {
                     actor.replace_lbfv_collection(state);
                     actor.after_lbfv_collection_update(ec, ctx);
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
     }
@@ -209,7 +226,7 @@ impl PublicKeyAggregator {
                     actor.replace_lbfv_collection(state);
                     actor.after_lbfv_collection_update(ec, ctx);
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
     }
@@ -239,7 +256,7 @@ impl PublicKeyAggregator {
                     actor.replace_lbfv_collection(state);
                     actor.after_lbfv_collection_update(ec, ctx);
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
     }
@@ -296,7 +313,7 @@ impl PublicKeyAggregator {
                     actor.replace_lbfv_collection(state);
                     actor.after_lbfv_collection_update(ec, ctx);
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
     }
@@ -337,8 +354,41 @@ impl PublicKeyAggregator {
                     actor.replace_lbfv_collection(state);
                     actor.after_lbfv_collection_update(ec, ctx);
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
+        );
+    }
+
+    /// A failed persist can leave the store ahead of the actor's copy: the insert landed and its
+    /// flush, or a later local step, failed. The repository checks each transition against the
+    /// stored state, so the stale copy would reject every later transition after the storage
+    /// recovers. Reload the stored collection, make it durable again, and continue from it. A
+    /// bundle whose local validation failed stays pending: only a bundle that fails its checks is
+    /// invalid.
+    pub(in crate::actors::publickey_aggregator) fn recover_lbfv_collection(
+        &mut self,
+        error: anyhow::Error,
+        ec: EventContext<Sequenced>,
+        ctx: &mut Context<Self>,
+    ) {
+        self.bus.err(EType::PublickeyAggregation, error);
+        let Ok(memory) = self.lbfv_collection_state() else {
+            return;
+        };
+        let repositories = self.repositories.clone();
+        ctx.wait(
+            async move { repositories.reload_publickey_lbfv_collection(&memory).await }
+                .into_actor(self)
+                .map(move |result, actor, ctx| match result {
+                    Ok(Some(stored)) => {
+                        actor.replace_lbfv_collection(stored.clone());
+                        if !actor.reconcile_durable_lbfv_bundles(stored, ec.clone(), ctx) {
+                            actor.after_lbfv_collection_update(ec, ctx);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                }),
         );
     }
 
@@ -385,7 +435,7 @@ impl PublicKeyAggregator {
                     actor.replace_lbfv_collection(state);
                     actor.after_lbfv_collection_update(ec, ctx);
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
         true
@@ -396,10 +446,7 @@ impl PublicKeyAggregator {
         ec: EventContext<Sequenced>,
         ctx: &mut Context<Self>,
     ) {
-        if let Err(error) = self.publish_due_lbfv_fetches(ec.clone()) {
-            self.bus.err(EType::PublickeyAggregation, error);
-        }
-        self.arm_lbfv_retry_timer(ec.clone(), ctx);
+        self.drive_lbfv_fetch_retries(ec.clone(), ctx);
         if let Err(error) = self.publish_inputs_ready(ec.clone()) {
             self.bus.err(EType::PublickeyAggregation, error);
         }
@@ -510,7 +557,7 @@ impl PublicKeyAggregator {
                     actor.replace_lbfv_collection(state);
                     actor.try_progress_lbfv_verification(ec, ctx);
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
     }
@@ -582,7 +629,7 @@ impl PublicKeyAggregator {
                     }
                     actor.try_progress_lbfv_verification(ec, ctx);
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
         true
@@ -603,6 +650,9 @@ impl PublicKeyAggregator {
                     | PublicKeyAggregatorState::Complete { .. }
             )
         ) {
+            // No aggregation job can have been hydrated, so every correlation that this process
+            // creates from now on is live and a later resume must keep it.
+            self.lbfv_correlations_hydrated = true;
             return;
         }
         // The row aggregation needs the accepted shares. They are not persisted in the sidecar, so
@@ -643,10 +693,7 @@ impl PublicKeyAggregator {
         ec: EventContext<Sequenced>,
         ctx: &mut Context<Self>,
     ) {
-        if let Err(error) = self.publish_due_lbfv_fetches(ec.clone()) {
-            self.bus.err(EType::PublickeyAggregation, error);
-        }
-        self.arm_lbfv_retry_timer(ec.clone(), ctx);
+        self.drive_lbfv_fetch_retries(ec.clone(), ctx);
         let Ok(state) = self.lbfv_collection_state() else {
             return;
         };
@@ -696,7 +743,7 @@ impl PublicKeyAggregator {
                 .await
             }
             .into_actor(self)
-            .map(move |result, actor, _| match result {
+            .map(move |result, actor, ctx| match result {
                 Ok(PreparedLbfvDispatch::Dispatch { state, event }) => {
                     actor.commit_lbfv_dispatch(*state, event, ec);
                 }
@@ -707,7 +754,7 @@ impl PublicKeyAggregator {
                         anyhow::anyhow!("persisted l-BFV dispatch became invalid during recovery"),
                     );
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
     }
@@ -732,14 +779,14 @@ impl PublicKeyAggregator {
                 anyhow::Ok(failed)
             }
             .into_actor(self)
-            .map(move |result, actor, _| match result {
+            .map(move |result, actor, ctx| match result {
                 Ok(state) => {
                     actor.replace_lbfv_collection(state);
                     if let Err(error) = actor.publish_lbfv_failure(ec) {
                         actor.bus.err(EType::PublickeyAggregation, error);
                     }
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
             }),
         );
     }
