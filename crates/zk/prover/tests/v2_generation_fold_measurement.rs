@@ -6,7 +6,7 @@
 
 mod common;
 
-use std::{env, fs, path::PathBuf};
+use std::{env, fs, io::Write, path::PathBuf};
 
 use common::{find_bb, secure_lbfv_cache_dir, secure_lbfv_committee};
 use e3_events::{CircuitName, CircuitVariant, Proof};
@@ -58,18 +58,91 @@ fn store_cached_proof(proof: &Proof, label: &str) {
         .expect("cached public signals");
 }
 
-/// Stores two proofs so an interrupted run never leaves a reusable half: both entries are removed
-/// first, so a partial write leaves at least one missing and the next run regenerates the pair.
-fn store_cached_pair(first: &Proof, first_label: &str, second: &Proof, second_label: &str) {
-    if let Some(directory) = secure_lbfv_cache_dir(PROOF_CACHE_ENV) {
-        for label in [first_label, second_label] {
-            for extension in ["proof", "public"] {
-                let _ = fs::remove_file(directory.join(format!("{label}.{extension}")));
-            }
+/// Encodes proofs as one record: per proof, a big-endian `u64` length and the bytes of its data,
+/// then the same for its public signals.
+fn encode_proof_record(proofs: &[&Proof]) -> Vec<u8> {
+    let mut record = Vec::new();
+    for proof in proofs {
+        let (data, public_signals): (&[u8], &[u8]) =
+            (proof.data.as_ref(), proof.public_signals.as_ref());
+        for part in [data, public_signals] {
+            record.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            record.extend_from_slice(part);
         }
     }
-    store_cached_proof(first, first_label);
-    store_cached_proof(second, second_label);
+    record
+}
+
+/// Decodes a record written by `encode_proof_record`. A truncated, oversized, or otherwise
+/// malformed record is `None`, so the caller treats it as a cache miss.
+fn decode_proof_record(circuits: &[CircuitName], mut record: &[u8]) -> Option<Vec<Proof>> {
+    let mut take = || -> Option<ArcBytes> {
+        let (length, rest) = record.split_first_chunk::<8>()?;
+        let length = usize::try_from(u64::from_be_bytes(*length)).ok()?;
+        if rest.len() < length {
+            return None;
+        }
+        let (bytes, rest) = rest.split_at(length);
+        record = rest;
+        Some(ArcBytes::from_bytes(bytes))
+    };
+    let mut proofs = Vec::with_capacity(circuits.len());
+    for circuit in circuits {
+        let data = take()?;
+        let public_signals = take()?;
+        proofs.push(Proof::new(*circuit, data, public_signals));
+    }
+    record.is_empty().then_some(proofs)
+}
+
+/// Loads proofs that were stored together, or `None` when any part is missing or undecodable.
+fn load_cached_proofs(circuits: &[CircuitName], label: &str) -> Option<Vec<Proof>> {
+    let directory = secure_lbfv_cache_dir(PROOF_CACHE_ENV)?;
+    let record = fs::read(directory.join(format!("{label}.proofs"))).ok()?;
+    decode_proof_record(circuits, &record)
+}
+
+/// Stores proofs that must be reused together as one record. The record is written to a unique
+/// temporary file in the cache directory and renamed into place, so concurrent or interrupted runs
+/// leave either a complete record or none; they never leave proofs from different samples.
+fn store_cached_proofs(proofs: &[&Proof], label: &str) {
+    let Some(directory) = secure_lbfv_cache_dir(PROOF_CACHE_ENV) else {
+        return;
+    };
+    fs::create_dir_all(&directory).expect("proof cache directory");
+    let mut staged = tempfile::NamedTempFile::new_in(&directory).expect("temporary cache record");
+    staged
+        .write_all(&encode_proof_record(proofs))
+        .expect("cached proof record");
+    staged
+        .persist(directory.join(format!("{label}.proofs")))
+        .expect("published cache record");
+}
+
+#[test]
+fn a_damaged_proof_record_is_a_cache_miss() {
+    let circuits = [CircuitName::LbfvPkGeneration, CircuitName::RlkGeneration];
+    let proofs = [
+        Proof::new(
+            circuits[0],
+            ArcBytes::from_bytes(&[1, 2, 3]),
+            ArcBytes::from_bytes(&[4]),
+        ),
+        Proof::new(
+            circuits[1],
+            ArcBytes::from_bytes(&[]),
+            ArcBytes::from_bytes(&[5, 6]),
+        ),
+    ];
+    let record = encode_proof_record(&[&proofs[0], &proofs[1]]);
+    let decoded = decode_proof_record(&circuits, &record).expect("a whole record decodes");
+    assert_eq!(decoded, proofs);
+
+    assert!(decode_proof_record(&circuits, &record[..record.len() - 1]).is_none());
+    assert!(decode_proof_record(&circuits, &[record.as_slice(), &[0]].concat()).is_none());
+    assert!(decode_proof_record(&circuits, &[]).is_none());
+    // A length that cannot fit in memory must not allocate or panic.
+    assert!(decode_proof_record(&circuits, &[0xff; 16]).is_none());
 }
 
 fn print_measurement(label: &str, proof: &Proof) {
@@ -88,8 +161,7 @@ async fn secure_generation_fold_kernel_proves_and_verifies() {
         return;
     };
     let Some(bb) = find_bb().await else {
-        println!("skipping: bb not found");
-        return;
+        panic!("bb is required when {ARTIFACT_ROOT_ENV} is set");
     };
     let preset = BfvPreset::SecureThreshold16384;
     let committee_size = secure_lbfv_committee();
@@ -168,34 +240,31 @@ async fn secure_generation_fold_kernel_proves_and_verifies() {
         pk_vk.key_hash.trim_start_matches("0x"),
         rlk_vk.key_hash.trim_start_matches("0x")
     );
-    let pk_cache_label = format!("{pair_label}_pk");
-    let rlk_cache_label = format!("{pair_label}_rlk");
-    let (pk_proof, rlk_proof) = match (
-        load_cached_proof(CircuitName::LbfvPkGeneration, &pk_cache_label),
-        load_cached_proof(CircuitName::RlkGeneration, &rlk_cache_label),
-    ) {
-        (Some(pk_proof), Some(rlk_proof)) => (pk_proof, rlk_proof),
-        _ => {
-            let pk_proof = prove_lbfv_pk_generation_row(
-                &prover,
-                &pk_config,
-                &pk_data,
-                "secure-v2-generation-fold",
-                &artifacts_dir,
-            )
-            .expect("PK generation proof");
-            let rlk_proof = prove_rlk_generation_row(
-                &prover,
-                &rlk_config,
-                &rlk_data,
-                "secure-v2-generation-fold",
-                &artifacts_dir,
-            )
-            .expect("RLK generation row proof");
-            store_cached_pair(&pk_proof, &pk_cache_label, &rlk_proof, &rlk_cache_label);
-            (pk_proof, rlk_proof)
-        }
-    };
+    let generation_circuits = [CircuitName::LbfvPkGeneration, CircuitName::RlkGeneration];
+    let (pk_proof, rlk_proof) =
+        match load_cached_proofs(&generation_circuits, &pair_label).map(<[Proof; 2]>::try_from) {
+            Some(Ok([pk_proof, rlk_proof])) => (pk_proof, rlk_proof),
+            _ => {
+                let pk_proof = prove_lbfv_pk_generation_row(
+                    &prover,
+                    &pk_config,
+                    &pk_data,
+                    "secure-v2-generation-fold",
+                    &artifacts_dir,
+                )
+                .expect("PK generation proof");
+                let rlk_proof = prove_rlk_generation_row(
+                    &prover,
+                    &rlk_config,
+                    &rlk_data,
+                    "secure-v2-generation-fold",
+                    &artifacts_dir,
+                )
+                .expect("RLK generation row proof");
+                store_cached_proofs(&[&pk_proof, &rlk_proof], &pair_label);
+                (pk_proof, rlk_proof)
+            }
+        };
     print_measurement("lbfv_pk_generation", &pk_proof);
     assert!(prover
         .verify_proof_with_variant(
@@ -312,39 +381,51 @@ async fn secure_generation_fold_kernel_proves_and_verifies() {
         )
         .expect("PK aggregation verification"));
 
-    // One proof per RLK component, over the same shares.
-    let mut rlk_aggregation_proofs = Vec::new();
-    for component in RlkAggregationComponent::ALL {
-        rlk_aggregation_data.component = component;
-        let name = format!("rlk_aggregation_{aggregation_namespace}_{component:?}").to_lowercase();
-        let proof = if let Some(cached) = load_cached_proof(CircuitName::RlkAggregation, &name) {
-            cached
-        } else {
-            let proof = RlkAggregationCircuit
-                .prove_with_variant(
-                    &prover,
-                    &rlk_aggregation_config,
-                    &rlk_aggregation_data,
-                    "secure-v2-aggregation-fold",
-                    CircuitVariant::Recursive,
-                    &artifacts_dir,
-                )
-                .expect("RLK aggregation proof");
-            store_cached_proof(&proof, &name);
-            proof
+    // One proof per RLK component, over the same shares. The components are one cache entry, so a
+    // run never mixes a cached component with one proved over a new sample.
+    let rlk_aggregation_label = format!("rlk_aggregation_{aggregation_namespace}");
+    let rlk_aggregation_circuits =
+        [CircuitName::RlkAggregation; RlkAggregationComponent::ALL.len()];
+    let rlk_aggregation_proofs =
+        match load_cached_proofs(&rlk_aggregation_circuits, &rlk_aggregation_label) {
+            Some(proofs) => proofs,
+            None => {
+                let mut proofs = Vec::new();
+                for component in RlkAggregationComponent::ALL {
+                    rlk_aggregation_data.component = component;
+                    proofs.push(
+                        RlkAggregationCircuit
+                            .prove_with_variant(
+                                &prover,
+                                &rlk_aggregation_config,
+                                &rlk_aggregation_data,
+                                "secure-v2-aggregation-fold",
+                                CircuitVariant::Recursive,
+                                &artifacts_dir,
+                            )
+                            .expect("RLK aggregation proof"),
+                    );
+                }
+                store_cached_proofs(&proofs.iter().collect::<Vec<_>>(), &rlk_aggregation_label);
+                proofs
+            }
         };
-        print_measurement(&name, &proof);
+    for (component, proof) in RlkAggregationComponent::ALL
+        .into_iter()
+        .zip(&rlk_aggregation_proofs)
+    {
+        let name = format!("rlk_aggregation_{aggregation_namespace}_{component:?}").to_lowercase();
+        print_measurement(&name, proof);
         assert!(RlkAggregationCircuit
             .verify_with_variant(
                 &prover,
-                &proof,
+                proof,
                 "secure-v2-aggregation-fold",
                 0,
                 CircuitVariant::Recursive,
                 &artifacts_dir,
             )
             .expect("RLK aggregation verification"));
-        rlk_aggregation_proofs.push(proof);
     }
 
     let aggregation_fold = prove_lbfv_aggregation_fold_step_for_preset(
