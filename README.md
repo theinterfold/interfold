@@ -241,17 +241,17 @@ pnpm test:integration --no-prebuild
 				</a>
 			</td>
 			<td align="center">
-				<a href="https://github.com/Subhasish-Behera">
-					<img src="https://avatars.githubusercontent.com/u/92573882?v=4" width="100;" alt="Subhasish-Behera"/>
-					<br />
-					<sub><b>SUBHASISH BEHERA</b></sub>
-				</a>
-			</td>
-			<td align="center">
 				<a href="https://github.com/snstiago">
 					<img src="https://avatars.githubusercontent.com/u/118941787?v=4" width="100;" alt="snstiago"/>
 					<br />
 					<sub><b>snstiago</b></sub>
+				</a>
+			</td>
+			<td align="center">
+				<a href="https://github.com/Subhasish-Behera">
+					<img src="https://avatars.githubusercontent.com/u/92573882?v=4" width="100;" alt="Subhasish-Behera"/>
+					<br />
+					<sub><b>SUBHASISH BEHERA</b></sub>
 				</a>
 			</td>
 			<td align="center">
