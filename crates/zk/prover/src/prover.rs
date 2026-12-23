@@ -171,6 +171,7 @@ fn next_bb_work_subdir(prefix: &str) -> String {
 #[derive(Clone)]
 pub struct ZkProver {
     bb_binary: PathBuf,
+    required_bb_version: String,
     circuits_dir: PathBuf,
     work_dir: PathBuf,
     slow_low_memory: bool,
@@ -184,6 +185,7 @@ impl ZkProver {
     pub fn new(backend: &ZkBackend) -> Self {
         Self {
             bb_binary: backend.bb_binary.clone(),
+            required_bb_version: backend.config.required_bb_version.clone(),
             circuits_dir: backend.circuits_dir.clone(),
             work_dir: backend.work_dir.clone(),
             slow_low_memory: false,
@@ -219,6 +221,10 @@ impl ZkProver {
 
     pub fn bb_binary(&self) -> &PathBuf {
         &self.bb_binary
+    }
+
+    pub(crate) fn required_bb_version(&self) -> &str {
+        &self.required_bb_version
     }
 
     pub fn generate_proof(

@@ -135,9 +135,7 @@ pub fn verify_contribution(
     let proof = &signed.payload.proof;
     // bb 6's recursive UltraHonkZKProof is a fixed array of fields. Reject malformed
     // encodings here: a backend abort would leave the journal waiting for a retry.
-    static BB_VERSION: std::sync::LazyLock<String> =
-        std::sync::LazyLock::new(|| crate::ZkConfig::default().required_bb_version);
-    if proof.data.len() != recursive_proof_bytes(&BB_VERSION)?
+    if proof.data.len() != recursive_proof_bytes(prover.required_bb_version())?
         || !proof
             .data
             .chunks_exact(32)

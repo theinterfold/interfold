@@ -5,8 +5,32 @@ use crate::contracts::ISynchronizedDkgPublication;
 use alloy::sol_types::SolValue;
 use e3_evm_transactions::{RPC_RETRY_ATTEMPTS, RPC_RETRY_FIRST_DELAY_MS};
 use e3_request::canonical_key::CanonicalDkgAnchors;
-use e3_utils::{retry_with_backoff, RetryError};
-use std::sync::OnceLock;
+use e3_utils::{backoff_delay, retry_with_backoff, RetryError};
+use std::sync::Mutex;
+use tokio::time::Instant;
+
+const COLLECTOR_POLL_CAP: Duration = Duration::from_secs(8);
+
+struct CollectorWait {
+    start: Instant,
+    budget: Duration,
+    polls: u32,
+}
+
+impl CollectorWait {
+    fn next_delay(&mut self, ttl: Duration) -> Duration {
+        // A newer head can shorten the wait. A stalled head or RPC retry cannot extend it.
+        let elapsed = self.start.elapsed();
+        self.budget = self.budget.min(elapsed.saturating_add(ttl));
+        self.polls = self.polls.saturating_add(1);
+        backoff_delay(
+            Duration::from_millis(RPC_RETRY_FIRST_DELAY_MS),
+            self.polls,
+            COLLECTOR_POLL_CAP,
+        )
+        .min(self.budget.saturating_sub(elapsed))
+    }
+}
 
 impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter<P> {
     /// Explicit qualification boundary. Preflight can suppress a duplicate transaction, but
@@ -22,7 +46,11 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
         );
         // A transport failure can come after broadcast. Recheck settlement, the current
         // certificate and its expiry on every try, keeping one wait budget across retries.
-        let collector_wait = OnceLock::new();
+        let collector_wait = Mutex::new(CollectorWait {
+            start: Instant::now(),
+            budget: Duration::MAX,
+            polls: 0,
+        });
         retry_with_backoff(
             || async {
                 Self::try_advance(&provider, keys, intent, &collector_wait)
@@ -53,7 +81,7 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
         provider: &EthProvider<P>,
         keys: &CanonicalPublicKeys,
         intent: &e3_events::SynchronizedAdvanceReady,
-        collector_wait: &OnceLock<(tokio::time::Instant, Duration)>,
+        collector_wait: &Mutex<CollectorWait>,
     ) -> Result<Option<TransactionReceipt>> {
         let e3 = &intent.e3_id;
         let key = keys.get(e3).context("missing confirmed decryption key")?;
@@ -109,21 +137,15 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
                     break;
                 }
                 Err(error) => {
-                    let (start, budget) = collector_wait.get_or_init(|| {
-                        (
-                            tokio::time::Instant::now(),
-                            Duration::from_secs(expires - now),
-                        )
-                    });
-                    let remaining = budget.saturating_sub(start.elapsed());
-                    if remaining.is_zero() {
+                    let delay = collector_wait
+                        .lock()
+                        .expect("collector wait lock")
+                        .next_delay(Duration::from_secs(expires - now));
+                    if delay.is_zero() {
                         return Ok(None);
                     }
-                    debug!(%error, "Waiting for synchronized collector");
-                    tokio::time::sleep(
-                        remaining.min(Duration::from_millis(RPC_RETRY_FIRST_DELAY_MS)),
-                    )
-                    .await;
+                    debug!(%error, ?delay, "Waiting for synchronized collector");
+                    tokio::time::sleep(delay).await;
                 }
             }
         }

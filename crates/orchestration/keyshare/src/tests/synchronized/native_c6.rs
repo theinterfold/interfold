@@ -473,6 +473,19 @@ async fn malformed_signed_c6_is_rejected_without_waiting_for_local_artifacts() -
     // otherwise stall the journal cursor, preventing a proof-timeout vote.
     authenticate(&plan, &bundle)?;
     assert!(!verify(&bundle)?);
+    // The same bytes cannot be blamed on the sender under an unreviewed backend pin.
+    let unknown = ZkProver::new(&ZkBackend::with_config(
+        BBPath::Custom(dir.path().join("absent-bb")),
+        dir.path().join("absent-circuits"),
+        dir.path().join("work"),
+        e3_zk_prover::ZkConfig {
+            required_bb_version: "unreviewed".into(),
+            ..Default::default()
+        },
+    ));
+    let error = verify_contribution(&unknown, &plan, &bundle, "unknown-pin").unwrap_err();
+    assert!(error.to_string().contains("bb unreviewed"), "{error:#}");
+
     for (byte, malformed) in [(0xff, true), (0, false)] {
         let mut payload = bundle.signed_decryption_proofs[0].payload.clone();
         payload.proof.data = ArcBytes::from_bytes(&[byte; 14_656]);

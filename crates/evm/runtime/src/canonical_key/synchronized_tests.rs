@@ -274,9 +274,9 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
         transports::mock::{Asserter, MockTransport},
     };
     use e3_events::DecryptionStatement;
-    use e3_evm_transactions::{RPC_RETRY_ATTEMPTS, RPC_RETRY_FIRST_DELAY_MS};
     use e3_request::canonical_key::{AttemptDelivery, FailoverTiming};
     use std::time::Duration;
+    use tokio::time::Instant;
     use tower::Service;
     tokio::time::pause();
     let (f, output) = small_output()?;
@@ -316,7 +316,7 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
             &sign(party, DecryptionStatement::Commitment([1; 32]))?,
         )?;
     }
-    let now = 285;
+    let now = 271;
     let active = parent.attempt().eligible;
     let ready = delivery.ready(&parent, timing, now, active).unwrap();
     let parties = &parent.authority().party_ids;
@@ -379,14 +379,18 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
             (U256::ZERO, U256::ZERO, U256::from(1000)).abi_encode(),
         ));
     };
-    // Both an expired vote and a stalled head bound the wait for verification.
-    for next in [ready.valid_until, ready.valid_until - 1] {
+    // A head jump leaves one second even if the next poll would normally take four.
+    // A transport retry against a stalled head cannot renew that last second.
+    for stalled in [false, true] {
+        let start = Instant::now();
+        preflight(now);
         preflight(ready.valid_until - 1);
-        if next < ready.valid_until {
-            // A transport retry against the stalled head cannot renew the wait.
+        if stalled {
             rpc.push_failure_msg("connection reset");
+            preflight(ready.valid_until - 1);
+        } else {
+            preflight(ready.valid_until);
         }
-        preflight(next);
         assert!(
             crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
                 provider.clone(),
@@ -396,15 +400,18 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
             .await?
             .is_none()
         );
+        // A two-second poll, the last second of lifetime, and at most one transport retry.
+        assert_eq!(start.elapsed().as_secs(), if stalled { 5 } else { 3 });
     }
     assert!(estimates.try_recv().is_err());
-    // Slow verification can take longer than the entire transport retry budget.
-    for _ in 0..=RPC_RETRY_ATTEMPTS {
+    // Slow verification outlasts the transport retry budget. Five preflights cover
+    // the initial check and four waits (2, 4, 8, 8 seconds, allowing for jitter).
+    let start = Instant::now();
+    for _ in 0..5 {
         preflight(now);
     }
     let catch_up = async {
-        let delay = u64::from(RPC_RETRY_ATTEMPTS) * RPC_RETRY_FIRST_DELAY_MS;
-        tokio::time::sleep(Duration::from_millis(delay - RPC_RETRY_FIRST_DELAY_MS / 2)).await;
+        tokio::time::sleep(Duration::from_secs(18)).await;
         delivery.checked_through = 2;
         keys.record_synchronized_delivery(&parent, delivery);
     };
@@ -416,6 +423,11 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     let ((), result) = tokio::join!(
         catch_up,
         crate::CiphernodeRegistrySolWriter::advance_decryption_definition(provider, &keys, &intent)
+    );
+    assert!(
+        (22..=24).contains(&start.elapsed().as_secs()),
+        "{:?}",
+        start.elapsed()
     );
     estimates
         .try_recv()

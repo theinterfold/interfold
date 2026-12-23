@@ -51,47 +51,6 @@ impl CanonicalKeyProjection {
         self.finish_synchronized(&data.e3_id)
     }
 
-    pub(super) fn record_synchronized_attempt(
-        &mut self,
-        event: &InterfoldEvent,
-        log: &EvmLogObserved,
-    ) -> Result<()> {
-        if !self.interfold_addresses.contains_key(&log.chain_id) {
-            return Ok(());
-        }
-        let topics = log
-            .topics
-            .iter()
-            .map(|t| t.parse::<B256>())
-            .collect::<Result<Vec<_>, _>>()?;
-        let decoded =
-            ISynchronizedDkgPublication::SynchronizedDecryptionAttemptAuthorized::decode_raw_log(
-                topics, &log.data,
-            )?;
-        let id = E3id::new(decoded.e3Id.to_string(), log.chain_id);
-        ensure!(
-            log.e3_id.as_ref() == Some(&id)
-                && event.aggregate_id().to_chain_id() == Some(log.chain_id),
-            "attempt observation has inconsistent request identity"
-        );
-        // The reader skips unsupported E3Requested events but still journals registry logs.
-        // Enforce the full predecessor chain for every request we did observe.
-        if !self.requests.contains_key(&id) {
-            return Ok(());
-        }
-        self.keys.remember_synchronized_attempt(
-            &id,
-            decoded.removedMask,
-            e3_request::canonical_key::DecryptionAttempt {
-                number: decoded.attempt,
-                designated: decoded.designatedMask,
-                eligible: decoded.eligibleMask,
-                activated_at: decoded.activatedAt,
-            },
-            self.bus.is_some().then_some(event.get_ctx()),
-        )
-    }
-
     pub(super) fn record_synchronized_authority(
         &mut self,
         event: &InterfoldEvent,
