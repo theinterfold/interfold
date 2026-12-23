@@ -55,6 +55,59 @@ contract ExitQueueHarness {
         return _state.claimAssets(operator, ticketAmount, ciphernodeBondAmount);
     }
 
+    function slashWith(
+        address operator,
+        uint256 ticketAmount,
+        uint256 ciphernodeBondAmount,
+        bool includeLockedAssets
+    ) external {
+        _state.slashPendingAssets(
+            operator,
+            ticketAmount,
+            ciphernodeBondAmount,
+            includeLockedAssets
+        );
+    }
+
+    /// @dev Everything stored for `operator`, for comparison with the Lean model.
+    function snapshot(
+        address operator
+    )
+        external
+        view
+        returns (
+            ExitQueueLib.ExitTranche[] memory items,
+            uint256[2] memory heads,
+            uint256[2] memory pending,
+            uint256 live
+        )
+    {
+        items = _state.operatorQueues[operator];
+        heads = [
+            _state.queueHeadIndexTicket[operator],
+            _state.queueHeadIndexCiphernodeBond[operator]
+        ];
+        (pending[0], pending[1]) = _state.getPendingAmounts(operator);
+        live = _state.liveTrancheCount[operator];
+    }
+
+    function preview(
+        address operator
+    )
+        external
+        view
+        returns (
+            uint256 timestamp,
+            uint256 ticketAmount,
+            uint256 ciphernodeBondAmount
+        )
+    {
+        timestamp = block.timestamp;
+        (ticketAmount, ciphernodeBondAmount) = _state.previewClaimableAmounts(
+            operator
+        );
+    }
+
     function queueSlashQueue(
         address operator,
         uint64 delay,
