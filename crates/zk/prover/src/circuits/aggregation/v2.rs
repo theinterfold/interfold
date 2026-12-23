@@ -855,7 +855,8 @@ pub fn prove_dkg_aggregation_v2(
     let legacy = legacy_vk_binding(prover, artifacts_dir)?;
     let v2 = v2_vk_binding(prover, artifacts_dir)?;
     if legacy.len() != LEGACY_VK_BINDING_LEN || v2.len() != V2_VK_BINDING_LEN {
-        return Err(ZkError::InvalidInput(
+        // A bad artifact set is not the requester's fault, so keep it retryable.
+        return Err(ZkError::ProveFailed(
             "recursive VK binding has the wrong length".into(),
         ));
     }

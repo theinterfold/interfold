@@ -390,19 +390,34 @@ fn validated_row_instance(
     params_preset: BfvPreset,
     request: &ComputeRequest,
 ) -> Result<u32, ComputeRequestError> {
+    // The request was valid before proving, so a wrong row in the output is a proving failure.
+    // The worker retries it locally instead of publishing it as the requester's fault.
+    let proof_failure = |message: String| {
+        ComputeRequestError::new(
+            ComputeRequestErrorKind::Zk(ZkEventError::ProofGenerationFailed(message)),
+            request.clone(),
+        )
+    };
     let identity = proof_type
         .identity(proof, e3_fhe_params::lbfv_row_count(params_preset))
-        .map_err(|error| make_zk_error(request, error.to_string()))?;
+        .map_err(|error| proof_failure(error.to_string()))?;
     if identity.instance != requested_row {
-        return Err(make_zk_error(
-            request,
-            format!(
-                "proof row {} does not match requested row {requested_row}",
-                identity.instance
-            ),
-        ));
+        return Err(proof_failure(format!(
+            "proof row {} does not match requested row {requested_row}",
+            identity.instance
+        )));
     }
     Ok(identity.instance)
+}
+
+/// Maps an error from a V2 fold prover. Request-shape errors (`InvalidInput`) cannot change on
+/// retry, so they go to the requester. Missing artifacts and `bb` failures stay retryable.
+fn v2_fold_error(request: &ComputeRequest, error: ZkError) -> ComputeRequestError {
+    let kind = match error {
+        ZkError::InvalidInput(message) => ZkEventError::InvalidParams(message),
+        other => ZkEventError::ProofGenerationFailed(other.to_string()),
+    };
+    ComputeRequestError::new(ComputeRequestErrorKind::Zk(kind), request.clone())
 }
 
 fn build_lbfv_pk_generation_data(
@@ -1136,12 +1151,7 @@ fn handle_lbfv_generation_fold_proof(
         &zk_bb_work_id(&request),
         artifacts_dir.as_str(),
     )
-    .map_err(|error| {
-        ComputeRequestError::new(
-            ComputeRequestErrorKind::Zk(ZkEventError::ProofGenerationFailed(error.to_string())),
-            request.clone(),
-        )
-    })?;
+    .map_err(|error| v2_fold_error(&request, error))?;
     Ok(ComputeResponse::zk(
         ZkResponse::LbfvGenerationFold(LbfvGenerationFoldResponse { proof }),
         request.correlation_id,
@@ -1165,12 +1175,7 @@ fn handle_node_dkg_fold_v2_proof(
         &zk_bb_work_id(&request),
         artifacts_dir.as_str(),
     )
-    .map_err(|error| {
-        ComputeRequestError::new(
-            ComputeRequestErrorKind::Zk(ZkEventError::ProofGenerationFailed(error.to_string())),
-            request.clone(),
-        )
-    })?;
+    .map_err(|error| v2_fold_error(&request, error))?;
     Ok(ComputeResponse::zk(
         ZkResponse::NodeDkgFoldV2(NodeDkgFoldV2Response { proof }),
         request.correlation_id,
@@ -1201,12 +1206,7 @@ fn handle_nodes_fold_v2_step_proof(
         &format!("{}-nodesfold-v2-{}", req.e3_id, req.slot_index),
         artifacts_dir.as_str(),
     )
-    .map_err(|error| {
-        ComputeRequestError::new(
-            ComputeRequestErrorKind::Zk(ZkEventError::ProofGenerationFailed(error.to_string())),
-            request.clone(),
-        )
-    })?;
+    .map_err(|error| v2_fold_error(&request, error))?;
     info!(
         e3_id = %request.e3_id,
         slot = req.slot_index,
@@ -1239,12 +1239,7 @@ fn handle_lbfv_aggregation_fold_proof(
         &zk_bb_work_id(&request),
         artifacts_dir.as_str(),
     )
-    .map_err(|error| {
-        ComputeRequestError::new(
-            ComputeRequestErrorKind::Zk(ZkEventError::ProofGenerationFailed(error.to_string())),
-            request.clone(),
-        )
-    })?;
+    .map_err(|error| v2_fold_error(&request, error))?;
     Ok(ComputeResponse::zk(
         ZkResponse::LbfvAggregationFold(LbfvAggregationFoldResponse { proof }),
         request.correlation_id,
@@ -1269,12 +1264,7 @@ fn handle_dkg_aggregation_v2_proof(
         req.committee_size,
         &artifacts_dir,
     )
-    .map_err(|error| {
-        ComputeRequestError::new(
-            ComputeRequestErrorKind::Zk(ZkEventError::ProofGenerationFailed(error.to_string())),
-            request.clone(),
-        )
-    })?;
+    .map_err(|error| v2_fold_error(&request, error))?;
     Ok(ComputeResponse::zk(
         ZkResponse::DkgAggregationV2(DkgAggregationV2Response { proof }),
         request.correlation_id,
@@ -2824,6 +2814,131 @@ mod lbfv_request_tests {
             matches!(error.get_err(), ComputeRequestErrorKind::Zk(ZkEventError::InvalidParams(message))
                 if message.contains("error rows"))
         );
+    }
+
+    fn error_kind(error: &ComputeRequestError) -> &ZkEventError {
+        match error.get_err() {
+            ComputeRequestErrorKind::Zk(kind) => kind,
+            other => panic!("expected a ZK error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_wrong_proof_row_is_a_retryable_proving_failure() {
+        let request = compute_request(ZkRequest::LbfvPkGeneration(LbfvPkGenerationProofRequest {
+            operation_id: operation_id(0),
+            proof_domain: proof_domain(),
+            party_id: 0,
+            public_key_share_bytes: ArcBytes::from_bytes(&[]),
+            secret_key_bytes: SensitiveBytes::from_encrypted(&[]),
+            row_index: 1,
+            params_preset: BfvPreset::SecureThreshold16384,
+            committee_size: CiphernodesCommitteeSize::Minimum,
+        }));
+        // All-zero public inputs decode as row 0.
+        let proof = Proof::new(
+            e3_events::CircuitName::LbfvPkGeneration,
+            ArcBytes::from_bytes(&[]),
+            ArcBytes::from_bytes(&[0; 64 * 32]),
+        );
+        let validate = |row| {
+            validated_row_instance(
+                e3_events::ProofType::LbfvPkGeneration,
+                &proof,
+                row,
+                BfvPreset::SecureThreshold16384,
+                &request,
+            )
+        };
+        assert_eq!(validate(0).unwrap(), 0);
+        let mismatch = validate(1).expect_err("row 0 output does not match row 1");
+        assert!(matches!(
+            error_kind(&mismatch),
+            ZkEventError::ProofGenerationFailed(message) if message.contains("does not match")
+        ));
+
+        let unreadable = Proof::new(
+            e3_events::CircuitName::LbfvPkGeneration,
+            ArcBytes::from_bytes(&[]),
+            ArcBytes::from_bytes(&[]),
+        );
+        let error = validated_row_instance(
+            e3_events::ProofType::LbfvPkGeneration,
+            &unreadable,
+            0,
+            BfvPreset::SecureThreshold16384,
+            &request,
+        )
+        .expect_err("a proof without public inputs has no row");
+        assert!(matches!(
+            error_kind(&error),
+            ZkEventError::ProofGenerationFailed(_)
+        ));
+    }
+
+    #[test]
+    fn a_malformed_v2_fold_request_is_not_retried() {
+        let temp = crate::test_utils::get_tempdir().unwrap();
+        let prover = ZkProver::new(&ZkBackend {
+            base_dir: temp.path().to_owned(),
+            bb_binary: temp.path().join("absent-bb"),
+            circuits_dir: temp.path().join("absent-circuits"),
+            work_dir: temp.path().join("work"),
+            config: Default::default(),
+            using_custom_bb: true,
+            bb_timeout: Duration::from_secs(1),
+        });
+        let req = NodesFoldV2StepRequest {
+            inner_proof: Proof::new(
+                e3_events::CircuitName::NodeFoldV2,
+                ArcBytes::from_bytes(&[]),
+                ArcBytes::from_bytes(&[]),
+            ),
+            prior_accumulator: None,
+            slot_index: 0,
+            // The minimum committee folds more than one node.
+            total_slots: 1,
+            e3_id: "7".into(),
+            params_preset: BfvPreset::SecureThreshold16384,
+            committee_size: CiphernodesCommitteeSize::Minimum,
+        };
+        let request = compute_request(ZkRequest::NodesFoldV2Step(req.clone()));
+        let error = handle_nodes_fold_v2_step_proof(&prover, req, request)
+            .expect_err("a wrong slot count is rejected");
+        assert!(matches!(
+            error_kind(&error),
+            ZkEventError::InvalidParams(message) if message.contains("slots")
+        ));
+    }
+
+    #[test]
+    fn v2_fold_failures_other_than_bad_input_stay_retryable() {
+        let request = compute_request(ZkRequest::NodesFoldV2Step(NodesFoldV2StepRequest {
+            inner_proof: Proof::new(
+                e3_events::CircuitName::NodeFoldV2,
+                ArcBytes::from_bytes(&[]),
+                ArcBytes::from_bytes(&[]),
+            ),
+            prior_accumulator: None,
+            slot_index: 0,
+            total_slots: 2,
+            e3_id: "7".into(),
+            params_preset: BfvPreset::SecureThreshold16384,
+            committee_size: CiphernodesCommitteeSize::Minimum,
+        }));
+        for error in [
+            ZkError::CircuitNotFound("nodes_fold_v2".into()),
+            ZkError::ProveFailed("bb exited".into()),
+        ] {
+            assert!(matches!(
+                error_kind(&v2_fold_error(&request, error)),
+                ZkEventError::ProofGenerationFailed(_)
+            ));
+        }
+        assert!(matches!(
+            error_kind(&v2_fold_error(&request, ZkError::InvalidInput("bad".into()))),
+            ZkEventError::InvalidParams(message) if message == "bad"
+        ));
     }
 
     #[test]
