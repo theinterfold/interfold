@@ -430,6 +430,10 @@ async fn c4_history_requires_the_frozen_emitter_and_an_unbroken_parent_chain() -
         log.contract = emitter.to_string();
         event(log, EventSource::Evm, Some(3))
     };
+    assert!(
+        accepted(0).is_err(),
+        "issued a digest for duplicate dealer 0"
+    );
     let mut parent = accepted(1)?;
     assert!(projection.observe(&observed(&parent, other)).is_err());
     assert!(keys.c4_round(id).is_none());

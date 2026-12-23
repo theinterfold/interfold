@@ -189,11 +189,15 @@ impl<E: Event> EventBus<E> {
     // Opening a snapshot batch also records the replay cursor. Validate first so a rejected
     // fact and any queued events behind it stay replayable, including on other aggregates.
     fn admit(&self, event: E) -> impl std::future::Future<Output = anyhow::Result<E>> + 'static {
+        let event_type = event.event_type();
+        let shutdown = event_type == EventType::Shutdown.as_str();
         let mut projections = Vec::new();
         let mut rejections = Vec::new();
         let mut observers = Vec::new();
         for subscriber in &self.pre_fanout {
-            if let Some(reason) = &subscriber.rejection {
+            // Shutdown opens no batch. Notify all infrastructure listeners together so a
+            // recorded rejection can't block the drain or cost it a second timeout.
+            if let Some(reason) = subscriber.rejection.as_ref().filter(|_| !shutdown) {
                 projections.push(subscriber.listener.clone());
                 rejections.push(reason.clone());
             } else {
@@ -201,24 +205,15 @@ impl<E: Event> EventBus<E> {
             }
         }
         async move {
-            let label = format!("{} pre-fanout", event.event_type());
-            tokio::time::timeout(FANOUT_ACCEPT_TIMEOUT, async {
-                if !projections.is_empty() {
-                    fanout(event.clone(), label.clone(), projections).await?;
-                    // A unit mailbox response alone does not imply acceptance.
-                    if let Some(reason) = rejections.iter().find_map(|r| r.get()) {
-                        anyhow::ensure!(
-                            event.event_type() == EventType::Shutdown.as_str(),
-                            "{reason}"
-                        );
-                    }
+            let label = format!("{event_type} pre-fanout");
+            if !projections.is_empty() {
+                fanout(event.clone(), label.clone(), projections).await?;
+                // A unit mailbox response alone does not imply acceptance.
+                if let Some(reason) = rejections.iter().find_map(|r| r.get()) {
+                    anyhow::bail!("{reason}");
                 }
-                fanout(event.clone(), label, observers).await
-            })
-            .await
-            .map_err(|_| {
-                anyhow::anyhow!("EventBus pre-fanout timed out for {}", event.event_type())
-            })??;
+            }
+            fanout(event.clone(), label, observers).await?;
             Ok(event)
         }
     }
@@ -806,6 +801,87 @@ mod tests {
         fn handle(&mut self, event: CollidingEvent, _: &mut Self::Context) {
             let _ = self.0.send(event.id.0);
         }
+    }
+
+    struct DelayedSubscriber(Duration);
+
+    impl Actor for DelayedSubscriber {
+        type Context = Context<Self>;
+    }
+
+    impl Handler<CollidingEvent> for DelayedSubscriber {
+        type Result = ResponseFuture<()>;
+
+        fn handle(&mut self, _: CollidingEvent, _: &mut Self::Context) -> Self::Result {
+            Box::pin(tokio::time::sleep(self.0))
+        }
+    }
+
+    fn delayed(seconds: u64) -> Recipient<CollidingEvent> {
+        DelayedSubscriber(Duration::from_secs(seconds))
+            .start()
+            .recipient()
+    }
+
+    #[actix::test]
+    async fn pre_fanout_stages_have_separate_timeouts_live_and_on_replay() -> anyhow::Result<()> {
+        tokio::time::pause();
+        let bus = EventBus::with_dedup_capacity(EventBusConfig::default(), 4).start();
+        let history = EventBus::history(&bus);
+        let rejection = Arc::new(OnceLock::new());
+        let (failure, health) = tokio::sync::watch::channel(None);
+        bus.send(SubscribePreFanout::new(delayed(20)).with_rejection(rejection.clone()))
+            .await?;
+        bus.send(SubscribePreFanout::new(delayed(15)).with_failure_signal(failure))
+            .await?;
+
+        let start = tokio::time::Instant::now();
+        bus.send(CollidingEvent::new(1)).await?;
+        bus.send(EventBusBarrier).await?;
+        assert!(health.borrow().is_none(), "{:?}", *health.borrow());
+        assert!(start.elapsed() >= Duration::from_secs(35));
+
+        let start = tokio::time::Instant::now();
+        bus.send(EventBusFanout(CollidingEvent::new(2))).await??;
+        assert!(start.elapsed() >= Duration::from_secs(35));
+
+        // Shutdown opens no snapshot batch and must still fit a single admission window.
+        rejection.set("broken history".into()).unwrap();
+        let start = tokio::time::Instant::now();
+        bus.send(CollidingEvent::shutdown(3)).await?;
+        bus.send(EventBusBarrier).await?;
+        assert!(start.elapsed() < FANOUT_ACCEPT_TIMEOUT);
+        assert!(health.borrow().is_none(), "{:?}", *health.borrow());
+        let events = history.send(GetEvents::new()).await?;
+        assert_eq!(
+            events.iter().map(|event| event.id.0).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        Ok(())
+    }
+
+    #[actix::test]
+    async fn either_pre_fanout_stage_can_time_out_and_fail_replay() -> anyhow::Result<()> {
+        tokio::time::pause();
+        for (projection, observer) in [(31, 0), (0, 31)] {
+            let bus = EventBus::with_dedup_capacity(EventBusConfig::default(), 4).start();
+            let history = EventBus::history(&bus);
+            let (failure, health) = tokio::sync::watch::channel(None);
+            bus.send(SubscribePreFanout::new(delayed(projection)).with_rejection(Arc::default()))
+                .await?;
+            bus.send(SubscribePreFanout::new(delayed(observer)).with_failure_signal(failure))
+                .await?;
+
+            let start = tokio::time::Instant::now();
+            assert!(bus
+                .send(EventBusFanout(CollidingEvent::new(1)))
+                .await?
+                .is_err());
+            assert_eq!(start.elapsed().as_secs(), FANOUT_ACCEPT_TIMEOUT.as_secs());
+            assert!(health.borrow().is_some());
+            assert!(history.send(GetEvents::new()).await?.is_empty());
+        }
+        Ok(())
     }
 
     #[actix::test]

@@ -48,6 +48,7 @@ impl ThresholdKeyshare {
                     if c3.len() < pending.sk_share_encryption_requests.len()
                         && !c3.contains(&signed) =>
                 {
+                    // DealerPlan uses one-based slots: C1, C2, then C3 in recipient/CRT order.
                     c3.len() + 3
                 }
                 _ => return Ok(s),

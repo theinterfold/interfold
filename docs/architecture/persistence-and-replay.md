@@ -64,8 +64,9 @@ ordering remains authoritative.
 Large local events use versioned content-addressed blobs beside the log; 32 MiB inline/network
 limits remain. Runtime query errors return to correlated callers, not panics. Startup replay uses
 bounded disk-backed external merge runs with bounded file-descriptor fan-in. It waits for each
-EventBus handler acceptance; unavailable/timed-out replay listeners fail recovery. This does not
-make every downstream asynchronous snapshot edge durable at each step.
+EventBus handler acceptance; unavailable/timed-out replay listeners fail recovery. Projections run
+before snapshot observers, and each listener gets its own acceptance window. This does not make
+every downstream asynchronous snapshot edge durable at each step.
 
 Snapshot admission precedes domain dedup even for source/forked buses. Delivery identity keeps equal
 EVM facts from different logs and equal local verdicts/errors from different causes deliverable. For
@@ -78,11 +79,12 @@ unchanged.
 For [C4 reserves](dkg.md#pre-publication-c4-reserves), a gap in confirmed authority stops the
 **whole node**. The key projection checks confirmed history before snapshot admission. If it rejects
 an advance or publication, the bus withholds that event and all queued work, including unrelated
-requests, from snapshots and domain subscribers. Admission closes, replay returns the error and
-`Shutdown` still reaches subscribers. Settling queued receipts releases capacity only. The durable
-log retains the rejected observation. Cold startup checks the full log and will fail again until the
-history or reader configuration is reconciled. Preserve the store and logs; skipping a row or
-resetting one request could leave workers using the previous roster.
+requests, from snapshots and domain subscribers. Admission closes and replay returns the error.
+`Shutdown` opens no batch, so projections and snapshot observers receive it concurrently despite a
+recorded rejection. Delivery still requires responsive mailboxes. Settling queued receipts releases
+capacity only. The durable log retains the rejected observation. Cold startup checks the full log
+and will fail again until the history or reader configuration is reconciled. Preserve the store and
+logs; skipping a row or resetting one request could leave workers using the previous roster.
 
 EventStore append/index/flush errors call `report_fatal_failure` and stop the store before dispatch.
 An event with no configured aggregate store sets the same failure signal without dispatch or
