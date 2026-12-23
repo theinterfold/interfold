@@ -237,7 +237,11 @@ collateral is owner-only. Separate ticket/bond queue heads prevent one claim fro
 other leg. Scan past locked tranches (`continue`, not `break`) so a later, earlier-unlocking tranche
 remains reachable. There are at most 64 live tranches **and** a scan span of at most 64 from the
 earlier head. Head advancement/tail pruning free capacity; drained holes between live entries do
-not.
+not. One pruning pass removes at most 64 drained tranches; a claim or slash makes one pass per
+asset. An operator can leave any number of them behind a live tail, so an uncapped prune could push
+the slash that drains the tail past the transaction gas limit.
+[Lean proofs](../../packages/interfold-contracts/formal/README.md) cover the queue accounting and
+both bounds.
 
 Bans require `proposeBan` then `confirmBan` by a distinct governance signer; cancellation rescinds
 an unconfirmed proposal, unban is single-step. Legacy direct setting to true reverts

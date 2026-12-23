@@ -635,6 +635,10 @@ library ExitQueueLib {
 
     /// @dev Remove fully drained tail entries so repeated queue/claim cycles
     ///      cannot grow the scanned history behind an earlier locked tranche.
+    ///      Drained entries can pile up without limit behind a live tail, so each
+    ///      call to this function removes at most `MAX_ACTIVE_TRANCHES`. Otherwise the slash that
+    ///      drains that tail could exceed the transaction gas limit. Later calls
+    ///      remove the rest; both heads are already past it, so no scan visits it.
     ///      Both per-asset heads are clamped because either may have advanced
     ///      past an entry that is now removed.
     function _pruneEmptyTail(
@@ -643,7 +647,10 @@ library ExitQueueLib {
     ) private {
         ExitTranche[] storage operatorQueue = state.operatorQueues[operator];
         uint256 len = operatorQueue.length;
-        while (len != 0) {
+        uint256 stop = len > MAX_ACTIVE_TRANCHES
+            ? len - MAX_ACTIVE_TRANCHES
+            : 0;
+        while (len != stop) {
             ExitTranche storage tail = operatorQueue[len - 1];
             if (tail.ticketAmount != 0 || tail.ciphernodeBondAmount != 0) break;
             operatorQueue.pop();

@@ -1,0 +1,9 @@
+name = "interfold-formal"
+defaultTargets = ["ExitQueue", "exit-queue-vectors"]
+
+[[lean_lib]]
+name = "ExitQueue"
+
+[[lean_exe]]
+name = "exit-queue-vectors"
+root = "ExitQueue.Vectors"
