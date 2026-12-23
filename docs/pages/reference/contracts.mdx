@@ -127,14 +127,19 @@ shows the values for the BFV scheme (`keccak256("fhe.rs:BFV")`) at block 26,529,
   proof.
 - Each router has three routes (`routeCount()`, `routeAt(index)`). All routes point to
   `BfvDecryptionVerifier` or `BfvPkVerifier` contracts.
-- A router is built with the `CiphernodeRegistry` address (`ciphernodeRegistry()`), the verifier
-  list, and one expected parameter set per verifier. The router reads the E3's parameter set from
-  the registry's Interfold contract and accepts only a route whose `expectedParamSet` matches it.
-- `BfvPkVerifierRouter.routeAt(index)` returns four values, in this order: `verifier`,
-  `expectedPublicInputsLen`, `expectedNodesFoldKeyHash` and `expectedParamSet`.
-- `BfvDecryptionVerifierRouter.routeAt(index)` returns five values, in this order: `verifier`,
-  `expectedPublicInputsLen`, `expectedC6FoldKeyHash`, `expectedC7KeyHash` and `expectedParamSet`. It
-  has no nodes-fold key hash.
+- The listed routers were deployed before parameter-set routing and have no `ciphernodeRegistry()`.
+  Their `BfvPkVerifierRouter.routeAt(index)` returns `verifier`, `expectedPublicInputsLen`,
+  `expectedNodesFoldKeyHash` and `expectedC5KeyHash`. Their
+  `BfvDecryptionVerifierRouter.routeAt(index)` returns `verifier`, `expectedPublicInputsLen`,
+  `expectedC6FoldKeyHash` and `expectedC7KeyHash`.
+- A router built from the current source has a different interface. It is built with the
+  `CiphernodeRegistry` address (`ciphernodeRegistry()`), the verifier list, and one expected
+  parameter set per verifier. It reads the E3's parameter set from the registry's Interfold contract
+  and accepts only a route whose `expectedParamSet` matches it. Its
+  `BfvPkVerifierRouter.routeAt(index)` returns `verifier`, `expectedPublicInputsLen`,
+  `expectedNodesFoldKeyHash` and `expectedParamSet`. Its
+  `BfvDecryptionVerifierRouter.routeAt(index)` returns `verifier`, `expectedPublicInputsLen`,
+  `expectedC6FoldKeyHash`, `expectedC7KeyHash` and `expectedParamSet`.
 - `mainnet-protocol.deployment.json` records these verifiers. Its `bfvVerifierRoutes` field lists
   the three routes, with the `BfvDecryptionVerifier` and the `BfvPkVerifier` of each route.
 
@@ -258,14 +263,19 @@ the BFV scheme (`keccak256("fhe.rs:BFV")`).
 - Each router has six routes (`routeCount()`, `routeAt(index)`). The routes cover the `insecure-64`
   preset (parameter set 0) and the `secure-8192` preset (parameter set 2), each with the three
   committee sizes. Every route points to a `BfvDecryptionVerifier` or a `BfvPkVerifier` contract.
-- A router is built with the `CiphernodeRegistry` address (`ciphernodeRegistry()`), the verifier
-  list, and one expected parameter set per verifier. The router reads the E3's parameter set from
-  the registry's Interfold contract and accepts only a route whose `expectedParamSet` matches it.
-- `BfvPkVerifierRouter.routeAt(index)` returns four values, in this order: `verifier`,
-  `expectedPublicInputsLen`, `expectedNodesFoldKeyHash` and `expectedParamSet`.
-- `BfvDecryptionVerifierRouter.routeAt(index)` returns five values, in this order: `verifier`,
-  `expectedPublicInputsLen`, `expectedC6FoldKeyHash`, `expectedC7KeyHash` and `expectedParamSet`. It
-  has no nodes-fold key hash.
+- The listed routers were deployed before parameter-set routing and have no `ciphernodeRegistry()`.
+  Their `BfvPkVerifierRouter.routeAt(index)` returns `verifier`, `expectedPublicInputsLen`,
+  `expectedNodesFoldKeyHash` and `expectedC5KeyHash`. Their
+  `BfvDecryptionVerifierRouter.routeAt(index)` returns `verifier`, `expectedPublicInputsLen`,
+  `expectedC6FoldKeyHash` and `expectedC7KeyHash`.
+- A router built from the current source has a different interface. It is built with the
+  `CiphernodeRegistry` address (`ciphernodeRegistry()`), the verifier list, and one expected
+  parameter set per verifier. It reads the E3's parameter set from the registry's Interfold contract
+  and accepts only a route whose `expectedParamSet` matches it. Its
+  `BfvPkVerifierRouter.routeAt(index)` returns `verifier`, `expectedPublicInputsLen`,
+  `expectedNodesFoldKeyHash` and `expectedParamSet`. Its
+  `BfvDecryptionVerifierRouter.routeAt(index)` returns `verifier`, `expectedPublicInputsLen`,
+  `expectedC6FoldKeyHash`, `expectedC7KeyHash` and `expectedParamSet`.
 - `sepolia-protocol.deployment.json` records these verifiers. Its `bfvVerifierRoutes` field lists
   the six routes, with the `BfvDecryptionVerifier` and the `BfvPkVerifier` of each route.
 

@@ -339,10 +339,11 @@ configuration is global, so the default windows do not change for this release. 
 secure-16384 on a chain, the owner sets `dkgWindow` to at least 21,600 seconds with
 `setTimeoutConfig`. That window then applies to every new E3 on the chain.
 
-Each BFV verifier router record holds the verifier, its public-input length and nodes-fold key hash,
-and the `expectedParamSet` it serves. The router is built with the `CiphernodeRegistry`, so it reads
-the E3's parameter set from the registry's Interfold contract and routes only to a verifier whose
-`expectedParamSet` matches.
+Each BFV verifier router record holds the verifier, its public-input length, its VK anchors and the
+`expectedParamSet` it serves. A public-key route anchors the nodes-fold key hash. A decryption route
+anchors `expectedC6FoldKeyHash` and `expectedC7KeyHash` and has no nodes-fold key hash. The router
+is built with the `CiphernodeRegistry`, so it reads the E3's parameter set from the registry's
+Interfold contract and routes only to a verifier whose `expectedParamSet` matches.
 
 The Medium committee slice routes `insecure-64/medium` and `secure-8192/medium` on Sepolia and local
 chains only; Mainnet routes and configuration are unchanged. A secure-8192 public-key aggregation
