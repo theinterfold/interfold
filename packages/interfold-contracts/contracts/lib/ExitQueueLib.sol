@@ -635,8 +635,8 @@ library ExitQueueLib {
 
     /// @dev Remove fully drained tail entries so repeated queue/claim cycles
     ///      cannot grow the scanned history behind an earlier locked tranche.
-    ///      Drained entries can pile up without limit behind a live tail, so one
-    ///      call removes at most `MAX_ACTIVE_TRANCHES`. Otherwise the slash that
+    ///      Drained entries can pile up without limit behind a live tail, so each
+    ///      call to this function removes at most `MAX_ACTIVE_TRANCHES`. Otherwise the slash that
     ///      drains that tail could exceed the transaction gas limit. Later calls
     ///      remove the rest; both heads are already past it, so no scan visits it.
     ///      Both per-asset heads are clamped because either may have advanced

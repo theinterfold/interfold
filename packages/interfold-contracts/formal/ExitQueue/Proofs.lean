@@ -916,7 +916,7 @@ theorem preview_exact {q : Queue} (h : WF q) (now : Nat) (a : Asset) :
   rw [this]
   cases a <;> rfl
 
-/-- A claim, slash or preview visits at most `MAX_ACTIVE_TRANCHES` tranches. -/
+/-- For each asset, a claim, slash or preview visits at most `MAX_ACTIVE_TRANCHES` tranches. -/
 theorem scan_bounded {q : Queue} (h : WF q) (a : Asset) :
     (q.items.drop (q.head.get a)).length ≤ maxActiveTranches := by
   have h1 := h.span
@@ -925,7 +925,7 @@ theorem scan_bounded {q : Queue} (h : WF q) (a : Asset) :
   omega
 
 /-- One call to `_pruneEmptyTail` pops at most `MAX_ACTIVE_TRANCHES` tranches, however many drained
-ones are stored. -/
+ones are stored. A claim or slash makes one such call per asset. -/
 theorem prune_bounded (q : Queue) :
     q.items.length ≤ (pruneTail q).items.length + maxActiveTranches := by
   obtain ⟨dead, h1, _, h3⟩ := popDead_spec maxActiveTranches q.items

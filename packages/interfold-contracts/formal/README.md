@@ -7,15 +7,15 @@ operator, with machine-checked proofs. It uses Lean's standard library only.
 
 From an empty queue, after any sequence of queue, claim and slash calls:
 
-| Theorem         | Statement                                                                                                              |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `conservation`  | Every unit queued was claimed once, slashed once, or is still pending. Totals match the stored tranches.               |
-| `takeBoth_spec` | Claims and slashes never revert, pay `min(requested, reachable)`, and leave locked amounts alone unless told otherwise |
-| `slash_exact`   | A slash that includes locked assets takes `min(requested, pending)`                                                    |
-| `enqueue_spec`  | Queueing credits exactly the request, or reverts for timestamp overflow, a full queue, or `uint256` overflow           |
-| `preview_exact` | The preview equals what an unbounded claim pays                                                                        |
-| `scan_bounded`  | A claim, slash or preview visits at most 64 tranches                                                                   |
-| `prune_bounded` | One call removes at most 64 drained tranches, however many are stored                                                  |
+| Theorem         | Statement                                                                                                                                |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `conservation`  | Every unit queued was claimed once, slashed once, or is still pending. Totals match the stored tranches.                                 |
+| `takeBoth_spec` | Claims and slashes never revert, pay `min(requested, reachable)`, and leave locked amounts alone unless told otherwise                   |
+| `slash_exact`   | A slash that includes locked assets takes `min(requested, pending)`                                                                      |
+| `enqueue_spec`  | Queueing credits exactly the request, or reverts for timestamp overflow, a full queue, or `uint256` overflow                             |
+| `preview_exact` | The preview equals what an unbounded claim pays                                                                                          |
+| `scan_bounded`  | For each asset, a claim, slash or preview visits at most 64 tranches                                                                     |
+| `prune_bounded` | One pruning pass removes at most 64 drained tranches, however many are stored. A claim or slash makes one pass per asset, so at most 128 |
 
 "Never revert" excludes running out of gas, which the model does not cover. The
 two bounds limit the loops that could cause it.
