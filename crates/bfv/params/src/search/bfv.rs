@@ -1044,7 +1044,9 @@ pub fn finalize_second_param(
         * BigUint::from(bfv_search_config.b)
         * BigUint::from(bfv_search_config.b_chi);
     let b_fresh = &benc + &term_d_bbchi + &term_d_bbchi;
-    let b_c = b_fresh.clone(); // B_C = B_fresh
+    // Plaintexts are scaled by ⌊q·m/k⌋ (fhe.rs `to_poly`, share-encryption circuit), not by
+    // ⌊q/k⌋·m, so B_C has no r_k(q) term.
+    let b_c = b_fresh.clone();
 
     let lhs = &b_c << 1; // 2*B_C
     let lhs_log2 = log2_big(&lhs);
