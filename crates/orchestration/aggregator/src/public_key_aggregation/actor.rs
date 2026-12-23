@@ -127,6 +127,9 @@ pub struct PublicKeyAggregator {
     /// candidate set. A `Dispatched` collection that this process did not publish, such as one
     /// recovered after a failed flush, still needs its request.
     lbfv_dispatch_published: Option<alloy::primitives::B256>,
+    /// Context of an `apply_sealed_lbfv_collection` attempt that failed. The redrive tick applies
+    /// the durable sealed collection again under it.
+    sealed_lbfv_retry: Option<EventContext<Sequenced>>,
     /// Periodic redrive of l-BFV aggregation requests whose response was lost.
     lbfv_aggregation_redrive_timer: Option<SpawnHandle>,
     /// The l-BFV generation verdict that this node cannot apply yet: effects are fenced, the
@@ -245,6 +248,7 @@ impl PublicKeyAggregator {
             lbfv_aggregation_dispatch_at: HashMap::new(),
             lbfv_correlations_hydrated,
             lbfv_dispatch_published: None,
+            sealed_lbfv_retry: None,
             lbfv_aggregation_redrive_timer: None,
             held_lbfv_verification: None,
             lbfv_shares: None,

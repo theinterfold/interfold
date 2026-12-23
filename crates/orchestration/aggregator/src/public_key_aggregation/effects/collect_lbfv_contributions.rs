@@ -128,7 +128,7 @@ impl PublicKeyAggregator {
         }
         let retry_at = match self
             .lbfv_collection_state()
-            .and_then(|state| state.next_retry_at())
+            .and_then(|state| state.next_retry_after(now))
         {
             Ok(Some(retry_at)) => retry_at,
             Ok(None) => return,
@@ -137,10 +137,6 @@ impl PublicKeyAggregator {
                 return;
             }
         };
-        // A retry at or before `now` was published by the scan that shares this sample.
-        if retry_at <= now {
-            return;
-        }
         let handle = ctx.run_later(Duration::from_secs(retry_at - now), move |actor, ctx| {
             actor.lbfv_retry_timer = None;
             let now = actor.lbfv_retry_clock.now_unix_secs();
@@ -148,9 +144,11 @@ impl PublicKeyAggregator {
                 actor.arm_lbfv_retry_timer(now, ec, ctx);
                 return;
             }
-            if let Err(error) = actor.publish_lbfv_fetches_due_at(now, ec) {
+            if let Err(error) = actor.publish_lbfv_fetches_due_at(now, ec.clone()) {
                 actor.bus.err(EType::PublickeyAggregation, error);
             }
+            // Later deadlines need their own timer: this one fired for the earliest.
+            actor.arm_lbfv_retry_timer(now, ec, ctx);
         });
         self.lbfv_retry_timer = Some(handle);
     }

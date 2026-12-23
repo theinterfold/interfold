@@ -219,6 +219,18 @@ impl PublicKeyAggregator {
             return Ok(());
         };
         let row_count = aggregation.row_count()?;
+        if (aggregation.operational_public_key.is_none() || aggregation.operational_rlk.is_none())
+            && aggregation.aggregation_fold_completed_rows == row_count as u32
+            && aggregation.aggregation_fold_proof.is_some()
+        {
+            // The response that completed the fold saves the keys. If that save failed, nothing
+            // else would, so the keys are saved again here. The save is idempotent.
+            self.persist_operational_lbfv_rlk(ec)?;
+            let Some(saved) = self.lbfv_aggregation_state()? else {
+                return Ok(());
+            };
+            aggregation = saved;
+        }
         if aggregation.operational_public_key.is_none()
             || aggregation.operational_rlk.is_none()
             || aggregation.dkg_aggregation_correlation.is_some()

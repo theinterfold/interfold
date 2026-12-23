@@ -2243,6 +2243,100 @@ async fn lbfv_retry_timer_dispatches_without_another_event() -> Result<()> {
     Ok(())
 }
 
+/// The timer that fires for the earliest deadline arms the next one: a later deadline does not
+/// wait for another collection event.
+#[actix::test]
+async fn lbfv_retry_timer_arms_the_next_deadline_after_it_fires() -> Result<()> {
+    use crate::domain::lbfv_contribution_collection::tests::{bundle, failure, fixture};
+
+    let fixture = fixture();
+    let (_, _, manifest) = bundle(&fixture, 0);
+    let mut state = fixture.state.clone();
+    state.admit_manifest(&manifest)?;
+    let first_retry = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .saturating_add(1);
+    for (role, retry_at) in [
+        (LbfvKeyShareDocumentRole::PublicKey, first_retry),
+        (
+            LbfvKeyShareDocumentRole::RelinearizationKey,
+            first_retry + 1,
+        ),
+    ] {
+        let unavailable = failure(
+            &state,
+            0,
+            role,
+            1,
+            LbfvKeyShareDocumentFetchFailureClass::Unavailable,
+            Some(retry_at),
+        );
+        state.record_fetch_failure(&unavailable)?;
+    }
+    let repositories = Repositories::in_mem();
+    repositories
+        .publickey_lbfv_collection(&state.e3_id)
+        .write_sync(&state)
+        .await?;
+    let loaded = repositories
+        .publickey_lbfv_collection(&state.e3_id)
+        .load()
+        .await?;
+    let (bus, rng, _seed, params, crp, _errors, history) =
+        get_common_setup(Some(BfvPreset::InsecureThreshold64.into()))?;
+    let actor = PublicKeyAggregator::new(
+        PublicKeyAggregatorParams {
+            fhe: Arc::new(Fhe::new(params, crp, rng)),
+            bus,
+            e3_id: state.e3_id.clone(),
+            params_profile: BfvProfile::SsSecure16384,
+            committee_size: CiphernodesCommitteeSize::Minimum,
+            dkg_fold_attestation_context: None,
+            recovery: test_state(PublicKeyAggregatorRecoveryState::default()),
+            lbfv_collection: Some(loaded),
+            repositories,
+            local_party_id: 0,
+            lbfv_aggregation: None,
+            lbfv_publication: None,
+            initial_is_aggregator: false,
+            initial_stage: E3Stage::None,
+            effects_enabled: false,
+        },
+        test_state(PublicKeyAggregatorState::init(
+            3,
+            1,
+            Seed([0; 32]),
+            HashMap::new(),
+        )),
+    )
+    .start();
+    actor.send(local_event(EffectsEnabled::new())).await?;
+
+    actix::clock::sleep(Duration::from_millis(3_300)).await;
+
+    let roles = history
+        .send(GetEvents::<InterfoldEvent>::new())
+        .await?
+        .iter()
+        .filter_map(|event| match event.get_data() {
+            InterfoldEventData::LbfvKeyShareDocumentFetchRequested(request) => {
+                Some(request.request().role)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        roles,
+        vec![
+            LbfvKeyShareDocumentRole::PublicKey,
+            LbfvKeyShareDocumentRole::RelinearizationKey
+        ]
+    );
+    Ok(())
+}
+
 /// Reads one second before the retry on its first call and at the retry afterwards.
 struct RetryDueBetweenReads {
     retry_at: u64,
@@ -2694,8 +2788,11 @@ async fn sealed_sidecar_recovery_applies_the_exact_accepted_set() -> Result<()> 
     Ok(())
 }
 
-/// Fails one flush, after `n` more succeed.
-struct FlushFault(Option<u32>);
+/// Fails `failures` flushes in a row, after `after` more succeed.
+struct FlushFault {
+    after: Option<u32>,
+    failures: u32,
+}
 
 impl Actor for FlushFault {
     type Context = Context<Self>;
@@ -2705,13 +2802,16 @@ impl Handler<e3_events::Flush> for FlushFault {
     type Result = Result<()>;
 
     fn handle(&mut self, _: e3_events::Flush, _: &mut Self::Context) -> Self::Result {
-        match self.0 {
+        match self.after {
             Some(0) => {
-                self.0 = None;
+                self.failures -= 1;
+                if self.failures == 0 {
+                    self.after = None;
+                }
                 anyhow::bail!("injected flush failure")
             }
             Some(remaining) => {
-                self.0 = Some(remaining - 1);
+                self.after = Some(remaining - 1);
                 Ok(())
             }
             None => Ok(()),
@@ -2727,12 +2827,33 @@ impl Handler<FailFlushAfter> for FlushFault {
     type Result = ();
 
     fn handle(&mut self, msg: FailFlushAfter, _: &mut Self::Context) {
-        self.0 = Some(msg.0);
+        self.after = Some(msg.0);
+        self.failures = 1;
+    }
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+struct FailFlushesAfter {
+    after: u32,
+    failures: u32,
+}
+
+impl Handler<FailFlushesAfter> for FlushFault {
+    type Result = ();
+
+    fn handle(&mut self, msg: FailFlushesAfter, _: &mut Self::Context) {
+        self.after = Some(msg.after);
+        self.failures = msg.failures;
     }
 }
 
 fn repositories_with_flush_fault() -> (Repositories, Addr<FlushFault>) {
-    let fault = FlushFault(None).start();
+    let fault = FlushFault {
+        after: None,
+        failures: 0,
+    }
+    .start();
     let store = DataStore::from_in_mem(&InMemStore::new(false).start())
         .with_flush_recipient(fault.clone().recipient());
     (Repositories::new(store), fault)
@@ -2881,6 +3002,65 @@ async fn an_l_bfv_verdict_resumes_from_the_durable_seal_after_a_later_step_fails
             if matches!(request.request, e3_events::ComputeRequestKind::Zk(ZkRequest::LbfvPkAggregation(_)))
     )));
     Ok(())
+}
+
+/// Applying a durable sealed collection fails, and no event follows to resume it: the actor stays
+/// in `VerifyingC1`. The redrive tick applies the sealed collection again.
+#[actix::test]
+async fn an_l_bfv_sealed_collection_is_applied_again_after_a_failure() -> Result<()> {
+    use crate::domain::lbfv_contribution_collection::tests::accepted_commitments;
+
+    tokio::time::pause();
+    let (repositories, fault) = repositories_with_flush_fault();
+    let mut collection = lbfv_collection_with_documents(&repositories, true).await?;
+    collection.seal(vec![accepted_commitments(0), accepted_commitments(1)])?;
+    repositories
+        .publickey_lbfv_collection(&collection.e3_id)
+        .write_sync(&collection)
+        .await?;
+    let (aggregator, history) = lbfv_aggregator(
+        &repositories,
+        &collection,
+        lbfv_verifying_state(&collection, &[0, 1]),
+        true,
+        false,
+    )
+    .await?;
+    let actor = aggregator.start();
+
+    fault.send(FailFlushAfter(0)).await?;
+    actor.send(local_event(EffectsEnabled::new())).await?;
+    actix::clock::sleep(Duration::from_millis(200)).await;
+    assert!(
+        pk_aggregation_requests(&history).await? == 0,
+        "the actor stalls until the tick"
+    );
+
+    tokio::time::advance(Duration::from_secs(
+        super::effects::LBFV_AGGREGATION_REDRIVE_INTERVAL_SECS + 1,
+    ))
+    .await;
+    actix::clock::sleep(Duration::from_millis(200)).await;
+
+    assert!(pk_aggregation_requests(&history).await? > 0);
+    Ok(())
+}
+
+async fn pk_aggregation_requests(
+    history: &Addr<HistoryCollector<InterfoldEvent>>,
+) -> Result<usize> {
+    Ok(history
+        .send(GetEvents::<InterfoldEvent>::new())
+        .await?
+        .iter()
+        .filter(|event| {
+            matches!(
+                event.get_data(),
+                InterfoldEventData::ComputeRequest(request)
+                    if matches!(request.request, e3_events::ComputeRequestKind::Zk(ZkRequest::LbfvPkAggregation(_)))
+            )
+        })
+        .count())
 }
 
 /// The `Dispatched` write lands and its flush fails before the request leaves: the recovered

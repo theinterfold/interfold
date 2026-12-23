@@ -361,8 +361,9 @@ impl LbfvContributionCollectionStateV1 {
         Ok(requests)
     }
 
-    /// Return the earliest persisted retry deadline for an eligible incomplete fetch.
-    pub fn next_retry_at(&self) -> Result<Option<u64>> {
+    /// Return the earliest persisted retry deadline after `now` for an eligible incomplete fetch.
+    /// A deadline at or before `now` is due already and must not hide a later one.
+    pub fn next_retry_after(&self, now: u64) -> Result<Option<u64>> {
         if self.is_terminal() {
             return Ok(None);
         }
@@ -379,6 +380,7 @@ impl LbfvContributionCollectionStateV1 {
             .flatten()
             .filter(|fetch| !fetch.artifact_durable && !fetch.permanent_invalid_data)
             .filter_map(|fetch| fetch.retry_at)
+            .filter(|retry_at| *retry_at > now)
             .min())
     }
 

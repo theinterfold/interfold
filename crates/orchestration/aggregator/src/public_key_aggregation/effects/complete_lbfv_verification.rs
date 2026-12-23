@@ -314,11 +314,16 @@ impl PublicKeyAggregator {
                     actor.replace_lbfv_aggregation(aggregation);
                     actor.lbfv_shares = Some(Arc::new(shares));
                     actor.held_lbfv_verification = None;
-                    if let Err(error) = actor.apply_committed_lbfv_generation_plan(plan, ec) {
+                    if let Err(error) = actor.apply_committed_lbfv_generation_plan(plan, ec.clone())
+                    {
+                        actor.sealed_lbfv_retry = Some(ec);
                         actor.bus.err(EType::PublickeyAggregation, error);
                     }
                 }
-                Err(error) => actor.bus.err(EType::PublickeyAggregation, error),
+                Err(error) => {
+                    actor.sealed_lbfv_retry = Some(ec);
+                    actor.bus.err(EType::PublickeyAggregation, error);
+                }
             }),
         );
     }
@@ -351,12 +356,46 @@ impl PublicKeyAggregator {
         ec: EventContext<Sequenced>,
     ) -> Result<()> {
         self.state.try_mutate(&ec, |_| Ok(plan))?;
-        let early = std::mem::take(&mut self.early_dkg_proofs);
-        for event in early {
-            self.handle_dkg_recursive_aggregation_complete(event)?;
-        }
+        self.apply_early_dkg_proofs()?;
         self.try_dispatch_lbfv_aggregation_rows(&ec)?;
         self.try_dispatch_dkg_aggregation(&ec)
+    }
+
+    /// Apply the node folds that arrived before the aggregation state. A fold that fails stays
+    /// buffered with the folds after it, so the redrive tick applies them again. Applying a fold
+    /// twice is safe: the handler ignores a party whose proof is already stored.
+    pub(in crate::actors::publickey_aggregator) fn apply_early_dkg_proofs(&mut self) -> Result<()> {
+        let mut early = std::mem::take(&mut self.early_dkg_proofs).into_iter();
+        while let Some(event) = early.next() {
+            if let Err(error) = self.handle_dkg_recursive_aggregation_complete(event.clone()) {
+                self.early_dkg_proofs.push(event);
+                self.early_dkg_proofs.extend(early);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply the sealed collection again after a failed attempt. The tick that calls this runs
+    /// without an event, so the failed attempt keeps its context in `sealed_lbfv_retry`.
+    pub(in crate::actors::publickey_aggregator) fn retry_sealed_lbfv_collection(
+        &mut self,
+        ctx: &mut Context<Self>,
+    ) {
+        if !matches!(
+            self.state.get(),
+            Some(PublicKeyAggregatorState::VerifyingC1 { .. })
+        ) {
+            // The plan is installed already: the redrive tick finishes the rest.
+            self.sealed_lbfv_retry = None;
+            return;
+        }
+        if !self.can_dispatch_lbfv_proof_work() {
+            return;
+        }
+        if let Some(ec) = self.sealed_lbfv_retry.take() {
+            self.apply_sealed_lbfv_collection(ec, ctx);
+        }
     }
 
     fn persist_lbfv_candidate_rejection(

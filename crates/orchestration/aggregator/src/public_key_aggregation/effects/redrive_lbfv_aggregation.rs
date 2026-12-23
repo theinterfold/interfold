@@ -54,7 +54,8 @@ impl PublicKeyAggregator {
         }
         let handle = ctx.run_interval(
             Duration::from_secs(LBFV_AGGREGATION_REDRIVE_INTERVAL_SECS),
-            |actor, _| {
+            |actor, ctx| {
+                actor.retry_sealed_lbfv_collection(ctx);
                 if let Err(error) = actor.redrive_lbfv_aggregation() {
                     actor.bus.err(EType::PublickeyAggregation, error);
                 }
@@ -97,6 +98,10 @@ impl PublicKeyAggregator {
             Some(PublicKeyAggregatorState::GeneratingC5Proof { .. })
         ) {
             return Ok(());
+        }
+        // Node folds that a failed drain kept buffered. A failure here must not stop the rest.
+        if let Err(error) = self.apply_early_dkg_proofs() {
+            self.bus.err(EType::PublickeyAggregation, error);
         }
         let Some(mut aggregation) = self.lbfv_aggregation_state()? else {
             return Ok(());
@@ -262,6 +267,8 @@ impl PublicKeyAggregator {
         self.try_dispatch_lbfv_aggregation_rows(&ec)?;
         self.try_dispatch_lbfv_aggregation_fold(&ec)?;
         self.try_dispatch_nodes_fold_step(&ec)?;
-        self.try_dispatch_dkg_aggregation(&ec)
+        // This also dispatches the final aggregation. It publishes again a key whose final proof
+        // is saved but whose publication did not leave.
+        self.try_publish_lbfv_complete(Some(&ec))
     }
 }

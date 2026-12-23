@@ -214,8 +214,11 @@ async fn v2_dispatch_redrives_a_missing_aggregation_fold() -> Result<()> {
     Ok(())
 }
 
-#[actix::test]
-async fn v2_dispatch_does_not_wait_for_a_c5_proof() -> Result<()> {
+/// An aggregator whose node folds and row aggregation folds are all complete, ready for the final
+/// aggregation. The operational keys are present only when `operational_keys` is set.
+fn v2_ready_aggregator(
+    operational_keys: bool,
+) -> Result<(PublicKeyAggregator, Addr<HistoryCollector<InterfoldEvent>>)> {
     const NOW: u64 = 10_000;
     let (mut aggregator, history, e3_id, proof_domain) = redrive_fixture(NOW)?;
     // The l-BFV path proves no C5: the final aggregation needs only the cross-node fold and the
@@ -265,8 +268,16 @@ async fn v2_dispatch_does_not_wait_for_a_c5_proof() -> Result<()> {
         aggregation.set_fold_correlation(correlation)?;
         aggregation.complete_fold(correlation, dummy_proof(CircuitName::NodesFoldV2))?;
     }
-    aggregation.set_operational_keys(ArcBytes::from_bytes(&[1]), ArcBytes::from_bytes(&[2]))?;
+    if operational_keys {
+        aggregation.set_operational_keys(ArcBytes::from_bytes(&[1]), ArcBytes::from_bytes(&[2]))?;
+    }
     aggregator.replace_lbfv_aggregation(test_state(aggregation));
+    Ok((aggregator, history))
+}
+
+#[actix::test]
+async fn v2_dispatch_does_not_wait_for_a_c5_proof() -> Result<()> {
+    let (mut aggregator, history) = v2_ready_aggregator(true)?;
 
     aggregator.try_dispatch_dkg_aggregation(&test_ctx(EffectsEnabled::new()))?;
 
@@ -283,6 +294,165 @@ async fn v2_dispatch_does_not_wait_for_a_c5_proof() -> Result<()> {
         ),
         "expected DkgAggregationV2 without a C5 proof"
     );
+    Ok(())
+}
+
+/// The response that completes the fold saves the operational keys. When that save fails, the
+/// next readiness probe saves them again and goes on to the final aggregation.
+#[actix::test]
+async fn v2_dispatch_saves_missing_operational_keys_once_the_fold_is_complete() -> Result<()> {
+    use fhe::bfv::{CommonRandomPolyVec, SecretKey};
+    use fhe::trlbfv::{PublicKeyShare, RelinKeyShare};
+    use fhe_traits::Serialize as _;
+
+    let (mut aggregator, history) = v2_ready_aggregator(false)?;
+    let preset = BfvPreset::SecureThreshold16384;
+    let (params, _) = e3_fhe_params::build_pair_for_preset(preset)?;
+    let crs =
+        CommonRandomPolyVec::from_seed(&params, e3_fhe_params::lbfv_crs_seed(preset).unwrap())?;
+    let urs =
+        CommonRandomPolyVec::from_seed(&params, e3_fhe_params::lbfv_urs_seed(preset).unwrap())?;
+    let mut rng = rand::rng();
+    let mut shares = LbfvAcceptedShares {
+        public_key: Vec::new(),
+        relinearization_key: Vec::new(),
+    };
+    // One share per accepted party.
+    for _ in 0..2 {
+        let secret_key = SecretKey::random(&params, &mut rng);
+        let public_key = PublicKeyShare::contribute_with_crp(&secret_key, &crs, &mut rng)?;
+        let (rlk, _) = RelinKeyShare::contribute_with_crp_and_witness(
+            &secret_key,
+            &urs,
+            &crs,
+            0,
+            0,
+            &mut rng,
+        )?;
+        shares
+            .public_key
+            .push(ArcBytes::from_bytes(&public_key.to_bytes()));
+        shares
+            .relinearization_key
+            .push(ArcBytes::from_bytes(&rlk.to_bytes()));
+    }
+    aggregator.lbfv_shares = Some(Arc::new(shares));
+
+    aggregator.try_dispatch_dkg_aggregation(&test_ctx(EffectsEnabled::new()))?;
+
+    assert!(aggregator.lbfv_aggregation_state()?.is_some_and(|state| {
+        state.operational_public_key.is_some() && state.operational_rlk.is_some()
+    }));
+    assert!(matches!(
+        next_event(&history).await?.into_data(),
+        InterfoldEventData::ComputeRequest(request)
+            if matches!(request.request, ComputeRequestKind::Zk(ZkRequest::DkgAggregationV2(_)))
+    ));
+    Ok(())
+}
+
+/// The final proof is saved and its publication did not leave. The redrive tick sends it again
+/// and completes the aggregation.
+#[actix::test]
+async fn redrive_publishes_a_saved_final_proof_whose_publication_did_not_leave() -> Result<()> {
+    const NOW: u64 = 10_000;
+    let mut state = lbfv_generating_state(CorrelationId::new());
+    let PublicKeyAggregatorState::GeneratingC5Proof {
+        dkg_aggregation_correlation,
+        ..
+    } = &mut state
+    else {
+        unreachable!();
+    };
+    *dkg_aggregation_correlation = None;
+    let (mut aggregator, history, e3_id, proof_domain) = redrive_fixture_with_state(NOW, state)?;
+    aggregator.replace_lbfv_aggregation(test_state(fold_row_zero_ready(
+        &e3_id,
+        proof_domain,
+        None,
+    )?));
+    let publication = lbfv_publication(e3_id.clone());
+    aggregator.lbfv_publication = Some(test_state(LbfvPublicKeyPublicationStateV1 {
+        schema_version: LBFV_PUBLICATION_SCHEMA_VERSION,
+        e3_id,
+        pending: Some(publication.clone()),
+    }));
+    aggregator.recovery = test_state(PublicKeyAggregatorRecoveryState {
+        last_ec: Some(test_ctx(EffectsEnabled::new())),
+        ..Default::default()
+    });
+
+    aggregator.redrive_lbfv_aggregation()?;
+    actix::clock::sleep(Duration::from_millis(100)).await;
+
+    assert!(history
+        .send(GetEvents::<InterfoldEvent>::new())
+        .await?
+        .iter()
+        .any(|event| matches!(
+            event.get_data(),
+            InterfoldEventData::LbfvPublicKeyAggregated(event) if *event == publication
+        )));
+    assert!(matches!(
+        aggregator.state.get(),
+        Some(PublicKeyAggregatorState::Complete { .. })
+    ));
+    Ok(())
+}
+
+/// A store that stops accepting snapshot writes makes one buffered node fold fail. The folds that
+/// the drain had not reached stay buffered, and a later drain applies them.
+#[actix::test]
+async fn a_failed_early_node_fold_keeps_the_buffered_folds() -> Result<()> {
+    struct SnapshotSink;
+    impl Actor for SnapshotSink {
+        type Context = Context<Self>;
+    }
+    impl Handler<e3_events::Insert> for SnapshotSink {
+        type Result = ();
+        fn handle(&mut self, _: e3_events::Insert, _: &mut Self::Context) {}
+    }
+    #[derive(Message)]
+    #[rtype(result = "()")]
+    struct Close;
+    impl Handler<Close> for SnapshotSink {
+        type Result = ();
+        fn handle(&mut self, _: Close, ctx: &mut Self::Context) {
+            ctx.stop();
+        }
+    }
+
+    const NOW: u64 = 10_000;
+    let (mut aggregator, _history, e3_id, _) = redrive_fixture(NOW)?;
+    let sink = SnapshotSink.start();
+    let store = DataStore::from_in_mem_with_buffer(&InMemStore::new(false).start(), sink.clone());
+    let state = lbfv_generating_state(CorrelationId::new());
+    aggregator.state = Repository::<PublicKeyAggregatorState>::new(store)
+        .to_connector()
+        .send(Some(state.clone()));
+    let fold = |party_id| {
+        let event = DKGRecursiveAggregationComplete {
+            e3_id: e3_id.clone(),
+            party_id,
+            aggregated_proof: None,
+            fold_attestation: None,
+        };
+        TypedEvent::new(event.clone(), test_ctx(event))
+    };
+    aggregator.early_dkg_proofs = vec![fold(0), fold(1)];
+    sink.send(Close).await?;
+
+    assert!(aggregator.apply_early_dkg_proofs().is_err());
+    assert_eq!(aggregator.early_dkg_proofs.len(), 2);
+
+    aggregator.state = test_state(state);
+    aggregator.apply_early_dkg_proofs()?;
+    assert!(aggregator.early_dkg_proofs.is_empty());
+    assert!(matches!(
+        aggregator.state.get(),
+        Some(PublicKeyAggregatorState::GeneratingC5Proof { dkg_node_proofs, .. })
+            if dkg_node_proofs.contains_key(&0) && dkg_node_proofs.contains_key(&1)
+    ));
     Ok(())
 }
 

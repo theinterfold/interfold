@@ -23,7 +23,9 @@ pub(super) mod synchronized;
 mod verify_key_proofs;
 
 #[cfg(test)]
-pub(in crate::actors::publickey_aggregator) use redrive_lbfv_aggregation::LBFV_ROW_CORRELATION_TIMEOUT_SECS;
+pub(in crate::actors::publickey_aggregator) use redrive_lbfv_aggregation::{
+    LBFV_AGGREGATION_REDRIVE_INTERVAL_SECS, LBFV_ROW_CORRELATION_TIMEOUT_SECS,
+};
 
 impl PublicKeyAggregator {
     pub fn handle_member_expelled(
