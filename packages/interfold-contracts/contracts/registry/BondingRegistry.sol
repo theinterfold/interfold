@@ -243,11 +243,12 @@ contract BondingRegistry is
     // Modifiers
     // ======================
 
+    // Repeated modifier bodies live in functions: a modifier is copied into every
+    // function that uses it, and this contract is close to the EIP-170 limit.
+
     /// @dev Restricts function access to current or retained historical managers.
     modifier onlyAuthorizedSlashingManager() {
-        if (_authorizedSlashingManagerIndex[msg.sender] == 0) {
-            revert Unauthorized();
-        }
+        _checkAuthorizedSlashingManager();
         _;
     }
 
@@ -260,19 +261,14 @@ contract BondingRegistry is
     /// @dev Reverts if operator has an exit in progress that hasn't unlocked yet
     /// @param operator Address of the operator to check
     modifier noExitInProgress(address operator) {
-        Operator storage op = operators[operator];
-        if (op.exitRequested && block.timestamp < op.exitUnlocksAt) {
-            revert ExitInProgress();
-        }
+        _checkNoExitInProgress(operator);
         _;
     }
 
     /// @dev Keeps active and already-queued collateral available while any
     ///      financial slash proposal against the operator is unresolved.
     modifier noOpenSlashProposal(address operator) {
-        if (BondingSlashingLib.openSlashLockCount(operator) != 0) {
-            revert OperatorUnderSlash();
-        }
+        _checkNoOpenSlashProposal(operator);
         _;
     }
 
@@ -1440,6 +1436,25 @@ contract BondingRegistry is
     function _checkBondOwner(address operator) internal view {
         if (msg.sender != bondOwnerOf(operator)) {
             revert NotBondOwner(msg.sender, operator);
+        }
+    }
+
+    function _checkAuthorizedSlashingManager() private view {
+        if (_authorizedSlashingManagerIndex[msg.sender] == 0) {
+            revert Unauthorized();
+        }
+    }
+
+    function _checkNoExitInProgress(address operator) private view {
+        Operator storage op = operators[operator];
+        if (op.exitRequested && block.timestamp < op.exitUnlocksAt) {
+            revert ExitInProgress();
+        }
+    }
+
+    function _checkNoOpenSlashProposal(address operator) private view {
+        if (BondingSlashingLib.openSlashLockCount(operator) != 0) {
+            revert OperatorUnderSlash();
         }
     }
 

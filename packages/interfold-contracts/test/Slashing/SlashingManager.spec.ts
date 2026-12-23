@@ -1409,6 +1409,98 @@ describe("SlashingManager", function () {
         .withArgs(1, 1, operatorAddress, REASON_INACTIVITY, 0, 0, true, 1);
     });
 
+    it("bounds slash gas however long the operator's exit history is", async function () {
+      const slashGas = async (rounds: number) => {
+        const {
+          slashingManager,
+          slasher,
+          operator,
+          operatorAddress,
+          owner,
+          bondingRegistry,
+          ticketToken,
+          usdcToken,
+          mockCiphernodeRegistry,
+          mockInterfold,
+          interfoldToken,
+          nodeReleaseRegistry,
+        } = await loadFixture(setup);
+        const ownerAddress = await owner.getAddress();
+        const bond = ethers.parseEther("10");
+        const registry = bondingRegistry.connect(owner);
+        const tickets = BigInt(rounds) + 1n;
+
+        await bondingRegistry.connect(operator).setBondOwner(ownerAddress);
+        await setBondingAssetConfig(bondingRegistry, {
+          requiredCiphernodeBond: bond,
+        });
+        await nodeReleaseRegistry
+          .connect(operator)
+          .acknowledgeNodeRelease(
+            ethers.id("interfold.node.release:v1:test"),
+            1,
+            1,
+          );
+        await interfoldToken
+          .connect(owner)
+          .approve(await bondingRegistry.getAddress(), bond);
+        await registry.bondCiphernodeFor(operatorAddress, bond);
+        await registry.registerOperatorFor(operatorAddress);
+        await usdcToken.mint(ownerAddress, tickets);
+        await usdcToken
+          .connect(owner)
+          .approve(await ticketToken.getAddress(), tickets);
+        await registry.addTicketBalanceFor(operatorAddress, tickets);
+        await setupPolicies(slashingManager);
+
+        // Each round drains the oldest tranche and keeps a newer one live, so
+        // the drained tranches stay stored behind it.
+        const exitDelay = await bondingRegistry.exitDelay();
+        await registry.removeTicketBalanceFor(operatorAddress, 1);
+        for (let i = 0; i < rounds; i++) {
+          await time.increase(exitDelay + 1n);
+          await registry.removeTicketBalanceFor(operatorAddress, 1);
+          await registry.claimExitsFor(operatorAddress, 1, 0);
+        }
+
+        const e3Id = 2;
+        await mockInterfold.snapshotDependencies(
+          slashingManager,
+          e3Id,
+          (await time.latest()) + 3600,
+        );
+        await mockCiphernodeRegistry.setCommitteeNodes(e3Id, [operatorAddress]);
+        await slashingManager
+          .connect(slasher)
+          .proposeSlashEvidence(
+            e3Id,
+            operatorAddress,
+            REASON_INACTIVITY,
+            ethers.toUtf8Bytes("history"),
+          );
+        await time.increase(APPEAL_WINDOW + 1);
+        const tx = await slashingManager.executeSlash(0);
+        await expect(tx)
+          .to.emit(slashingManager, "SlashExecuted")
+          .withArgs(
+            0,
+            e3Id,
+            operatorAddress,
+            REASON_INACTIVITY,
+            1,
+            bond,
+            true,
+            1,
+          );
+        return (await tx.wait())!.gasUsed;
+      };
+
+      // Both histories are longer than one call may prune.
+      const short = await slashGas(70);
+      const long = await slashGas(140);
+      expect(long).to.be.closeTo(short, 20_000n);
+    });
+
     it("should revert if proof-based slash tries to executeSlash separately", async function () {
       const {
         slashingManager,
