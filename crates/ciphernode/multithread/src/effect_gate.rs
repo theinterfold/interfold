@@ -381,6 +381,19 @@ impl ComputeEffectGate {
         }
     }
 
+    /// l-BFV aggregation steps that have no operation ID, so the gate keys them by their whole
+    /// payload. The aggregator's redrive publishes them again unchanged under a new correlation.
+    fn redriven_lbfv_aggregation(kind: &ComputeRequestKind) -> bool {
+        matches!(
+            kind,
+            ComputeRequestKind::Zk(
+                ZkRequest::LbfvAggregationFold(_)
+                    | ZkRequest::NodesFoldV2Step(_)
+                    | ZkRequest::DkgAggregationV2(_)
+            )
+        )
+    }
+
     fn legacy_kind(identity: &RequestIdentity) -> Option<&ComputeRequestKind> {
         match identity {
             RequestIdentity::Legacy(kind) => Some(kind),
@@ -433,8 +446,10 @@ impl ComputeEffectGate {
                     let failed_generation = match forwarded.outcome.clone() {
                         Some(ComputeOutcome::Error(_))
                             if matches!(key.1, RequestIdentity::Lbfv(_))
-                                || Self::legacy_kind(&key.1)
-                                    .is_some_and(Self::synchronized_generation) =>
+                                || Self::legacy_kind(&key.1).is_some_and(|kind| {
+                                    Self::synchronized_generation(kind)
+                                        || Self::redriven_lbfv_aggregation(kind)
+                                }) =>
                         {
                             true
                         }
@@ -1514,6 +1529,67 @@ pub(crate) mod tests {
         // A cached success still answers later IDs without a new run.
         gate.on_outcome(&outcome_event(response(retry)));
         assert!(!gate.forward(lbfv_compute(after_success, 43, &[1])));
+        assert_eq!(recorder.send(Received).await.unwrap(), vec![first, retry]);
+    }
+
+    #[actix::test]
+    async fn redriven_lbfv_aggregation_fold_with_a_cached_error_runs_again() {
+        let proof = || {
+            Proof::new(
+                CircuitName::PkAggregation,
+                ArcBytes::from_bytes(&[1]),
+                ArcBytes::from_bytes(&[2]),
+            )
+        };
+        let request = |correlation_id| {
+            let request = ComputeRequest::zk(
+                ZkRequest::LbfvAggregationFold(e3_events::LbfvAggregationFoldRequest {
+                    pk_proof: proof(),
+                    rlk_d0_proof: proof(),
+                    rlk_d2_proof: proof(),
+                    prior_accumulator: None,
+                    row_index: 0,
+                    params_preset: BfvPreset::SecureThreshold16384,
+                    committee_size: CiphernodesCommitteeSize::Minimum,
+                }),
+                correlation_id,
+                E3id::new("4", 1),
+            );
+            InterfoldEvent::<Unsequenced>::new_with_timestamp(
+                request.into(),
+                None,
+                10,
+                None,
+                EventSource::Local,
+            )
+            .into_sequenced(1)
+        };
+        let recorder = Recorder::default().start();
+        let mut gate = ComputeEffectGate::new(recorder.clone().recipient(), HashMap::new());
+        let first = CorrelationId::new();
+        let retry = CorrelationId::new();
+        let after_success = CorrelationId::new();
+
+        let event = request(first);
+        let InterfoldEventData::ComputeRequest(compute_request) = event.get_data().clone() else {
+            unreachable!("expected a compute request event");
+        };
+        assert!(gate.forward(event));
+        // The worker takes the first attempt off its mailbox, so no run of it is left.
+        assert_eq!(recorder.send(Received).await.unwrap(), vec![first]);
+        gate.on_outcome(&outcome_event(ComputeRequestError::new(
+            ComputeRequestErrorKind::Zk(ZkError::ProofGenerationFailed("worker OOM".into())),
+            compute_request,
+        )));
+
+        // The same ID stays deduplicated; the unchanged request under a fresh ID runs again.
+        assert!(!gate.forward(request(first)));
+        assert!(gate.forward(request(retry)));
+        assert_eq!(recorder.send(Received).await.unwrap(), vec![first, retry]);
+
+        // A cached success still answers later IDs without a new run.
+        gate.on_outcome(&outcome_event(response(retry)));
+        assert!(!gate.forward(request(after_success)));
         assert_eq!(recorder.send(Received).await.unwrap(), vec![first, retry]);
     }
 
