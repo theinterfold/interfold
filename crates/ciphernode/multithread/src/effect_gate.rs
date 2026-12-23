@@ -427,10 +427,14 @@ impl ComputeEffectGate {
                     return false;
                 }
                 Some(forwarded) => {
+                    // A cached local worker error must not answer a fresh attempt: the
+                    // aggregator's redrive publishes an l-BFV operation again under a new ID, and
+                    // the cached error would keep key publication stalled until a restart.
                     let failed_generation = match forwarded.outcome.clone() {
                         Some(ComputeOutcome::Error(_))
-                            if Self::legacy_kind(&key.1)
-                                .is_some_and(Self::synchronized_generation) =>
+                            if matches!(key.1, RequestIdentity::Lbfv(_))
+                                || Self::legacy_kind(&key.1)
+                                    .is_some_and(Self::synchronized_generation) =>
                         {
                             true
                         }
@@ -1480,6 +1484,37 @@ pub(crate) mod tests {
             recorder.send(Received).await.unwrap(),
             vec![first, distinct]
         );
+    }
+
+    #[actix::test]
+    async fn lbfv_effect_with_a_cached_error_runs_again_under_a_fresh_id() {
+        let recorder = Recorder::default().start();
+        let mut gate = ComputeEffectGate::new(recorder.clone().recipient(), HashMap::new());
+        let first = CorrelationId::new();
+        let retry = CorrelationId::new();
+        let after_success = CorrelationId::new();
+
+        let event = lbfv_compute(first, 40, &[1]);
+        let InterfoldEventData::ComputeRequest(request) = event.get_data().clone() else {
+            unreachable!("expected a compute request event");
+        };
+        assert!(gate.forward(event));
+        // The worker takes the first attempt off its mailbox, so no run of it is left.
+        assert_eq!(recorder.send(Received).await.unwrap(), vec![first]);
+        gate.on_outcome(&outcome_event(ComputeRequestError::new(
+            ComputeRequestErrorKind::Zk(ZkError::ProofGenerationFailed("worker OOM".into())),
+            request,
+        )));
+
+        // The same ID stays deduplicated; a fresh ID runs the worker again.
+        assert!(!gate.forward(lbfv_compute(first, 41, &[1])));
+        assert!(gate.forward(lbfv_compute(retry, 42, &[1])));
+        assert_eq!(recorder.send(Received).await.unwrap(), vec![first, retry]);
+
+        // A cached success still answers later IDs without a new run.
+        gate.on_outcome(&outcome_event(response(retry)));
+        assert!(!gate.forward(lbfv_compute(after_success, 43, &[1])));
+        assert_eq!(recorder.send(Received).await.unwrap(), vec![first, retry]);
     }
 
     #[actix::test]
