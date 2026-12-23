@@ -2883,6 +2883,52 @@ async fn an_l_bfv_verdict_resumes_from_the_durable_seal_after_a_later_step_fails
     Ok(())
 }
 
+/// The `Dispatched` write lands and its flush fails before the request leaves: the recovered
+/// collection has no verdict, so the actor publishes the request itself, once, under the same
+/// verification ID.
+#[actix::test]
+async fn an_l_bfv_dispatch_that_fails_to_flush_still_publishes_its_request_once() -> Result<()> {
+    let (repositories, fault) = repositories_with_flush_fault();
+    let collection = lbfv_collection_with_documents(&repositories, false).await?;
+    let mut dispatched = collection.clone();
+    dispatched.mark_ready(vec![0, 1])?;
+    dispatched.mark_verification_dispatched()?;
+    let expected_id = dispatched.dispatched_verification_id()?;
+    let (aggregator, history) = lbfv_aggregator(
+        &repositories,
+        &collection,
+        lbfv_verifying_state(&collection, &[0, 1]),
+        true,
+        false,
+    )
+    .await?;
+    let actor = aggregator.start();
+
+    // The `Ready` write flushes, then the `Dispatched` write fails to flush.
+    fault.send(FailFlushAfter(1)).await?;
+    actor.send(local_event(EffectsEnabled::new())).await?;
+    actix::clock::sleep(Duration::from_millis(300)).await;
+
+    let stored = repositories
+        .publickey_lbfv_collection(&collection.e3_id)
+        .read()
+        .await?
+        .expect("l-BFV collection");
+    assert_eq!(stored.dispatched_verification_id()?, expected_id);
+    let events = history.send(GetEvents::<InterfoldEvent>::new()).await?;
+    let requests = events
+        .iter()
+        .filter_map(|event| match event.get_data() {
+            InterfoldEventData::LbfvShareVerificationDispatched(request) => {
+                Some(request.verification_id)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(requests, vec![Some(expected_id)]);
+    Ok(())
+}
+
 #[actix::test]
 async fn concurrent_document_roles_do_not_overwrite_sidecar_updates() -> Result<()> {
     use crate::domain::lbfv_contribution_collection::tests::{bundle, fixture};

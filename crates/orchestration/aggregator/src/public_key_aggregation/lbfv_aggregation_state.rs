@@ -339,6 +339,20 @@ impl LbfvAggregationStateV1 {
         Ok(())
     }
 
+    /// Whether any request is recorded as in flight.
+    pub fn has_process_correlations(&self) -> bool {
+        self.public_key_aggregation_correlations
+            .iter()
+            .any(Option::is_some)
+            || self
+                .rlk_aggregation_correlations
+                .iter()
+                .flatten()
+                .any(Option::is_some)
+            || self.aggregation_fold_correlation.is_some()
+            || self.dkg_aggregation_correlation.is_some()
+    }
+
     pub fn clear_process_correlations(&mut self) {
         self.public_key_aggregation_correlations.fill(None);
         self.rlk_aggregation_correlations.fill([None, None]);

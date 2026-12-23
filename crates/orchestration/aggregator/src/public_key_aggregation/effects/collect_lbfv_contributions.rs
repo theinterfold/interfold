@@ -498,7 +498,11 @@ impl PublicKeyAggregator {
                 return;
             }
             LbfvContributionVerificationStateV1::Dispatched { .. } => {
-                self.apply_held_lbfv_verification(ec, ctx);
+                // A recovered `Dispatched` write has no verdict yet when its request never left
+                // this node, so the request goes out now.
+                if !self.apply_held_lbfv_verification(ec.clone(), ctx) {
+                    self.publish_dispatched_lbfv_verification(state, ec, ctx);
+                }
                 return;
             }
             LbfvContributionVerificationStateV1::Sealed { .. } => {
@@ -576,9 +580,75 @@ impl PublicKeyAggregator {
             self.bus.err(EType::PublickeyAggregation, error);
             return;
         }
-        if let Err(error) = self.bus.publish(event.into_event_data(), ec) {
-            self.bus.err(EType::PublickeyAggregation, error);
+        let verification_id = event.verification_id;
+        match self.bus.publish(event.into_event_data(), ec) {
+            Ok(()) => self.lbfv_dispatch_published = verification_id,
+            Err(error) => self.bus.err(EType::PublickeyAggregation, error),
         }
+    }
+
+    /// Publish the verification request of the persisted `Dispatched` candidate set, unless this
+    /// process already did. The request is rebuilt from the durable documents under the same
+    /// verification ID, so a verdict that outlived a restart still answers it.
+    fn publish_dispatched_lbfv_verification(
+        &mut self,
+        state: crate::LbfvContributionCollectionStateV1,
+        ec: EventContext<Sequenced>,
+        ctx: &mut Context<Self>,
+    ) {
+        let LbfvContributionVerificationStateV1::Dispatched { party_ids } = &state.verification
+        else {
+            return;
+        };
+        if self.key_published || !self.can_run_aggregation_effects() {
+            return;
+        }
+        if state
+            .dispatched_verification_id()
+            .is_ok_and(|id| self.lbfv_dispatch_published == Some(id))
+        {
+            return;
+        }
+        if !party_ids
+            .iter()
+            .all(|party_id| self.keyshare_submitted(*party_id))
+        {
+            self.bus.err(
+                EType::PublickeyAggregation,
+                anyhow::anyhow!("persisted l-BFV dispatch has no matching KeyshareCreated"),
+            );
+            return;
+        }
+        let repositories = self.repositories.clone();
+        let party_ids = party_ids.clone();
+        let params_profile = self.params_profile;
+        let committee_size = self.committee_size;
+        ctx.wait(
+            async move {
+                prepare_lbfv_dispatch(
+                    repositories,
+                    state,
+                    party_ids,
+                    params_profile,
+                    committee_size,
+                )
+                .await
+            }
+            .into_actor(self)
+            .map(move |result, actor, ctx| match result {
+                Ok(PreparedLbfvDispatch::Dispatch { state, event }) => {
+                    actor.commit_lbfv_dispatch(*state, event, ec);
+                }
+                Ok(PreparedLbfvDispatch::Invalidated(state)) => {
+                    actor.replace_lbfv_collection(state);
+                    actor.bus.err(
+                        EType::PublickeyAggregation,
+                        anyhow::anyhow!("persisted l-BFV dispatch became invalid during recovery"),
+                    );
+                }
+                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
+            }),
+        );
     }
 
     fn persist_lbfv_ready_quorum(
@@ -700,11 +770,13 @@ impl PublicKeyAggregator {
         if self.reconcile_durable_lbfv_bundles(state.clone(), ec.clone(), ctx) {
             return;
         }
-        let LbfvContributionVerificationStateV1::Dispatched { party_ids } = &state.verification
-        else {
+        if !matches!(
+            state.verification,
+            LbfvContributionVerificationStateV1::Dispatched { .. }
+        ) {
             self.try_progress_lbfv_verification(ec, ctx);
             return;
-        };
+        }
         if self.key_published {
             return;
         }
@@ -714,49 +786,7 @@ impl PublicKeyAggregator {
         if self.apply_held_lbfv_verification(ec.clone(), ctx) {
             return;
         }
-        if !self.can_run_aggregation_effects() {
-            return;
-        }
-        if !party_ids
-            .iter()
-            .all(|party_id| self.keyshare_submitted(*party_id))
-        {
-            self.bus.err(
-                EType::PublickeyAggregation,
-                anyhow::anyhow!("persisted l-BFV dispatch has no matching KeyshareCreated"),
-            );
-            return;
-        }
-        let repositories = self.repositories.clone();
-        let party_ids = party_ids.clone();
-        let params_profile = self.params_profile;
-        let committee_size = self.committee_size;
-        ctx.wait(
-            async move {
-                prepare_lbfv_dispatch(
-                    repositories,
-                    state,
-                    party_ids,
-                    params_profile,
-                    committee_size,
-                )
-                .await
-            }
-            .into_actor(self)
-            .map(move |result, actor, ctx| match result {
-                Ok(PreparedLbfvDispatch::Dispatch { state, event }) => {
-                    actor.commit_lbfv_dispatch(*state, event, ec);
-                }
-                Ok(PreparedLbfvDispatch::Invalidated(state)) => {
-                    actor.replace_lbfv_collection(state);
-                    actor.bus.err(
-                        EType::PublickeyAggregation,
-                        anyhow::anyhow!("persisted l-BFV dispatch became invalid during recovery"),
-                    );
-                }
-                Err(error) => actor.recover_lbfv_collection(error, ec, ctx),
-            }),
-        );
+        self.publish_dispatched_lbfv_verification(state, ec, ctx);
     }
 
     fn persist_lbfv_failure(

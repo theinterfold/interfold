@@ -26,6 +26,18 @@ fn redrive_fixture(
     E3id,
     e3_committee_hash::LbfvProofDomainContext,
 )> {
+    redrive_fixture_with_state(now, lbfv_generating_state(CorrelationId::new()))
+}
+
+fn redrive_fixture_with_state(
+    now: u64,
+    state: PublicKeyAggregatorState,
+) -> Result<(
+    PublicKeyAggregator,
+    Addr<HistoryCollector<InterfoldEvent>>,
+    E3id,
+    e3_committee_hash::LbfvProofDomainContext,
+)> {
     use crate::domain::lbfv_contribution_collection::tests::fixture;
 
     let fixture = fixture();
@@ -51,7 +63,7 @@ fn redrive_fixture(
             initial_stage: E3Stage::None,
             effects_enabled: true,
         },
-        test_state(lbfv_generating_state(CorrelationId::new())),
+        test_state(state),
         Arc::new(FixedClock(now)),
     );
     Ok((aggregator, history, e3_id, proof_domain))
@@ -347,6 +359,52 @@ async fn dispatch_and_redrive_stop_once_the_key_is_published() -> Result<()> {
         .send(GetEvents::<InterfoldEvent>::new())
         .await?
         .is_empty());
+    Ok(())
+}
+
+/// An actor that starts with effects enabled and the active role dispatches before any resume
+/// runs. Its correlations are its own, so a later demotion and re-promotion keeps them.
+#[actix::test]
+async fn re_promotion_keeps_correlations_dispatched_before_any_resume() -> Result<()> {
+    const NOW: u64 = 10_000;
+    let mut state = lbfv_generating_state(CorrelationId::new());
+    let PublicKeyAggregatorState::GeneratingC5Proof {
+        dkg_aggregation_correlation,
+        ..
+    } = &mut state
+    else {
+        unreachable!();
+    };
+    *dkg_aggregation_correlation = None;
+    let (mut aggregator, history, e3_id, proof_domain) = redrive_fixture_with_state(NOW, state)?;
+    let ec = test_ctx(EffectsEnabled::new());
+    aggregator.replace_lbfv_aggregation(test_state(fold_row_zero_ready(
+        &e3_id,
+        proof_domain,
+        None,
+    )?));
+
+    aggregator.try_dispatch_lbfv_aggregation_fold(&ec)?;
+    let live = aggregator
+        .lbfv_aggregation_state()?
+        .and_then(|state| state.aggregation_fold_correlation)
+        .expect("the fold was dispatched");
+    assert!(matches!(
+        next_event(&history).await?.into_data(),
+        InterfoldEventData::ComputeRequest(request) if request.correlation_id == live
+    ));
+
+    // Demotion keeps the work that this node started. Re-promotion resumes without clearing it.
+    aggregator.is_aggregator = false;
+    aggregator.is_aggregator = true;
+    aggregator.resume_in_flight_work(ec)?;
+
+    assert_eq!(
+        aggregator
+            .lbfv_aggregation_state()?
+            .and_then(|state| state.aggregation_fold_correlation),
+        Some(live)
+    );
     Ok(())
 }
 

@@ -123,6 +123,10 @@ pub struct PublicKeyAggregator {
     /// This process cleared the correlations that it hydrated from storage. Later resumes, such
     /// as a re-promotion, keep the live correlations of jobs that still run.
     lbfv_correlations_hydrated: bool,
+    /// The verification ID of the request that this process published for the dispatched
+    /// candidate set. A `Dispatched` collection that this process did not publish, such as one
+    /// recovered after a failed flush, still needs its request.
+    lbfv_dispatch_published: Option<alloy::primitives::B256>,
     /// Periodic redrive of l-BFV aggregation requests whose response was lost.
     lbfv_aggregation_redrive_timer: Option<SpawnHandle>,
     /// The l-BFV generation verdict that this node cannot apply yet: effects are fenced, the
@@ -132,6 +136,15 @@ pub struct PublicKeyAggregator {
     held_lbfv_verification: Option<LbfvShareVerificationComplete>,
     /// The accepted parties' key shares, loaded when the collection is sealed or after a restart.
     lbfv_shares: Option<Arc<LbfvAcceptedShares>>,
+}
+
+fn lbfv_aggregation_holds_correlations(
+    sidecar: &Option<Persistable<LbfvAggregationStateV1>>,
+) -> bool {
+    sidecar
+        .as_ref()
+        .and_then(Persistable::get)
+        .is_some_and(|state| state.has_process_correlations())
 }
 
 /// States that only an active aggregator reaches: C1 verification completed and this node
@@ -184,6 +197,23 @@ impl PublicKeyAggregator {
             // actor's serialized in-memory view without issuing duplicate asynchronous writes.
             collection.stage();
         }
+        // An actor that starts with effects enabled has no startup `EffectsEnabled` to hydrate
+        // at, and may dispatch before any resume. Unless storage handed it correlations of a
+        // dead process, every correlation it holds is its own, and a re-promotion must keep it.
+        let lbfv_correlations_hydrated = params.effects_enabled
+            && !lbfv_aggregation_holds_correlations(&params.lbfv_aggregation)
+            && !matches!(
+                state.get(),
+                Some(
+                    PublicKeyAggregatorState::GeneratingC5Proof {
+                        nodes_fold_step_correlation: Some(_),
+                        ..
+                    } | PublicKeyAggregatorState::GeneratingC5Proof {
+                        dkg_aggregation_correlation: Some(_),
+                        ..
+                    }
+                )
+            );
         let started_as_aggregator = state.get().as_ref().is_some_and(aggregation_started)
             || params
                 .recovery
@@ -213,7 +243,8 @@ impl PublicKeyAggregator {
             lbfv_aggregation: params.lbfv_aggregation,
             lbfv_publication: params.lbfv_publication,
             lbfv_aggregation_dispatch_at: HashMap::new(),
-            lbfv_correlations_hydrated: false,
+            lbfv_correlations_hydrated,
+            lbfv_dispatch_published: None,
             lbfv_aggregation_redrive_timer: None,
             held_lbfv_verification: None,
             lbfv_shares: None,
