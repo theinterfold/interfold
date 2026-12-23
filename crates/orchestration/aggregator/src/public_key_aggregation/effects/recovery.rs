@@ -270,7 +270,10 @@ impl PublicKeyAggregator {
     /// snapshot past the result's own event. `EffectsEnabled` belongs to aggregate zero, and the
     /// committee filter releases replayed keyshares with their logged contexts, so a fresh event
     /// of this E3's chain carries the writes that apply the result.
-    fn publish_aggregation_resumed(&self, cause: EventContext<Sequenced>) -> Result<()> {
+    pub(in crate::actors::publickey_aggregator) fn publish_aggregation_resumed(
+        &self,
+        cause: EventContext<Sequenced>,
+    ) -> Result<()> {
         self.bus.publish(
             AggregationResumed {
                 e3_id: self.e3_id.clone(),
@@ -297,6 +300,13 @@ impl PublicKeyAggregator {
         match self.state.get() {
             Some(PublicKeyAggregatorState::VerifyingC1 { .. }) if self.holds_c1_verification() => {
                 self.continue_c1_verification(ec)
+            }
+            // The redrive tick has no event of its own. It asks for this resume so that the phase
+            // write of a saved final proof lands under a fresh context.
+            Some(PublicKeyAggregatorState::GeneratingC5Proof { .. })
+                if self.is_lbfv() && !self.key_published =>
+            {
+                self.try_publish_lbfv_complete(Some(&ec))
             }
             Some(PublicKeyAggregatorState::GeneratingC5Proof { keyshare_bytes, .. }) => {
                 let Some(c5_proof) = self.take_replayed_c5_proof(&keyshare_bytes) else {

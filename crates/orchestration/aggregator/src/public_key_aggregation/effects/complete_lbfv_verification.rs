@@ -223,13 +223,7 @@ impl PublicKeyAggregator {
             .map(move |result, actor, ctx| match result {
                 Ok((sealed, aggregation, shares, plan)) => {
                     actor.replace_lbfv_collection(sealed);
-                    actor.replace_lbfv_aggregation(aggregation);
-                    actor.lbfv_shares = Some(Arc::new(shares));
-                    // The sealed set is durable: the verdict is answered.
-                    actor.held_lbfv_verification = None;
-                    if let Err(error) = actor.apply_committed_lbfv_generation_plan(plan, ec) {
-                        actor.bus.err(EType::PublickeyAggregation, error);
-                    }
+                    actor.install_sealed_lbfv_aggregation(aggregation, shares, plan, ec);
                 }
                 // The seal may be durable even though a later step failed. The recovery installs
                 // the stored `Sealed` collection, and its progress finishes the aggregation
@@ -311,14 +305,7 @@ impl PublicKeyAggregator {
             .into_actor(self)
             .map(move |result, actor, _| match result {
                 Ok((aggregation, shares, plan)) => {
-                    actor.replace_lbfv_aggregation(aggregation);
-                    actor.lbfv_shares = Some(Arc::new(shares));
-                    actor.held_lbfv_verification = None;
-                    if let Err(error) = actor.apply_committed_lbfv_generation_plan(plan, ec.clone())
-                    {
-                        actor.sealed_lbfv_retry = Some(ec);
-                        actor.bus.err(EType::PublickeyAggregation, error);
-                    }
+                    actor.install_sealed_lbfv_aggregation(aggregation, shares, plan, ec);
                 }
                 Err(error) => {
                     actor.sealed_lbfv_retry = Some(ec);
@@ -326,6 +313,25 @@ impl PublicKeyAggregator {
                 }
             }),
         );
+    }
+
+    /// Install the aggregation of a sealed collection whose seal, sidecar and plan are durable.
+    /// The seal answers the verdict. When the plan then fails to apply, the redrive tick applies
+    /// the sealed collection again, under `ec`.
+    pub(in crate::actors::publickey_aggregator) fn install_sealed_lbfv_aggregation(
+        &mut self,
+        aggregation: e3_data::Persistable<LbfvAggregationStateV1>,
+        shares: LbfvAcceptedShares,
+        plan: PublicKeyAggregatorState,
+        ec: EventContext<Sequenced>,
+    ) {
+        self.replace_lbfv_aggregation(aggregation);
+        self.lbfv_shares = Some(Arc::new(shares));
+        self.held_lbfv_verification = None;
+        if let Err(error) = self.apply_committed_lbfv_generation_plan(plan, ec.clone()) {
+            self.sealed_lbfv_retry = Some(ec);
+            self.bus.err(EType::PublickeyAggregation, error);
+        }
     }
 
     /// The l-BFV path proves no C1, so it reads only the roster from the `VerifyingC1` state.

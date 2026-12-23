@@ -2253,17 +2253,11 @@ async fn lbfv_retry_timer_arms_the_next_deadline_after_it_fires() -> Result<()> 
     let (_, _, manifest) = bundle(&fixture, 0);
     let mut state = fixture.state.clone();
     state.admit_manifest(&manifest)?;
-    let first_retry = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .saturating_add(1);
+    const BASE: u64 = 1_000;
+    tokio::time::pause();
     for (role, retry_at) in [
-        (LbfvKeyShareDocumentRole::PublicKey, first_retry),
-        (
-            LbfvKeyShareDocumentRole::RelinearizationKey,
-            first_retry + 1,
-        ),
+        (LbfvKeyShareDocumentRole::PublicKey, BASE + 10),
+        (LbfvKeyShareDocumentRole::RelinearizationKey, BASE + 20),
     ] {
         let unavailable = failure(
             &state,
@@ -2286,7 +2280,7 @@ async fn lbfv_retry_timer_arms_the_next_deadline_after_it_fires() -> Result<()> 
         .await?;
     let (bus, rng, _seed, params, crp, _errors, history) =
         get_common_setup(Some(BfvPreset::InsecureThreshold64.into()))?;
-    let actor = PublicKeyAggregator::new(
+    let actor = PublicKeyAggregator::new_with_lbfv_retry_clock(
         PublicKeyAggregatorParams {
             fhe: Arc::new(Fhe::new(params, crp, rng)),
             bus,
@@ -2310,31 +2304,60 @@ async fn lbfv_retry_timer_arms_the_next_deadline_after_it_fires() -> Result<()> 
             Seed([0; 32]),
             HashMap::new(),
         )),
+        Arc::new(PausedClock {
+            start: tokio::time::Instant::now(),
+            base: BASE,
+        }),
     )
     .start();
+    let roles = || async {
+        Ok::<_, anyhow::Error>(
+            history
+                .send(GetEvents::<InterfoldEvent>::new())
+                .await?
+                .iter()
+                .filter_map(|event| match event.get_data() {
+                    InterfoldEventData::LbfvKeyShareDocumentFetchRequested(request) => {
+                        Some(request.request().role)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+
+    // Neither deadline is due: the initial scan publishes nothing.
     actor.send(local_event(EffectsEnabled::new())).await?;
+    assert!(roles().await?.is_empty());
 
-    actix::clock::sleep(Duration::from_millis(3_300)).await;
+    // The timer fires for the first deadline only.
+    tokio::time::advance(Duration::from_secs(10)).await;
+    actix::clock::sleep(Duration::from_millis(50)).await;
+    assert_eq!(roles().await?, vec![LbfvKeyShareDocumentRole::PublicKey]);
 
-    let roles = history
-        .send(GetEvents::<InterfoldEvent>::new())
-        .await?
-        .iter()
-        .filter_map(|event| match event.get_data() {
-            InterfoldEventData::LbfvKeyShareDocumentFetchRequested(request) => {
-                Some(request.request().role)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
+    // The timer that fired armed the second deadline.
+    tokio::time::advance(Duration::from_secs(10)).await;
+    actix::clock::sleep(Duration::from_millis(50)).await;
     assert_eq!(
-        roles,
+        roles().await?,
         vec![
             LbfvKeyShareDocumentRole::PublicKey,
             LbfvKeyShareDocumentRole::RelinearizationKey
         ]
     );
     Ok(())
+}
+
+/// Unix time that moves with the (paused) runtime clock.
+struct PausedClock {
+    start: tokio::time::Instant,
+    base: u64,
+}
+
+impl LbfvRetryClock for PausedClock {
+    fn now_unix_secs(&self) -> u64 {
+        self.base + self.start.elapsed().as_secs()
+    }
 }
 
 /// Reads one second before the retry on its first call and at the retry afterwards.

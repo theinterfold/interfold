@@ -351,8 +351,9 @@ async fn v2_dispatch_saves_missing_operational_keys_once_the_fold_is_complete() 
     Ok(())
 }
 
-/// The final proof is saved and its publication did not leave. The redrive tick sends it again
-/// and completes the aggregation.
+/// The final proof is saved and its publication did not leave. The redrive tick asks for a resume
+/// event, because its own context can predate the snapshot cursor. The resume publishes the key
+/// again and completes the aggregation under the event's fresh context.
 #[actix::test]
 async fn redrive_publishes_a_saved_final_proof_whose_publication_did_not_leave() -> Result<()> {
     const NOW: u64 = 10_000;
@@ -366,11 +367,9 @@ async fn redrive_publishes_a_saved_final_proof_whose_publication_did_not_leave()
     };
     *dkg_aggregation_correlation = None;
     let (mut aggregator, history, e3_id, proof_domain) = redrive_fixture_with_state(NOW, state)?;
-    aggregator.replace_lbfv_aggregation(test_state(fold_row_zero_ready(
-        &e3_id,
-        proof_domain,
-        None,
-    )?));
+    let mut aggregation = fold_row_zero_ready(&e3_id, proof_domain, None)?;
+    aggregation.dkg_aggregated_proof = Some(dummy_proof(CircuitName::DkgAggregatorV2));
+    aggregator.replace_lbfv_aggregation(test_state(aggregation));
     let publication = lbfv_publication(e3_id.clone());
     aggregator.lbfv_publication = Some(test_state(LbfvPublicKeyPublicationStateV1 {
         schema_version: LBFV_PUBLICATION_SCHEMA_VERSION,
@@ -383,6 +382,23 @@ async fn redrive_publishes_a_saved_final_proof_whose_publication_did_not_leave()
     });
 
     aggregator.redrive_lbfv_aggregation()?;
+    actix::clock::sleep(Duration::from_millis(100)).await;
+
+    let events = history.send(GetEvents::<InterfoldEvent>::new()).await?;
+    assert!(matches!(
+        aggregator.state.get(),
+        Some(PublicKeyAggregatorState::GeneratingC5Proof { .. })
+    ));
+    let resume = events
+        .iter()
+        .find_map(|event| match event.get_data() {
+            InterfoldEventData::AggregationResumed(resume) => {
+                Some(TypedEvent::new(resume.clone(), event.get_ctx().clone()))
+            }
+            _ => None,
+        })
+        .expect("the tick asks for a resume event");
+    aggregator.handle_aggregation_resume(resume)?;
     actix::clock::sleep(Duration::from_millis(100)).await;
 
     assert!(history
@@ -400,36 +416,74 @@ async fn redrive_publishes_a_saved_final_proof_whose_publication_did_not_leave()
     Ok(())
 }
 
+struct SnapshotSink;
+
+impl Actor for SnapshotSink {
+    type Context = Context<Self>;
+}
+
+impl Handler<e3_events::Insert> for SnapshotSink {
+    type Result = ();
+    fn handle(&mut self, _: e3_events::Insert, _: &mut Self::Context) {}
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+struct Close;
+
+impl Handler<Close> for SnapshotSink {
+    type Result = ();
+    fn handle(&mut self, _: Close, ctx: &mut Self::Context) {
+        ctx.stop();
+    }
+}
+
+/// A persisted state whose store has stopped accepting snapshot writes: every `try_mutate` on it
+/// fails, as it does when the store mailbox rejects a write.
+async fn state_with_closed_store(
+    state: PublicKeyAggregatorState,
+) -> Result<Persistable<PublicKeyAggregatorState>> {
+    let sink = SnapshotSink.start();
+    let store = DataStore::from_in_mem_with_buffer(&InMemStore::new(false).start(), sink.clone());
+    let persisted = Repository::<PublicKeyAggregatorState>::new(store)
+        .to_connector()
+        .send(Some(state));
+    sink.send(Close).await?;
+    Ok(persisted)
+}
+
+/// The plan of a sealed collection fails to apply on its first attempt. The attempt keeps its
+/// context, so that the redrive tick applies the sealed collection again.
+#[actix::test]
+async fn a_sealed_collection_whose_plan_fails_to_apply_is_retried() -> Result<()> {
+    const NOW: u64 = 10_000;
+    let state = lbfv_generating_state(CorrelationId::new());
+    let (mut aggregator, _history, e3_id, proof_domain) = redrive_fixture(NOW)?;
+    aggregator.state = state_with_closed_store(state.clone()).await?;
+    let ec = test_ctx(EffectsEnabled::new());
+
+    aggregator.install_sealed_lbfv_aggregation(
+        test_state(fold_row_zero_ready(&e3_id, proof_domain, None)?),
+        LbfvAcceptedShares {
+            public_key: Vec::new(),
+            relinearization_key: Vec::new(),
+        },
+        state,
+        ec,
+    );
+
+    assert!(aggregator.sealed_lbfv_retry.is_some());
+    Ok(())
+}
+
 /// A store that stops accepting snapshot writes makes one buffered node fold fail. The folds that
 /// the drain had not reached stay buffered, and a later drain applies them.
 #[actix::test]
 async fn a_failed_early_node_fold_keeps_the_buffered_folds() -> Result<()> {
-    struct SnapshotSink;
-    impl Actor for SnapshotSink {
-        type Context = Context<Self>;
-    }
-    impl Handler<e3_events::Insert> for SnapshotSink {
-        type Result = ();
-        fn handle(&mut self, _: e3_events::Insert, _: &mut Self::Context) {}
-    }
-    #[derive(Message)]
-    #[rtype(result = "()")]
-    struct Close;
-    impl Handler<Close> for SnapshotSink {
-        type Result = ();
-        fn handle(&mut self, _: Close, ctx: &mut Self::Context) {
-            ctx.stop();
-        }
-    }
-
     const NOW: u64 = 10_000;
     let (mut aggregator, _history, e3_id, _) = redrive_fixture(NOW)?;
-    let sink = SnapshotSink.start();
-    let store = DataStore::from_in_mem_with_buffer(&InMemStore::new(false).start(), sink.clone());
     let state = lbfv_generating_state(CorrelationId::new());
-    aggregator.state = Repository::<PublicKeyAggregatorState>::new(store)
-        .to_connector()
-        .send(Some(state.clone()));
+    aggregator.state = state_with_closed_store(state.clone()).await?;
     let fold = |party_id| {
         let event = DKGRecursiveAggregationComplete {
             e3_id: e3_id.clone(),
@@ -440,7 +494,6 @@ async fn a_failed_early_node_fold_keeps_the_buffered_folds() -> Result<()> {
         TypedEvent::new(event.clone(), test_ctx(event))
     };
     aggregator.early_dkg_proofs = vec![fold(0), fold(1)];
-    sink.send(Close).await?;
 
     assert!(aggregator.apply_early_dkg_proofs().is_err());
     assert_eq!(aggregator.early_dkg_proofs.len(), 2);

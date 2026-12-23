@@ -267,8 +267,16 @@ impl PublicKeyAggregator {
         self.try_dispatch_lbfv_aggregation_rows(&ec)?;
         self.try_dispatch_lbfv_aggregation_fold(&ec)?;
         self.try_dispatch_nodes_fold_step(&ec)?;
-        // This also dispatches the final aggregation. It publishes again a key whose final proof
-        // is saved but whose publication did not leave.
-        self.try_publish_lbfv_complete(Some(&ec))
+        self.try_dispatch_dkg_aggregation(&ec)?;
+        // A saved final proof whose publication did not leave: the resume event publishes it
+        // again. The tick's own context can predate the snapshot cursor, and the store drops the
+        // `Complete` phase write under such a context. The resume event brings a fresh one.
+        if self
+            .lbfv_aggregation_state()?
+            .is_some_and(|state| state.dkg_aggregated_proof.is_some())
+        {
+            self.publish_aggregation_resumed(ec)?;
+        }
+        Ok(())
     }
 }
