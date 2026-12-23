@@ -30,6 +30,11 @@ impl AccusationVoting {
     /// aggregation): on secure-16384 every one of them is a real row. A voter that holds a passing
     /// row-0 proof of the accused abstains, so the accusation still needs `H` voters that failed
     /// the same proof bytes (the vote carries the `data_hash`).
+    ///
+    /// The collision cannot slash an honest party: it never signs a row proof with an invalid
+    /// index. On-chain evidence is consumed once per (E3, operator, proof type), so the instance
+    /// does not change the penalty. Only the penalty for a malformed proof sent next to a valid
+    /// row-0 proof is lost, and the DKG treats that proof as non-delivery because it names no row.
     pub(super) const ROW_INDEPENDENT_INSTANCE: u32 = 0;
 
     /// The identity under which a failed proof is accused. A multirow proof whose signed row index
