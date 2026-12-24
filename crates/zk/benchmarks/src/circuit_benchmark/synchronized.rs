@@ -173,6 +173,7 @@ pub(super) fn replay(root: &Path, output: &Path, input: &Path, options: &Options
         ensure!(
             matches!(mode, "sync-insecure-64" | "sync-secure-8192")
                 && options.mode.as_deref().unwrap_or(mode) == mode
+                && options.preset.as_deref().unwrap_or(&mode[5..]) == &mode[5..]
                 && summary["benchmark_config"]["committee"]
                     .as_str()
                     .unwrap_or("minimum")

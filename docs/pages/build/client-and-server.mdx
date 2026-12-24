@@ -233,8 +233,9 @@ it runs a job.
    for the E3, from block 0. It skips the E3 when there is one input or none.
 5. **Start the compute.** `callFheRunner` in `server/runner.ts` posts to
    `PROGRAM_RUNNER_URL/run_compute`. The body has the E3 ID, the chain and contract domain, the
-   parameters, the ciphertext inputs, and `callback_url`. The domain is the chain ID, the Interfold
-   address, the encryption scheme ID, and the committee public key hash.
+   committee public key that the server checked against its commitment, the parameters, the
+   ciphertext inputs, and `callback_url`. The domain is the chain ID, the Interfold address, the
+   encryption scheme ID, and the committee public key hash.
 6. **Publish the output.** The runner calls `POST /` with `e3_id`, `ciphertext`,
    `ciphertext_commitment`, and `proof`. The server stores the ciphertext under its Keccak-256 hash.
    Then it calls `sdk.publishCiphertextOutput`.

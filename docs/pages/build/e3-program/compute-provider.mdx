@@ -177,6 +177,7 @@ webhook is retried with backoff after a network error or HTTP 5xx, 408, or 429.
 | `interfold_address`         | hex string               | Interfold contract address for the proof domain                             |
 | `encryption_scheme_id`      | hex string               | `e3.encryptionSchemeId`                                                     |
 | `committee_public_key_hash` | hex string               | `e3.committeePublicKey` (a hash of the committee key)                       |
+| `committee_public_key`      | hex string               | The committee key that matches the hash. Required for l-BFV.                |
 | `params`                    | hex string               | `paramSetRegistry[e3.paramSet]` from the Interfold contract                 |
 | `ciphertext_inputs`         | array of `[hex, number]` | Each input ciphertext and its on-chain index, sorted by index               |
 | `input_commitments`         | array of hex strings     | Optional. The commitment that the program stored for each input.            |
@@ -184,8 +185,13 @@ webhook is retried with backoff after a network error or HTTP 5xx, 408, or 429.
 | `input_parents`             | array of numbers         | Optional. The parent index plus one of each input, at most `uint40`.        |
 | `callback_url`              | string                   | The URL for the webhook. Required.                                          |
 
-The template server sends only the first seven fields and `callback_url` (`server/runner.ts`). The
+The template server sends the first eight fields and `callback_url` (`server/runner.ts`). The
 default policy needs no per-input data. CRISP also sends the three optional fields.
+
+For an l-BFV E3, `committee_public_key` is the key envelope. The program binds the envelope to
+`committee_public_key_hash` and gives the processor the relinearization key from it. The program
+knows from `params` that the E3 is an l-BFV E3. It rejects the request before it runs the processor
+when the envelope is missing or does not match the hash. A trBFV E3 needs no envelope.
 
 ### Webhook payload
 
