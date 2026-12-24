@@ -44,8 +44,9 @@ use e3_sortition::calculate_buffer_size;
 use e3_test_support::{create_seed_from_u64, with_tracing};
 use e3_trbfv::helpers::calculate_error_size;
 use e3_utils::utility_types::ArcBytes;
-use fhe::bfv::{BfvParameters, Ciphertext, PublicKey};
-use fhe_traits::{DeserializeParametrized, Serialize};
+use fhe::bfv::{BfvParameters, Ciphertext, Encoding, Plaintext, PublicKey};
+use fhe::trlbfv::LBFVRelinearizationKey;
+use fhe_traits::{DeserializeParametrized, FheEncoder, FheEncrypter, Serialize};
 use num_bigint::BigUint;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -59,6 +60,8 @@ const NODE_RNG_BASE: u64 = 42;
 /// Logical CPUs kept outside the shared Rayon pool.
 const RESERVED_THREADS: usize = 2;
 const VOTERS: usize = 30;
+/// Multiplications of the l-BFV workload (the circuit's `mult_depth`).
+const DEPTH: usize = 3;
 
 /// The committee, proof system and node pool a run used, for the benchmark report.
 #[derive(Debug, Clone)]
@@ -116,14 +119,14 @@ pub struct Observations {
     pub config: RunConfig,
     pub timings: Timings,
     pub e3_id: E3id,
-    pub params: Arc<BfvParameters>,
     pub key: PublishedKey,
     /// The party ids of the honest committee the published key lists, in the key's order.
     pub roster: Vec<u64>,
     pub dkg_aggregator_proof: Proof,
     pub plaintext: PlaintextAggregated,
-    /// Every voter's votes, which the plaintext must decrypt to the sum of.
-    pub votes: Vec<Vec<u64>>,
+    /// The value each output ciphertext must decrypt to: the voters' tally on trBFV, `v^8 mod t`
+    /// of the depth-3 workload on l-BFV.
+    pub expected: Vec<u64>,
     /// History of the party that published the plaintext.
     pub plaintext_aggregator_events: Vec<InterfoldEvent>,
     /// Histories of the parties that held the public-key aggregator role.
@@ -454,12 +457,11 @@ pub async fn run(scenario: &Scenario) -> Result<Observations> {
         config: env.config,
         timings: env.timings,
         e3_id: env.e3_id,
-        params: env.params,
         key,
         roster,
         dkg_aggregator_proof,
         plaintext: decrypted.plaintext,
-        votes: decrypted.votes,
+        expected: decrypted.expected,
         plaintext_aggregator_events: decrypted.history.to_vec(),
         role_holders,
         nodes,
@@ -899,11 +901,11 @@ async fn record_chain_observation(
 
 // ---- Encryption and decryption -------------------------------------------------------------
 
-/// The party that published the plaintext, what it carried, and the votes it must decrypt to.
+/// The party that published the plaintext, what it carried, and the values it must decrypt to.
 struct Decrypted {
     history: CiphernodeHistory,
     plaintext: PlaintextAggregated,
-    votes: Vec<Vec<u64>>,
+    expected: Vec<u64>,
 }
 
 async fn encrypt_and_decrypt(
@@ -912,18 +914,27 @@ async fn encrypt_and_decrypt(
     key: &PublishedKey,
 ) -> Result<Decrypted> {
     let pubkey = PublicKey::from_bytes(&key.encryption_key, &env.params)?;
-    let (outputs, votes) = encrypt_votes(env, &pubkey);
+    let (outputs, expected) = if env.config.preset.is_lbfv() {
+        let (_, _, relinearization_key) = e3_bfv_client::validate_lbfv_key_envelope(
+            &key.pubkey,
+            key.pk_commitment,
+            env.config.preset.bfv_preset(),
+        )?;
+        encrypt_depth_three(env, &pubkey, &relinearization_key)?
+    } else {
+        encrypt_votes(env, &pubkey)
+    };
     let (history, plaintext) = decrypt(env, request, key, outputs).await?;
     Ok(Decrypted {
         history,
         plaintext,
-        votes,
+        expected,
     })
 }
 
 /// Encrypts every voter's votes and runs the application over them. Returns the output
-/// ciphertexts and the plain votes.
-fn encrypt_votes(env: &mut Env, pubkey: &PublicKey) -> (Vec<Arc<Ciphertext>>, Vec<Vec<u64>>) {
+/// ciphertexts and the tally each must decrypt to.
+fn encrypt_votes(env: &mut Env, pubkey: &PublicKey) -> (Vec<Arc<Ciphertext>>, Vec<u64>) {
     let generating = Instant::now();
     println!("Generating inputs this takes some time...");
     let (inputs, votes) =
@@ -934,7 +945,83 @@ fn encrypt_votes(env: &mut Env, pubkey: &PublicKey) -> (Vec<Arc<Ciphertext>>, Ve
     println!("Running application to generate outputs...");
     let outputs = e3_bfv_test_support::run_application(&inputs, pubkey, VOTES_PER_VOTER);
     env.timings.fhe_application = running.elapsed();
-    (outputs, votes)
+
+    let plaintext_modulus = env.params.plaintext();
+    let mut expected = vec![0u64; VOTES_PER_VOTER];
+    for vals in &votes {
+        for (tally, vote) in expected.iter_mut().zip(vals) {
+            *tally = (*tally + vote) % plaintext_modulus;
+        }
+    }
+    (outputs, expected)
+}
+
+/// The l-BFV workload: one user's ciphertext of a random `v` is squared three times, and each
+/// product is relinearized with the committee's relinearization key from the published envelope.
+/// The output must decrypt to `v^8 mod t`, so the run fails when the aggregated key is unusable.
+/// One fresh ciphertext keeps the noise inside the budget the preset's smudging bound is sized
+/// for (at most `z` fresh ciphertexts added, then `mult_depth` = 3 multiplications).
+fn encrypt_depth_three(
+    env: &mut Env,
+    pubkey: &PublicKey,
+    relinearization_key: &LBFVRelinearizationKey,
+) -> Result<(Vec<Arc<Ciphertext>>, Vec<u64>)> {
+    let generating = Instant::now();
+    println!("Generating inputs this takes some time...");
+    let plaintext_modulus = env.params.plaintext();
+    let mut rng = rand::rng();
+    let v = depth_three_input(&mut rng, plaintext_modulus);
+    let plaintext = Plaintext::try_encode(&[v], Encoding::poly(), &env.params)?;
+    let mut ciphertext = pubkey.try_encrypt(&plaintext, &mut rng)?;
+    env.timings.ciphertext_generation = generating.elapsed();
+
+    let running = Instant::now();
+    println!("Running the depth-3 application (v^8) on one user ciphertext...");
+    for _ in 0..DEPTH {
+        let mut product = &ciphertext * &ciphertext;
+        relinearization_key.relinearizes(&mut product)?;
+        ciphertext = product;
+    }
+    env.timings.fhe_application = running.elapsed();
+
+    let expected = depth_three_expected(v, plaintext_modulus);
+    println!("Encrypted v = {v}; expecting v^8 mod t = {expected}");
+    Ok((vec![Arc::new(ciphertext)], vec![expected]))
+}
+
+/// `v^(2^DEPTH) mod t`.
+fn depth_three_expected(v: u64, plaintext_modulus: u64) -> u64 {
+    (0..DEPTH).fold(v % plaintext_modulus, |y, _| {
+        (y as u128 * y as u128 % plaintext_modulus as u128) as u64
+    })
+}
+
+/// Draws `v` until `v^8 mod t` is neither 0 nor 1, so a decryption that returns zero or one
+/// cannot pass by accident (for t = 100, any `v` sharing a factor with t gives `v^8` = 0).
+fn depth_three_input(rng: &mut impl rand::Rng, plaintext_modulus: u64) -> u64 {
+    loop {
+        let candidate = rng.random_range(2..plaintext_modulus);
+        if depth_three_expected(candidate, plaintext_modulus) > 1 {
+            return candidate;
+        }
+    }
+}
+
+#[cfg(test)]
+mod depth_three_tests {
+    use super::*;
+
+    #[test]
+    fn input_has_a_nontrivial_eighth_power() {
+        let mut rng = rand::rng();
+        for t in [100u64, 1032193] {
+            for _ in 0..200 {
+                let v = depth_three_input(&mut rng, t);
+                assert!(depth_three_expected(v, t) > 1);
+            }
+        }
+        assert_eq!(depth_three_expected(3, 100), 6561 % 100);
+    }
 }
 
 /// Publishes the output ciphertexts and waits for the plaintext.
