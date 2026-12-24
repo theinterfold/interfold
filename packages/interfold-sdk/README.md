@@ -403,7 +403,15 @@ sdk.stopEventPolling();
 
 Committee public keys are emitted as `CommitteePublicKeyChunkPublished` events. Reassemble the
 canonical chunk sequence, check its Keccak hash, and validate the decoded key against the event's
-proven `pkCommitment` before using it for encryption:
+proven `pkCommitment` before using it for encryption.
+
+> **Security:** you MUST validate the assembled key. `CommitteePublicKeyAssembler.add` returns the
+> first candidate that completes. Its chunks match the candidate hash, but that hash comes from the
+> publisher, and any single committee member can publish a key of its own. Only
+> `sdk.validatePublicKeyCommitment(publicKey, pkCommitment)` proves that the key is the one the
+> committee generated. The assembler does not run this check. Never encrypt to a key that fails it.
+> When a key fails the check, keep passing events to `add`: another publisher can still complete the
+> correct key.
 
 ```typescript
 import { hexToBytes } from 'viem'
@@ -432,9 +440,35 @@ await sdk.onInterfoldEvent(
 )
 ```
 
-The assembler tracks at most 128 E3s by default. Pass a positive limit to the constructor if the
-application needs a different memory bound. Evicted incomplete keys can be rebuilt by replaying
-their chunk events.
+The assembler bounds its memory with two limits. Each is a constructor parameter, in this order:
+
+| Limit          | Default                                             | Meaning                                                                                                                                                                                                          |
+| -------------- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tracked E3s    | `DEFAULT_MAX_TRACKED_COMMITTEE_KEYS` (128)          | The least recently used E3 is evicted first.                                                                                                                                                                     |
+| Buffered bytes | `DEFAULT_MAX_BUFFERED_COMMITTEE_KEY_BYTES` (64 MiB) | Bytes of the distinct chunks held in incomplete keys. At least `MAX_COMMITTEE_PUBLIC_KEY_BYTES` (16 MiB). A chunk that many publishers sent with the same bytes counts once. When the buffer is full, see below. |
+
+The assembler keeps one candidate per publisher. It tracks at most as many candidates for an E3 as
+the E3 has committee members: the `nodes` list that every chunk event carries. The limit is not
+configurable. It fits a 19-member l-BFV committee and a 45-member trBFV committee.
+
+Each publisher has its own assembly. Publishers of one E3 that send the same bytes for a chunk of
+the same candidate share one stored copy. Honest publishers all stream the same key, so they cost
+one copy, not one copy each. A publisher that claims a candidate hash but sends other bytes gets its
+own copy and fails its own hash check. It does not change the assemblies of the other publishers.
+
+When the buffer is full, the assembler evicts the least recently used other E3s first. Then it
+evicts assemblies of the same E3 that rank lower than the assembly that needs room. An assembly
+ranks by its support, the number of publishers that chose the same candidate hash. An assembly with
+less support ranks lower. With equal support, an assembly with fewer bytes ranks lower, then an
+assembly that started later. An assembly never evicts one that ranks higher, so a publisher that
+streams fast cannot push out a key that more publishers back. If no room is possible, the assembler
+drops the incoming chunk without marking its candidate invalid. An evicted honest assembly can
+recover, because each later honest publisher streams the whole key. At least one candidate can
+always finish, because the buffer holds at least one complete key.
+
+`bufferedByteLength` reports the bytes currently held. `clear(e3Id)` releases an E3 and makes the
+assembler ignore its later chunks, so other publishers' chunks of the same key are not buffered
+again. Evicted incomplete keys can be rebuilt by replaying their chunk events.
 
 #### Encryption
 
@@ -492,34 +526,64 @@ interface SDKConfig {
 `thresholdBfvParamsPresetName` selects the BFV parameter set used for encryption. It must match the
 on-chain `paramSet` index registered in the Interfold contract:
 
-| Preset name               | On-chain `paramSet` index | Use case                                                                 |
-| ------------------------- | ------------------------- | ------------------------------------------------------------------------ |
-| `'INSECURE_THRESHOLD_64'` | `4`                       | Fast local or testnet work. This preset is not cryptographically secure. |
-| `'SECURE_THRESHOLD_8192'` | `3`                       | Production-equivalent work with degree 8192 and three ciphertext moduli. |
+| Preset name                 | On-chain `paramSet` index | Use case                                                                       |
+| --------------------------- | ------------------------- | ------------------------------------------------------------------------------ |
+| `'INSECURE_THRESHOLD_64'`   | `4`                       | Fast local or testnet trBFV work. This preset is not cryptographically secure. |
+| `'SECURE_THRESHOLD_8192'`   | `3`                       | Production-equivalent work with degree 8192 and three ciphertext moduli.       |
+| `'SECURE_THRESHOLD_16384'`  | `5`                       | l-BFV work with degree 16384 and six ciphertext moduli.                        |
+| `'INSECURE_THRESHOLD_LBFV'` | `6`                       | Fast local or testnet l-BFV work at degree 128. Not cryptographically secure.  |
 
-| Network           | Supported presets                                       |
-| ----------------- | ------------------------------------------------------- |
-| Local development | `'INSECURE_THRESHOLD_64'` and `'SECURE_THRESHOLD_8192'` |
-| Sepolia testnet   | `'INSECURE_THRESHOLD_64'` and `'SECURE_THRESHOLD_8192'` |
-| Ethereum mainnet  | `'SECURE_THRESHOLD_8192'` only                          |
+| Network           | Supported presets                                                                                                 |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------- |
+| Local development | `'INSECURE_THRESHOLD_64'`, `'INSECURE_THRESHOLD_LBFV'`, `'SECURE_THRESHOLD_8192'`, and `'SECURE_THRESHOLD_16384'` |
+| Sepolia testnet   | `'INSECURE_THRESHOLD_64'`, `'INSECURE_THRESHOLD_LBFV'`, `'SECURE_THRESHOLD_8192'`, and `'SECURE_THRESHOLD_16384'` |
+| Ethereum mainnet  | `'SECURE_THRESHOLD_8192'` only                                                                                    |
 
 New requests select `profile` together with `committeeSize`. The SDK can quote and submit
-`ss-insecure-64` and `ss-secure-8192`. For new work, `sync-insecure-64` and `sync-secure-8192`
-select their respective x3 definition at Minimum, Micro, Small and Medium. Degree 64 is for private
-rehearsal. All synchronized requests fail before the SDK contacts RPC.
+`ss-insecure-64`, `ss-secure-8192`, `ss-insecure-lbfv` and `ss-secure-16384`. The two l-BFV profiles
+support the `Minimum`, `Micro`, and `Small` committees. The SDK derives the registry slot and
+protocol/DKG/committee-bound configuration ID; do not supply a separate parameter-set or protocol
+selector. For new work, `sync-insecure-64` and `sync-secure-8192` select their respective x3
+definition at Minimum, Micro, Small and Medium. Degree 64 is for private rehearsal. All synchronized
+requests fail before the SDK contacts RPC.
 
-Use the preset that the target E3 selects. This package includes proof artifacts only for
-`'INSECURE_THRESHOLD_64'`. For secure proof generation, use matching application artifacts such as
-the `@crisp-e3/sdk/secure-8192` entry point, or compile your own artifacts.
+Use the preset that the target E3 selects. This package includes proof artifacts for
+`'INSECURE_THRESHOLD_64'` (trBFV) and for the l-BFV presets `'INSECURE_THRESHOLD_LBFV'` and
+`'SECURE_THRESHOLD_16384'`. For secure-8192 proof generation, use matching application artifacts
+such as the `@crisp-e3/sdk/secure-8192` entry point, or compile your own artifacts.
 
 ### Proving: embedded circuits or your own
 
 `generateProof()`, `encryptNumberAndGenProof()`, and `encryptVectorAndGenProof()` run the
-user-data-encryption (UDE) circuits bundled in this package. Those artifacts are compiled with
-`--preset insecure-64 --committee minimum` (`scripts/compile-circuits.sh`), so they only match
+user-data-encryption (UDE) circuits bundled in this package (`scripts/compile-circuits.sh`). The
+trBFV circuit is compiled with `--preset insecure-64 --committee minimum`, so it only matches
 `'INSECURE_THRESHOLD_64'` and a minimum-size committee. With `'SECURE_THRESHOLD_8192'`,
-`encryptNumberAndGenInputs()` returns N=8192 circuit inputs that the bundled N=64 circuits cannot
-execute.
+`encryptNumberAndGenInputs()` returns N=8192 circuit inputs that the bundled N=64 circuit cannot
+execute. The l-BFV presets use the chunked proof bundle of their own preset.
+
+An l-BFV proof has five public inputs, in this order: `ct0_vk_chain`, `ct1_vk_chain`,
+`pk_commitment`, `ct_commitment`, `k1_commitment`. The two chains bind the verification key of every
+circuit in the proof tree. A verifier MUST compare both, as field elements, to the values that
+`getUserDataEncryptionVkChains(preset)` returns for the bundle it trusts. Without the comparison, a
+proof from any circuit with a matching public-input shape at any level of the tree is accepted.
+
+The verifier MUST also bind the proof to the committee key of the E3 it belongs to. Public input 2
+commits to row 0 of the committee key envelope (`aggregate_pk[0]`), the key that the proof encrypts
+under. It is not the value that `getE3PublicKey(e3Id)` returns: that registry commitment covers the
+whole envelope, all rows and the relinearization key. Use
+`sdk.verifyUserDataEncryptionBinding(proof.publicInputs, committeeKey, pkCommitment)`, where
+`committeeKey` is the E3's assembled key envelope and `pkCommitment` is
+`hexToBytes(await sdk.getE3PublicKey(e3Id))`. It returns `true` only when all of these hold:
+
+1. The envelope hashes to `pkCommitment`. The DKG proof authenticated this commitment, so this
+   covers every row of the key, including row 0.
+2. Public inputs 0 and 1 equal the VK chains of the bundle.
+3. Public input 2 equals `sdk.computeEncryptionKeyCommitment(committeeKey)`, the commitment of row 0
+   of that envelope.
+
+A proof for the key of one E3 fails this check for the key of another E3. The check does not verify
+the proof. Verify the proof with its verification key, and compare public input 3 to
+`computeCiphertextCommitment` of the ciphertext.
 
 For on-chain Honk verification, compile your own UDE, app, and fold circuits for the preset and
 committee your deployment uses, emit the Solidity verifier from them, and feed them the witness from
