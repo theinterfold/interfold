@@ -523,14 +523,17 @@ impl ThresholdKeyshare {
             recovery.schema_version
         );
         let state = self.state.try_get()?;
-        if !self.synchronized_dkg_published(&state.e3_id)
-            && self.canonical_keys.c4_round(&state.e3_id).is_some()
-            && recovery.share_verification_complete.is_some()
-            && matches!(
-                state.state,
-                KeyshareState::AggregatingDecryptionKey(_) | KeyshareState::ReadyForDecryption(_)
-            )
-        {
+        let round = self.canonical_keys.c4_round(&state.e3_id);
+        if let Some(round) = round.filter(|_| {
+            !self.synchronized_dkg_published(&state.e3_id)
+                && recovery.share_verification_complete.is_some()
+                && matches!(
+                    state.state,
+                    KeyshareState::AggregatingDecryptionKey(_)
+                        | KeyshareState::ReadyForDecryption(_)
+                )
+        }) {
+            self.resume_c4_dealer_work(&state, &recovery, &round)?;
             // Reconcile both snapshots against confirmed history before replaying any C4 work.
             // A crash between their writes can leave the old material with the new honest set.
             let ec = recovery.last_ec.unwrap_or(effects_context);

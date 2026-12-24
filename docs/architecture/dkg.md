@@ -367,8 +367,11 @@ Before native dispatch, keyshare flushes the confirmed digest in an exclusive pe
 interrupted start retries with backoff while the request is open, reloading confirmed authority on
 each attempt. Keyshare rechecks its C0 key, sealed generation and dealer plan, received transport
 and original verification dispatch. A proposed member needs all its signed C1–C3 proofs. A reserve
-outside the current H can still record delayed local C1 and ordered C3 rows in empty slots of its
-original plan. The signed C2 root and completed rows stay fixed.
+can finish verifying peers before its own prover finishes. On restart within the original window, it
+reissues the validated dealer plan if it still lacks its signed C2. The prover signs the batch
+before emitting C2. After that, a reserve outside the current H can still record delayed local C1
+and ordered C3 rows in empty slots of its original plan. The signed C2 root and completed rows stay
+fixed.
 
 On confirmation, keyshare and public-key aggregation also read the journal for deliveries that
 preceded local roster confirmation. They recheck candidate shares, recipient proofs and consents

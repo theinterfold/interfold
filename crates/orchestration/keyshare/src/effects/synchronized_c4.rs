@@ -253,6 +253,56 @@ impl ThresholdKeyshare {
         Ok(ready)
     }
 
+    // Peer verification can finish before the reserve's prover emits its signed batch.
+    // Once C2 arrives the batch has finished; delayed C1/C3 events fill their original slots.
+    pub(super) fn resume_c4_dealer_work(
+        &self,
+        state: &ThresholdKeyshareState,
+        recovery: &ThresholdKeyshareRecoveryState,
+        round: &C4Round,
+    ) -> Result<()> {
+        let KeyshareState::AggregatingDecryptionKey(current) = &state.state else {
+            return Ok(());
+        };
+        if current.signed_sk_share_computation_proof.is_some()
+            || state.dkg_roster_fixed
+            || state.expelled_parties.contains(&state.party_id)
+            || round.retired.contains(&state.party_id)
+        {
+            return Ok(());
+        }
+        self.ready_c4(state, recovery)?;
+        let selected = recovery
+            .ciphernode_selected
+            .as_ref()
+            .context("missing selection")?;
+        let pending = self.c4_dealer_plan(recovery, selected)?;
+        ensure!(
+            current.pk_share == pending.full_share.pk_share
+                && current.own_sk_share_raw == pending.own_sk_share_raw
+                && current.sk_bfv == self.bfv_key.as_ref().context("missing C0 key")?.sk_bfv,
+            "retained generation changed"
+        );
+        self.c4_window(state, round.proposal.deadline)?;
+        let (plan, ec) = pending.clone().into_components();
+        self.bus.publish(plan, ec)
+    }
+
+    fn c4_dealer_plan(
+        &self,
+        recovery: &ThresholdKeyshareRecoveryState,
+        selected: &CiphernodeSelected,
+    ) -> Result<&TypedEvent<ThresholdSharePending>> {
+        let material = recovery.synchronized.as_ref().context("lost generation")?;
+        let pending = self
+            .recovery_payloads
+            .pending()
+            .context("missing dealer plan")?;
+        material.validate(selected, self.interfold_address, &self.cipher)?;
+        material.validate_pending(selected, pending, &self.cipher)?;
+        Ok(pending)
+    }
+
     /// Reconstruct the original sealed local contribution after native C4 has consumed
     /// AggregatingDecryptionKey. Never derive new randomness from a successor roster.
     fn c4_inputs(
@@ -282,13 +332,7 @@ impl ThresholdKeyshare {
                     .is_some_and(|seen| proposal.dealers.iter().all(|v| seen.contains(v)))),
             "missing dispatch or reciprocal versioned Ready"
         );
-        let material = recovery.synchronized.as_ref().context("lost generation")?;
-        let pending = self
-            .recovery_payloads
-            .pending()
-            .context("missing dealer plan")?;
-        material.validate(selected, self.interfold_address, &self.cipher)?;
-        material.validate_pending(selected, pending, &self.cipher)?;
+        let pending = self.c4_dealer_plan(&recovery, selected)?;
         let key = self.bfv_key.as_ref().context("missing C0 key")?;
         let transport = &recovery
             .encryption_keys

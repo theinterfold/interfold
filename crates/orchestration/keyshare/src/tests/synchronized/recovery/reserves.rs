@@ -634,11 +634,7 @@ async fn c4_reserve_combines_expulsion_with_a_local_stall_after_grace() -> Resul
     let keys = &authority.keys;
     let (bus, history) = test_bus();
     let store = DataStore::from_in_mem(&e3_data::InMemStore::new(false).start());
-    let rt = reserve_runtime(ZkProver::new(&e3_zk_prover::ZkBackend::new(
-        e3_zk_prover::BBPath::Custom(dir.path().join("unused")),
-        dir.path().join("empty"),
-        dir.path().join("work"),
-    )));
+    let rt = reserve_runtime(unused_prover(dir.path()));
     let node = Node::from_store(
         store,
         bus,
@@ -716,6 +712,93 @@ async fn c4_reserve_combines_expulsion_with_a_local_stall_after_grace() -> Resul
         actor.send(ApproveC4(expected.clone())).await??;
     }
     node.stop().await
+}
+
+#[actix::test]
+async fn c4_reserve_reopens_during_local_dealer_proving() -> Result<()> {
+    let _exclusive = DISK_RECOVERY.lock().await;
+    let dir = tempfile::tempdir()?;
+    let mut setup =
+        Setup::with_ciphers(vec![cipher(0).await?, cipher(1).await?, cipher(2).await?]).await?;
+    let authority = Authority::new(&setup, None, dir.path()).await?;
+    setup.frozen_dkg_deadline = Some(authority.deadline);
+    let inputs = artifacts(&mut setup, None).await?;
+    let owner = 2;
+    let id = &setup.selected[owner].e3_id;
+    let node = Node::open(dir.path(), owner, &setup, Some(&inputs)).await?;
+    let expected = ready(&node, owner, &inputs, id).await?;
+
+    // Keep the verified incoming batch, but checkpoint before our prover emits any signed rows.
+    let repo = node.repositories.threshold_keyshare(id);
+    let mut state = repo.read().await?.context("missing dealer state")?;
+    let KeyshareState::AggregatingDecryptionKey(current) = &mut state.state else {
+        anyhow::bail!("already started C4");
+    };
+    current.signed_pk_generation_proof = None;
+    current.signed_sk_share_computation_proof = None;
+    current.signed_sk_share_encryption_proofs.clear();
+    repo.write_sync(&state).await?;
+    let mut root = node.root(id).await?;
+    ensure!(root.share_verification_complete.is_some());
+    root.dkg_ready = None;
+    root.ready_by_party.remove(&(owner as u64));
+    node.repositories
+        .threshold_keyshare_recovery(id)
+        .write_sync(&root)
+        .await?;
+    stop(vec![node]).await?;
+
+    let first = C4Proposal {
+        parent: B256::ZERO,
+        deadline: authority.deadline,
+        dealers: signed_roster(&setup, &[0, 1].into())?.dealers,
+    };
+    let keys = &authority.keys;
+    let digest = keys.c4_approval_digest(id, &first)?;
+    keys.remember_c4_round(
+        id.clone(),
+        Address::repeat_byte(4),
+        first,
+        digest,
+        now_unix_secs(),
+    )?;
+    let rt = reserve_runtime(unused_prover(dir.path()));
+    let reopen = || async {
+        let (bus, history) = test_bus();
+        let store = DataStore::from_sled_store(&SledStore::new(&bus, &dir.path().to_owned())?);
+        Node::restore(store, bus, history, owner, &setup, Some((keys, &rt))).await
+    };
+    let node = reopen().await?;
+    let plan = node.bus.wait_for(EventType::ThresholdSharePending);
+    node.enable(70).await?;
+    let event = actix::clock::timeout(Duration::from_secs(5), plan)
+        .await
+        .context("confirmed C4 stranded the reserve's dealer plan")??;
+    let InterfoldEventData::ThresholdSharePending(pending) = event.into_data() else {
+        anyhow::bail!("missing dealer work");
+    };
+    ensure!(bincode::serialize(&pending)? == bincode::serialize(&setup.pending[owner])?);
+    ensure!(node.root(id).await?.dkg_ready.is_none());
+    node.actor
+        .send(keyshare_event(
+            DkgProofSigned {
+                e3_id: id.clone(),
+                party_id: owner as u64,
+                signed_proof: setup.c2[&(owner as u64)].clone(),
+            },
+            71,
+            EventSource::Local,
+        ))
+        .await?;
+    ensure!(node.root(id).await?.dkg_ready.as_ref() == Some(&expected));
+    stop(vec![node]).await?;
+
+    // Signed C2 means the batch finished. Reannounce Ready without starting another batch.
+    let node = reopen().await?;
+    node.enable(72).await?;
+    ensure!(matches!(next_event(&node.history).await?.into_data(),
+        InterfoldEventData::DkgCoordination(ready) if ready == expected));
+    stop(vec![node]).await
 }
 
 // The same actor dispatch and causation as the live C2/C3 path. In the proof campaign every
@@ -1730,11 +1813,7 @@ async fn exercise_reserves(real: bool, mined: bool) -> Result<()> {
                 serde_json::to_vec(&serde_json::json!({"DkgAggregatorVerifier":mock}))?,
             )?;
         }
-        ZkProver::new(&e3_zk_prover::ZkBackend::new(
-            e3_zk_prover::BBPath::Custom(dir.join("unused")),
-            dir.join("empty"),
-            dir.join("work"),
-        ))
+        unused_prover(dir)
     };
     let chain = if mined {
         Some(Chain::start().await?)
@@ -1755,6 +1834,14 @@ async fn exercise_reserves(real: bool, mined: bool) -> Result<()> {
     let result = Box::pin(replace(setup, authority, rt, real, dir)).await;
     drop(work);
     result
+}
+
+fn unused_prover(dir: &Path) -> ZkProver {
+    ZkProver::new(&e3_zk_prover::ZkBackend::new(
+        e3_zk_prover::BBPath::Custom(dir.join("unused")),
+        dir.join("empty"),
+        dir.join("work"),
+    ))
 }
 
 fn reserve_runtime(prover: ZkProver) -> DecryptionRuntime {
