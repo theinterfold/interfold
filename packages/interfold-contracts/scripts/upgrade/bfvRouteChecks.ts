@@ -3,6 +3,7 @@ import { ethers as ethersLib } from "ethers";
 
 import type { BfvVerifierRouteDeployment } from "../protocol/types";
 import {
+  type ActiveBfvConfig,
   activeBfvConfigForChain,
   bfvConfigsForChain,
   bfvDecExpectedPublicInputsLen,
@@ -49,12 +50,15 @@ export interface InstalledBfvRoutes {
   registry: string;
 }
 
-/** Check the recorded matrix before looking up any deployed contracts. */
+/**
+ * Check the recorded matrix before looking up any deployed contracts. `configs` defaults to the
+ * release matrix of `chainId`.
+ */
 export function checkedBfvRouteConfigs(
   chainId: number,
   records: BfvVerifierRouteDeployment[],
+  configs: readonly ActiveBfvConfig[] = bfvConfigsForChain(chainId),
 ) {
-  const configs = bfvConfigsForChain(chainId);
   if (records.length !== configs.length) {
     throw new Error(
       `Expected ${configs.length} BFV routes, got ${records.length}`,

@@ -56,8 +56,10 @@ presets=(insecure-64)
 source_circuits="$ROOT_DIR/dist/circuits"
 if [[ "${FULL_PROOF_AGGREGATION:-false}" == "true" ]]; then
   presets+=(secure-8192)
-  # Compatible pulls validate the published SS catalogue, including on SS-only releases.
-  (cd "$ROOT_DIR" && pnpm store:circuits pull --compatible)
+  # Compatible pulls validate the published SS catalogue, including on SS-only releases. A checkout
+  # that changes the VK catalogue has no published archive yet, so it builds the integration pairs.
+  # insecure-64 is built last, so `circuits/bin` holds the pair that the verifier check reads.
+  "$ROOT_DIR/scripts/circuits/pull-or-build.sh" secure-8192 insecure-64
   (cd "$ROOT_DIR" && pnpm build:circuits \
     --preset insecure-64 \
     --committee minimum \
@@ -68,7 +70,7 @@ if [[ "${FULL_PROOF_AGGREGATION:-false}" == "true" ]]; then
   # freshly-built circuits' recursive VKs. Fails loudly on drift instead of
   # silently rewriting committed contracts mid-test. If this errors, run
   # `pnpm generate:verifiers --write` and commit the diff.
-  (cd "$ROOT_DIR" && pnpm generate:verifiers --check --no-compile --no-clean-targets)
+  (cd "$ROOT_DIR" && pnpm check:verifiers --no-compile --no-clean-targets)
 else
   # Skipping aggregation changes execution, not installation: the node still checks a complete pair.
   # Let the builder reuse a source-matched pair without rebuilding over the checkout's dist tree.

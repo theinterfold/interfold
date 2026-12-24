@@ -24,6 +24,7 @@ import {
   requireV19RegistryUpgrade,
   resolveOpenVmCrisp,
 } from "../../scripts/upgrade/v19Cutover";
+import { bfvConfigsForChain, isLbfvParamSet } from "../../scripts/utils";
 import {
   Interfold__factory as InterfoldFactory,
   NodeReleaseRegistry__factory as NodeReleaseRegistryFactory,
@@ -83,18 +84,21 @@ describe("v0.19 cutover", function () {
       ),
     );
     const records = deployment.bfvVerifierRoutes!;
-    const configs = checkedBfvRouteConfigs(deployment.chainId, records);
+    // The recorded Sepolia deployment predates the l-BFV routes, so check it against the
+    // trBFV routes of the matrix.
+    const v19Routes = bfvConfigsForChain(deployment.chainId).filter(
+      (config) => !isLbfvParamSet(config.paramSet),
+    );
+    const check = () =>
+      checkedBfvRouteConfigs(deployment.chainId, records, v19Routes);
+    const configs = check();
     const medium = configs.findIndex((config) => config.committee === "medium");
     expect(records[medium].committeeSize).to.equal(3);
     records[medium].committeeSize = 2;
-    expect(() => checkedBfvRouteConfigs(deployment.chainId, records)).to.throw(
-      /does not match/,
-    );
+    expect(check).to.throw(/does not match/);
     records[medium].committeeSize = 3;
     records[0].committee = "large";
-    expect(() => checkedBfvRouteConfigs(deployment.chainId, records)).to.throw(
-      /does not match/,
-    );
+    expect(check).to.throw(/does not match/);
   });
 
   it("orders the batch: upgrade first, register before bind, release policy last", function () {

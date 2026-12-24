@@ -1242,6 +1242,7 @@ dependencies = [
 name = "e3-zk-config"
 version = "0.20.0"
 dependencies = [
+ "anyhow",
  "ark-bn254 0.5.0",
  "ark-ff 0.5.0",
  "e3-committee",
