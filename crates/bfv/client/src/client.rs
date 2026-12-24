@@ -4,16 +4,49 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, ensure, Result};
 use e3_fhe_params::{try_build_bfv_params_arc, BfvParamSet, BfvPreset};
 use e3_zk_witness::threshold::user_data_encryption::{
     encrypt_and_prepare, public_key_on_protocol_crs, UserDataEncryptionCircuitData,
 };
+use e3_zk_witness::threshold::user_data_encryption_chunked::Inputs as ChunkedUserDataEncryptionInputs;
 use fhe::bfv::{BfvParameters, Ciphertext, Encoding, Plaintext, PublicKey, SecretKey};
 use fhe::Error as FheError;
 use fhe_traits::{DeserializeParametrized, FheEncoder, FheEncrypter, Serialize};
 use rand::rng;
 use std::sync::Arc;
+
+/// The preset of a committee key with these parameters. An l-BFV committee publishes its key as an
+/// envelope, which names the l-BFV path; the parameters alone resolve to the trBFV label.
+fn key_preset(
+    public_key: &[u8],
+    degree: usize,
+    plaintext_modulus: u64,
+    moduli: &[u64],
+) -> Option<BfvPreset> {
+    let preset = BfvPreset::from_threshold_parameters(degree, plaintext_modulus, moduli)?;
+    if crate::is_lbfv_key_envelope(public_key) {
+        preset.lbfv_label()
+    } else {
+        Some(preset)
+    }
+}
+
+fn decode_public_key(
+    public_key: &[u8],
+    params: &Arc<BfvParameters>,
+    preset: Option<BfvPreset>,
+) -> Result<PublicKey> {
+    let public_key = if crate::is_lbfv_key_envelope(public_key) {
+        let preset = preset
+            .ok_or_else(|| anyhow!("Unsupported BFV parameters for an l-BFV key envelope"))?;
+        crate::lbfv_key_envelope_encryption_key(public_key, preset)?
+    } else {
+        public_key.to_vec()
+    };
+    PublicKey::from_bytes(&public_key, params)
+        .map_err(|error| anyhow!("Error deserializing public key: {error}"))
+}
 
 fn build_client_params(
     degree: usize,
@@ -27,9 +60,12 @@ fn build_client_params(
 
 /// Encrypt some data using BFV homomorphic encryption
 ///
+/// This function does not authenticate `public_key`. Before you encrypt, validate the key
+/// against the on-chain commitment with `validate_pk_commitment`.
+///
 /// # Arguments
 /// * `data` - The value to encrypt (Generic type T)
-/// * `public_key` - Serialized BFV public key bytes
+/// * `public_key` - Serialized BFV public key bytes or l-BFV key envelope
 /// # `degree` - Polynomial degree for BFV parameters
 /// # `plaintext_modulus` - Plaintext modulus for BFV parameters
 /// * `moduli` - Vector of moduli for BFV parameters
@@ -55,8 +91,8 @@ where
 {
     let params = build_client_params(degree, plaintext_modulus, moduli, None)?;
 
-    let pk = PublicKey::from_bytes(&public_key, &params)
-        .map_err(|e| anyhow!("Error deserializing public key:{e}"))?;
+    let preset = key_preset(&public_key, degree, plaintext_modulus, moduli);
+    let pk = decode_public_key(&public_key, &params, preset)?;
 
     let pt = Plaintext::try_encode(&data, Encoding::poly(), &params)
         .map_err(|e: FheError| anyhow!("Error encoding plaintext: {e}"))?;
@@ -78,9 +114,13 @@ pub struct VerifiableEncryptionResult {
 /// Verifiably encrypt some data using BFV homomorphic encryption and generate circuit inputs
 /// to pass into Greco to prove the validity of the ciphertext
 ///
+/// This function does not authenticate `public_key`. Before you encrypt, validate the key
+/// against the on-chain commitment with `validate_pk_commitment`. The key format selects the
+/// witness: a plain key gets the trBFV witness, an l-BFV key envelope gets the chunked witness.
+///
 /// # Arguments
 /// * `data` - The value to encrypt (Generic type T)
-/// * `public_key` - Serialized BFV public key bytes
+/// * `public_key` - Serialized BFV public key bytes or l-BFV key envelope
 /// # `degree` - Polynomial degree for BFV parameters
 /// # `plaintext_modulus` - Plaintext modulus for BFV parameters
 /// * `moduli` - Vector of moduli for BFV parameters
@@ -104,14 +144,13 @@ pub fn bfv_verifiable_encrypt<T>(
 where
     Plaintext: for<'a> FheEncoder<&'a T, Error = FheError>,
 {
-    let preset = BfvPreset::from_threshold_parameters(degree, plaintext_modulus, &moduli)
-        .ok_or_else(|| {
-            anyhow!(
-                "Unsupported BFV threshold parameters for verifiable encryption: degree={degree}, \
+    let preset = key_preset(&public_key, degree, plaintext_modulus, &moduli).ok_or_else(|| {
+        anyhow!(
+            "Unsupported BFV threshold parameters for verifiable encryption: degree={degree}, \
                  plaintext_modulus={plaintext_modulus}, moduli_count={}",
-                moduli.len()
-            )
-        })?;
+            moduli.len()
+        )
+    })?;
     let preset_parameters = BfvParamSet::from(preset);
     let params = build_client_params(
         degree,
@@ -120,23 +159,45 @@ where
         preset_parameters.error1_variance,
     )?;
 
-    let pk = PublicKey::from_bytes(&public_key, &params)
-        .map_err(|e| anyhow!("Error deserializing public key: {}", e))?;
+    // The key format selects the witness. `key_preset` gives a plain key its trBFV label, so a
+    // plain key on the l-BFV path belongs to a preset without trBFV circuits (secure-16384).
+    let lbfv_key = crate::is_lbfv_key_envelope(&public_key);
+    ensure!(
+        lbfv_key || !e3_fhe_params::is_lbfv_path(preset),
+        "A {preset:?} committee key must be an l-BFV key envelope"
+    );
+    let pk = decode_public_key(&public_key, &params, Some(preset))?;
 
     let plaintext = Plaintext::try_encode(&data, Encoding::poly(), &params)
         .map_err(|e: FheError| anyhow!("Error encoding plaintext: {}", e))?;
 
-    let config = e3_zk_config::threshold::user_data_encryption::Configs::new(&params)?;
-    let (ciphertext, inputs) = encrypt_and_prepare(
-        &config,
-        &UserDataEncryptionCircuitData {
-            public_key: pk,
-            plaintext,
-        },
-    )?;
-
-    let encrypted_data = ciphertext.to_bytes();
-    let circuit_inputs = inputs.to_json().to_string();
+    // The trBFV path proves user encryption with `user_data_encryption`'s ct0/ct1; the l-BFV path
+    // with the chunked ct0/ct1 pipeline, which takes its own witness.
+    let (encrypted_data, circuit_inputs) = if lbfv_key {
+        let config = e3_zk_config::threshold::user_data_encryption_chunked::Configs::new(&params)?;
+        let (ciphertext, intermediates) =
+            pk.try_encrypt_with_intermediates(&plaintext, &mut rng())?;
+        let inputs = ChunkedUserDataEncryptionInputs::compute(
+            &config,
+            &UserDataEncryptionCircuitData {
+                public_key: pk,
+                plaintext,
+            },
+            &ciphertext,
+            &intermediates,
+        )?;
+        (ciphertext.to_bytes(), inputs.to_json().to_string())
+    } else {
+        let config = e3_zk_config::threshold::user_data_encryption::Configs::new(&params)?;
+        let (ciphertext, inputs) = encrypt_and_prepare(
+            &config,
+            &UserDataEncryptionCircuitData {
+                public_key: pk,
+                plaintext,
+            },
+        )?;
+        (ciphertext.to_bytes(), inputs.to_json().to_string())
+    };
 
     Ok(VerifiableEncryptionResult {
         encrypted_data,
@@ -178,6 +239,13 @@ pub fn compute_pk_commitment(
 ) -> Result<[u8; 32]> {
     use e3_zk_witness::threshold::user_data_encryption::compute_public_key_commitment;
 
+    if crate::is_lbfv_key_envelope(&public_key) {
+        let preset = key_preset(&public_key, degree, plaintext_modulus, &moduli)
+            .ok_or_else(|| anyhow!("Unsupported BFV parameters for an l-BFV key envelope"))?;
+        return Ok(crate::inspect_lbfv_key_envelope(&public_key, preset)?
+            .0
+            .envelope);
+    }
     let params = build_client_params(degree, plaintext_modulus, &moduli, None)?;
 
     let public_key = PublicKey::from_bytes(&public_key, &params)
@@ -187,6 +255,30 @@ pub fn compute_pk_commitment(
         .map_err(|e| anyhow!("Error computing public key commitment: {}", e))?;
 
     Ok(commitment)
+}
+
+/// Compute the commitment of the key that a user-data encryption proof encrypts under.
+///
+/// The proof outputs this value as its public-key commitment. For a plain BFV key it is
+/// [`compute_pk_commitment`]. For an l-BFV key envelope it commits to the component-0 encryption
+/// key, which is row 0 of the committee public key. [`compute_pk_commitment`] of an envelope is a
+/// different value: it commits to every row of the key and to the relinearization key.
+///
+/// A verifier that checks the proof for one E3 must first authenticate the envelope with
+/// [`validate_pk_commitment`], then compare this value with the proof's public-key commitment.
+pub fn compute_encryption_key_commitment(
+    public_key: Vec<u8>,
+    degree: usize,
+    plaintext_modulus: u64,
+    moduli: Vec<u64>,
+) -> Result<[u8; 32]> {
+    if crate::is_lbfv_key_envelope(&public_key) {
+        let preset = key_preset(&public_key, degree, plaintext_modulus, &moduli)
+            .ok_or_else(|| anyhow!("Unsupported BFV parameters for an l-BFV key envelope"))?;
+        let encryption_key = crate::lbfv_key_envelope_encryption_key(&public_key, preset)?;
+        return compute_pk_commitment(encryption_key, degree, plaintext_modulus, moduli);
+    }
+    compute_pk_commitment(public_key, degree, plaintext_modulus, moduli)
 }
 
 /// Validate client-consumed BFV public-key bytes against the on-chain
@@ -206,6 +298,12 @@ pub fn validate_pk_commitment(
 ) -> Result<()> {
     use e3_zk_witness::threshold::user_data_encryption::compute_public_key_commitment;
 
+    if crate::is_lbfv_key_envelope(public_key) {
+        let preset = key_preset(public_key, degree, plaintext_modulus, &moduli)
+            .ok_or_else(|| anyhow!("Unsupported BFV parameters for an l-BFV key envelope"))?;
+        crate::validate_lbfv_key_envelope(public_key, expected_commitment, preset)?;
+        return Ok(());
+    }
     let params = build_client_params(degree, plaintext_modulus, &moduli, None)?;
     let decoded = PublicKey::from_bytes(public_key, &params)
         .map_err(|e| anyhow!("Error deserializing public key: {e}"))?;
@@ -306,6 +404,7 @@ mod tests {
     use e3_fhe_params::DEFAULT_BFV_PRESET;
     use e3_fhe_params::{build_bfv_params_from_set_arc, BfvParamSet};
     use fhe_traits::FheDecoder;
+    use serde_json::Value;
 
     use super::*;
 
@@ -347,6 +446,242 @@ mod tests {
         assert!(error
             .to_string()
             .contains("Unsupported BFV threshold parameters"));
+    }
+
+    /// For parameters that exist as both a trBFV and an l-BFV preset, the key's format picks the
+    /// witness: a plain key gets the trBFV witness, an l-BFV key envelope gets the chunked witness.
+    #[test]
+    fn verifiable_encryption_witness_follows_the_key_format() -> Result<()> {
+        let parameters = BfvParamSet::from(BfvPreset::InsecureThreshold);
+        let encrypt = |public_key: Vec<u8>| -> Result<Value> {
+            let result = bfv_verifiable_encrypt(
+                [1_u64],
+                public_key,
+                parameters.degree,
+                parameters.plaintext_modulus,
+                parameters.moduli.to_vec(),
+            )?;
+            Ok(serde_json::from_str(&result.circuit_inputs)?)
+        };
+
+        let plain_key = generate_public_key(
+            parameters.degree,
+            parameters.plaintext_modulus,
+            parameters.moduli.to_vec(),
+        )?;
+        let trbfv = encrypt(plain_key)?;
+        assert!(trbfv.get("r").is_some() && trbfv.get("r1is").is_none());
+
+        let lbfv = encrypt(crate::lbfv_key_envelope::tests::envelope()?)?;
+        assert!(lbfv.get("r1is").is_some() && lbfv.get("r").is_none());
+        Ok(())
+    }
+
+    /// The l-BFV wrapper proof outputs `commit([ct0_commitment, ct1_commitment])` as public input 3,
+    /// over the component commitments of the chunked witness. A verifier compares it with
+    /// `compute_ct_commitment` of the ciphertext, so both must commit to the same components at the
+    /// same bit width.
+    #[test]
+    fn lbfv_ciphertext_commitment_matches_the_chunked_witness() -> Result<()> {
+        use e3_zk_witness::commitments::{
+            ciphertext_component_commitment, compute_ciphertext_commitment,
+        };
+        use e3_zk_witness::threshold::user_data_encryption::bfv_ciphertext_to_greco;
+
+        let parameters = BfvParamSet::from(BfvPreset::InsecureThreshold);
+        let result = bfv_verifiable_encrypt(
+            [1_u64, 2],
+            crate::lbfv_key_envelope::tests::envelope()?,
+            parameters.degree,
+            parameters.plaintext_modulus,
+            parameters.moduli.to_vec(),
+        )?;
+        let inputs: Value = serde_json::from_str(&result.circuit_inputs)?;
+        assert!(inputs.get("r1is").is_some(), "expected the chunked witness");
+
+        let params = build_client_params(
+            parameters.degree,
+            parameters.plaintext_modulus,
+            parameters.moduli,
+            None,
+        )?;
+        let ciphertext = Ciphertext::from_bytes(&result.encrypted_data, &params)?;
+        let (ct0is, ct1is) = bfv_ciphertext_to_greco(&params, &ciphertext)?;
+        let bit = e3_fhe_params::utils::compute_modulus_bit(&params);
+        for (name, component) in [("ct0_commitment", &ct0is), ("ct1_commitment", &ct1is)] {
+            assert_eq!(
+                inputs[name].as_str(),
+                Some(
+                    ciphertext_component_commitment(component, bit)
+                        .to_string()
+                        .as_str()
+                ),
+                "{name}"
+            );
+        }
+
+        let mut expected = [0u8; 32];
+        let bytes = compute_ciphertext_commitment(&ct0is, &ct1is, bit)
+            .to_bytes_be()
+            .1;
+        expected[32 - bytes.len()..].copy_from_slice(&bytes);
+        assert_eq!(
+            compute_ct_commitment(
+                result.encrypted_data,
+                parameters.degree,
+                parameters.plaintext_modulus,
+                parameters.moduli.to_vec(),
+            )?,
+            expected
+        );
+        Ok(())
+    }
+
+    /// secure-16384 has only l-BFV circuits: a plain key gets no witness at all, because the
+    /// chunked witness of a plain key would not match its key format.
+    #[test]
+    fn verifiable_encryption_rejects_a_plain_key_on_an_lbfv_only_preset() -> Result<()> {
+        let parameters = BfvParamSet::from(BfvPreset::SecureThreshold16384);
+        let plain_key = generate_public_key(
+            parameters.degree,
+            parameters.plaintext_modulus,
+            parameters.moduli.to_vec(),
+        )?;
+        let error = bfv_verifiable_encrypt(
+            [1_u64],
+            plain_key,
+            parameters.degree,
+            parameters.plaintext_modulus,
+            parameters.moduli.to_vec(),
+        )
+        .expect_err("a plain secure-16384 key has no trBFV circuit");
+        assert!(
+            error.to_string().contains("must be an l-BFV key envelope"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn envelope_keys_encrypt_and_commit_like_the_proof_commitment() -> Result<()> {
+        let parameters = BfvParamSet::from(BfvPreset::InsecureThreshold);
+        let moduli = parameters.moduli.to_vec();
+        let envelope = crate::lbfv_key_envelope::tests::envelope()?;
+
+        bfv_encrypt(
+            [1_u64],
+            envelope.clone(),
+            parameters.degree,
+            parameters.plaintext_modulus,
+            &moduli,
+        )?;
+
+        let commitment = compute_pk_commitment(
+            envelope.clone(),
+            parameters.degree,
+            parameters.plaintext_modulus,
+            moduli.clone(),
+        )?;
+        let (expected, _, _) =
+            crate::inspect_lbfv_key_envelope(&envelope, BfvPreset::InsecureThresholdLbfv)?;
+        assert_eq!(commitment, expected.envelope);
+
+        validate_pk_commitment(
+            &envelope,
+            commitment,
+            parameters.degree,
+            parameters.plaintext_modulus,
+            moduli.clone(),
+        )?;
+        assert!(validate_pk_commitment(
+            &envelope,
+            [0x55; 32],
+            parameters.degree,
+            parameters.plaintext_modulus,
+            moduli,
+        )
+        .is_err());
+        Ok(())
+    }
+
+    /// The commitment a verifier compares with a user-data proof is row 0 of the E3's own envelope.
+    /// It differs between two committees, and from the whole-envelope commitment that the registry
+    /// stores.
+    #[test]
+    fn encryption_key_commitment_is_the_proof_commitment_of_row_zero() -> Result<()> {
+        use e3_zk_config::threshold::user_data_encryption_chunked::Configs;
+        use e3_zk_witness::commitments::compute_pk_aggregation_commitment;
+
+        let parameters = BfvParamSet::from(BfvPreset::InsecureThreshold);
+        let moduli = parameters.moduli.to_vec();
+        let client_params = build_client_params(
+            parameters.degree,
+            parameters.plaintext_modulus,
+            &moduli,
+            parameters.error1_variance,
+        )?;
+        let config = Configs::new(&client_params)?;
+
+        // The public-key commitment that the chunked user-data proof outputs for an encryption.
+        let proof_commitment = |envelope: &[u8]| -> Result<[u8; 32]> {
+            let encryption_key = crate::lbfv_key_envelope_encryption_key(
+                envelope,
+                BfvPreset::InsecureThresholdLbfv,
+            )?;
+            let public_key = PublicKey::from_bytes(&encryption_key, &client_params)?;
+            let plaintext = Plaintext::try_encode(&[1_u64], Encoding::poly(), &client_params)?;
+            let (ciphertext, intermediates) =
+                public_key.try_encrypt_with_intermediates(&plaintext, &mut rng())?;
+            let inputs = ChunkedUserDataEncryptionInputs::compute(
+                &config,
+                &UserDataEncryptionCircuitData {
+                    public_key,
+                    plaintext,
+                },
+                &ciphertext,
+                &intermediates,
+            )?;
+            let bytes =
+                compute_pk_aggregation_commitment(&inputs.pk0is, &inputs.pk1is, config.bits.pk_bit)
+                    .to_bytes_be()
+                    .1;
+            let mut commitment = [0_u8; 32];
+            commitment[32 - bytes.len()..].copy_from_slice(&bytes);
+            Ok(commitment)
+        };
+        let row_zero = |envelope: &[u8]| {
+            compute_encryption_key_commitment(
+                envelope.to_vec(),
+                parameters.degree,
+                parameters.plaintext_modulus,
+                moduli.clone(),
+            )
+        };
+        let whole = |envelope: &[u8]| {
+            compute_pk_commitment(
+                envelope.to_vec(),
+                parameters.degree,
+                parameters.plaintext_modulus,
+                moduli.clone(),
+            )
+        };
+
+        let envelope_a = crate::lbfv_key_envelope::tests::envelope()?;
+        let envelope_b = crate::lbfv_key_envelope::tests::envelope()?;
+
+        assert_eq!(row_zero(&envelope_a)?, proof_commitment(&envelope_a)?);
+        assert_eq!(row_zero(&envelope_b)?, proof_commitment(&envelope_b)?);
+        assert_ne!(row_zero(&envelope_a)?, row_zero(&envelope_b)?);
+        assert_ne!(row_zero(&envelope_a)?, whole(&envelope_a)?);
+
+        // A plain key has no rows: both commitments are the same value.
+        let plain_key = generate_public_key(
+            parameters.degree,
+            parameters.plaintext_modulus,
+            moduli.clone(),
+        )?;
+        assert_eq!(row_zero(&plain_key)?, whole(&plain_key)?);
+        Ok(())
     }
 
     #[test]

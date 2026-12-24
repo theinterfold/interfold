@@ -999,6 +999,79 @@ fn derived_public_randomness_matches_the_committed_lbfv_row_commitments() {
     }
 }
 
+/// Known-answer test for the secure-16384 CRS and URS rows. The Noir circuits open these rows
+/// against `LBFV_*_ROW_COMMITMENTS` with the bit width `PK_AGGREGATION_BIT_PK`, and secure-16384
+/// has no end-to-end run. This test derives the rows straight from the pinned seeds, hashes the
+/// first and last row of each with the Rust mirror of the in-circuit `DS_PK_AGGREGATION` hash at
+/// the bit width the circuit configuration pins, and requires the committed Noir constants.
+#[test]
+fn secure_16384_row_commitments_match_the_in_circuit_hash_of_the_seeded_rows() {
+    use e3_fhe_params::{lbfv_crs_seed, lbfv_urs_seed};
+    use e3_polynomial::CrtPolynomial;
+    use e3_polynomial_fhe::FromFhePolynomial;
+    use e3_zk_witness::commitments::compute_pk_aggregation_component_commitment;
+    use fhe::bfv::CommonRandomPolyVec;
+
+    let preset = BfvPreset::SecureThreshold16384;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let configs = root.join("circuits/lib/src/configs/secure_16384");
+    let threshold =
+        configuration::declarations(&fs::read_to_string(configs.join("threshold.nr")).unwrap());
+    let bit: u32 = threshold["PK_AGGREGATION_BIT_PK"]
+        .split(['=', ';'])
+        .nth(1)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let params = PresetMaterial::new(preset).unwrap().threshold;
+    assert_eq!(
+        bit,
+        e3_fhe_params::utils::compute_modulus_bit(&params),
+        "the circuit's row bit width must be the parameters' modulus bit width"
+    );
+
+    let committed =
+        configuration::declarations(&fs::read_to_string(configs.join("lbfv/mod.nr")).unwrap());
+    let committed_rows = |name: &str| -> Vec<String> {
+        committed[name]
+            .split_once('=')
+            .unwrap()
+            .1
+            .trim_end_matches(';')
+            .trim()
+            .trim_matches(['[', ']'])
+            .split(',')
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+            .collect()
+    };
+    for (name, seed) in [
+        ("LBFV_CRS_ROW_COMMITMENTS", lbfv_crs_seed(preset).unwrap()),
+        ("LBFV_URS_ROW_COMMITMENTS", lbfv_urs_seed(preset).unwrap()),
+    ] {
+        let expected = committed_rows(name);
+        let polys = CommonRandomPolyVec::from_seed(&params, seed)
+            .unwrap()
+            .to_polys();
+        assert_eq!(
+            polys.len(),
+            expected.len(),
+            "{name}: one commitment per row"
+        );
+        for index in [0, polys.len() - 1] {
+            let mut row = CrtPolynomial::from_fhe_polynomial(&polys[index]);
+            row.reverse();
+            row.center(params.moduli()).unwrap();
+            assert_eq!(
+                compute_pk_aggregation_component_commitment(&row, bit).to_string(),
+                expected[index],
+                "{name}[{index}] differs from the hash of the seeded row"
+            );
+        }
+    }
+}
+
 #[test]
 fn shared_operation_material_serves_bounds_and_protocol_renderers() {
     let temp = tempfile::tempdir().unwrap();
