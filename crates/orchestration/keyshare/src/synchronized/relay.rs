@@ -4,7 +4,7 @@
 //! journal and can recollect approvals without inheriting the former relayer's state.
 
 use actix::{Message, Recipient};
-use alloy::primitives::Signature;
+use alloy::primitives::{Signature, B256};
 use anyhow::{ensure, Result};
 use e3_request::canonical_key::{C4Progress, C4Proposal, C4Window};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
@@ -38,40 +38,63 @@ pub struct C4Relay {
     pub retry: Duration,
 }
 
+/// Transient scheduling hints. Never change eligibility or survive a change of parent.
+#[derive(Default)]
+pub(crate) struct C4Retries {
+    parent: B256,
+    unavailable: BTreeSet<u64>,
+    retried: BTreeSet<u64>,
+}
+
 impl C4Relay {
-    /// Retry a missed successor approval before dropping a slot for this attempt only.
-    /// A refusal is never an accusation.
-    /// A later attempt always starts at a fresh head, including after an ambiguous RPC result.
-    pub(crate) async fn attempt(&self, proposer: Recipient<ProposeC4>) -> Result<()> {
+    /// Keep completed timeouts across the outer attempt cap, but always read a fresh head.
+    pub(crate) async fn attempt(
+        &self,
+        proposer: Recipient<ProposeC4>,
+        retries: &mut C4Retries,
+    ) -> Result<()> {
         let (window, progress) = self.io.observe().await?;
         ensure!(window.timestamp < window.deadline, "C4 deadline elapsed");
+        if retries.parent != window.parent {
+            *retries = C4Retries {
+                parent: window.parent,
+                ..Default::default()
+            };
+        }
         let mut request = ProposeC4 {
             window,
             progress,
-            unavailable: BTreeSet::new(),
+            unavailable: retries.unavailable.clone(),
         };
         let timeout = Duration::from_secs(30);
-        let mut retried = BTreeSet::new();
         loop {
             let Some(proposal) = proposer.send(request.clone()).timeout(timeout).await?? else {
+                // Every alternative has been tried or the stall healed. Allow recovered peers.
+                *retries = C4Retries::default();
                 return Ok(());
             };
-            let mut approvals = Vec::with_capacity(proposal.dealers.len());
-            for dealer in &proposal.dealers {
+            // join_all preserves proposal order, even when the last owner answers first.
+            let replies = futures_util::future::join_all(proposal.dealers.iter().map(|dealer| {
+                actix::clock::timeout(timeout, self.io.approve(dealer.party_id, proposal.clone()))
+            }))
+            .await;
+            let mut approvals = Vec::with_capacity(replies.len());
+            let mut retry = false;
+            for (dealer, reply) in proposal.dealers.iter().zip(replies) {
                 let id = dealer.party_id;
-                let ask = self.io.approve(id, proposal.clone());
-                let Ok(Ok(signature)) = actix::clock::timeout(timeout, ask).await else {
-                    if !proposal.parent.is_zero() && retried.insert(id) {
-                        actix::clock::sleep(self.retry).await;
-                    } else {
+                match reply {
+                    Ok(Ok(signature)) => approvals.push(signature),
+                    _ if !proposal.parent.is_zero() && retries.retried.insert(id) => retry = true,
+                    _ => {
                         ensure!(
-                            request.unavailable.insert(id),
+                            retries.unavailable.insert(id),
                             "repeated unavailable C4 dealer"
                         );
                     }
-                    break;
-                };
-                approvals.push(signature);
+                }
+            }
+            if retry {
+                actix::clock::sleep(self.retry).await;
             }
             // A delayed C4, recipient or last consent can end the stall during collection.
             let (head, progress) = self.io.observe().await?;
@@ -83,12 +106,14 @@ impl C4Relay {
             }
             request.window = head;
             request.progress = progress;
+            request.unavailable.clone_from(&retries.unavailable);
             if approvals.len() != proposal.dealers.len() {
                 continue;
             }
             if proposer.send(request).timeout(timeout).await??.as_ref() == Some(&proposal) {
                 self.io.submit(proposal, approvals).await?;
             }
+            *retries = C4Retries::default();
             return Ok(());
         }
     }

@@ -258,6 +258,7 @@ impl E3Extension for PublicKeyAggregatorExtension {
             };
             value = value.with_synchronized_publication(
                 ctx.repositories().synchronized_publication(&e3_id),
+                self.eventstore.clone(),
                 self.canonical_keys.clone(),
                 interfold,
                 Some(e3_events::TypedEvent::new(
@@ -417,13 +418,12 @@ impl E3Extension for PublicKeyAggregatorExtension {
                 .ok_or_else(|| anyhow!("missing synchronized controller"))?;
             value = value.with_synchronized_publication(
                 ctx.repositories().synchronized_publication(&ctx.e3_id),
+                self.eventstore.clone(),
                 self.canonical_keys.clone(),
                 interfold,
                 None,
             );
-            value
-                .recover_synchronized_publication(&self.eventstore, meta)
-                .await?;
+            value.recover_synchronized_publication(meta).await?;
         } else {
             value
                 .recover_dkg_folds(&self.eventstore, &ctx.repositories())

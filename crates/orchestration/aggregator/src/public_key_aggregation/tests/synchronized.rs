@@ -348,16 +348,14 @@ async fn actor_with_history(
         .synchronized_publication(&f.selected.e3_id);
     actor = actor.with_synchronized_publication(
         repo.clone(),
+        crate::test_support::history_reader(events)?,
         f.keys.clone(),
         f.interfold,
         Some(TypedEvent::new(f.selected.clone(), ec())),
     );
     if restored {
         actor
-            .recover_synchronized_publication(
-                &crate::test_support::history_reader(events)?,
-                &e3_request::E3Meta::from(&f.selected),
-            )
+            .recover_synchronized_publication(&e3_request::E3Meta::from(&f.selected))
             .await?;
     }
     Ok((actor.start(), history))
@@ -479,7 +477,68 @@ async fn c4_replacement_standby_rejects_late_publication_and_rebuilds_after_reop
         .unwrap();
     assert_eq!(progress.recipients, [0, 1].into());
     assert_eq!(progress.consents, [0].into());
+    assert_eq!(old.keys.c4_progress(id).unwrap().consents, [0].into());
+    let early = [
+        InterfoldEventData::from(old.consents[1].clone()),
+        next.consents[0].clone().into(),
+        next.peers[&0].clone().into(),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, data)| {
+        InterfoldEvent::<Unsequenced>::new_with_timestamp(
+            data,
+            None,
+            i as u128 + 1,
+            None,
+            EventSource::Net,
+        )
+        .into_sequenced(i as u64 + 1)
+    })
+    .collect::<Vec<_>>();
+    let live_store = DataStore::from_in_mem(&InMemStore::new(false).start());
+    let (standby, _) = actor_with_history(&old, &live_store, false, false, &early).await?;
+    drive(&standby, (*old.plan.local).clone()).await?;
+    drive(&standby, EffectsEnabled::new()).await?;
+    for row in &early[1..] {
+        ensure!(standby
+            .send(Drive(row.get_data().clone(), row.get_ctx().clone()))
+            .await?
+            .is_err());
+    }
     advance(2)?;
+    assert!(old.keys.c4_progress(id).is_none());
+    let log = InterfoldEvent::<Unsequenced>::new_with_timestamp(
+        EvmLogObserved {
+            contract: old.interfold.to_string(),
+            chain_id: 1,
+            e3_id: Some(id.clone()),
+            event_name: "C4RosterAccepted".into(),
+            signature: None,
+            known: true,
+            topics: vec![],
+            data: ArcBytes::from_bytes(&[]),
+        }
+        .into(),
+        None,
+        4,
+        Some(4),
+        EventSource::Evm,
+    )
+    .into_sequenced(4);
+    standby
+        .send(Drive(log.get_data().clone(), log.get_ctx().clone()))
+        .await??;
+    let live = standby.send(Checkpoint).await?.unwrap();
+    assert_eq!(
+        live.consents,
+        BTreeMap::from([(0, next.consents[0].attestation.clone())])
+    );
+    assert_eq!(
+        live.recipients,
+        BTreeMap::from([(0, next.peers[&0].clone())])
+    );
+    standby.send(Die).await?;
     drive(&node, publication(&old, &old_job)).await?;
     assert!(node.send(Checkpoint).await?.unwrap().proof.is_none());
     node.send(Die).await?;

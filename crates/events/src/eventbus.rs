@@ -44,10 +44,15 @@ const DEFAULT_DEDUP_CAPACITY: usize = 250_000;
 /// replay fails closed instead of hanging startup forever.
 const FANOUT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(30);
 
+// Only the prefix before snapshot admission can safely be left for journal replay.
+// Share one grace period across that queue, reserving time for shutdown handlers and flushes.
+const PROJECTION_DRAIN_GRACE: Duration = Duration::from_secs(5);
+type Drain = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
+
 /// Maximum time for actor shutdown, event flushing, and store flushing.
 ///
-/// A blocked subscriber can consume the complete fanout timeout. The remaining time lets the
-/// persistence barriers finish before the process exits.
+/// The deadline covers queued work too. Multiple slow acknowledgements can exhaust it even
+/// when each individual stage succeeds. The caller must report a failed drain in that case.
 pub const NODE_SHUTDOWN_DEADLINE: Duration =
     Duration::from_secs(FANOUT_ACCEPT_TIMEOUT.as_secs() + 30);
 const _: () = assert!(
@@ -193,6 +198,7 @@ impl<E: Event> EventBus<E> {
         let shutdown = event_type == EventType::Shutdown.as_str();
         let mut projections = Vec::new();
         let mut rejections = Vec::new();
+        let mut drain = None;
         let mut observers = Vec::new();
         for subscriber in &self.pre_fanout {
             // Shutdown opens no batch. Notify all infrastructure listeners together so a
@@ -200,6 +206,9 @@ impl<E: Event> EventBus<E> {
             if let Some(reason) = subscriber.rejection.as_ref().filter(|_| !shutdown) {
                 projections.push(subscriber.listener.clone());
                 rejections.push(reason.clone());
+                if drain.is_none() {
+                    drain = subscriber.drain.clone();
+                }
             } else {
                 observers.push(subscriber.listener.clone());
             }
@@ -207,7 +216,26 @@ impl<E: Event> EventBus<E> {
         async move {
             let label = format!("{event_type} pre-fanout");
             if !projections.is_empty() {
-                fanout(event.clone(), label.clone(), projections).await?;
+                if let Some(reason) = rejections.iter().find_map(|r| r.get()) {
+                    anyhow::bail!("{reason}");
+                }
+                let admission = fanout(event.clone(), label.clone(), projections);
+                if let Some(mut drain) = drain {
+                    let remaining = async {
+                        let start = *drain.wait_for(Option::is_some).await?;
+                        tokio::time::sleep_until(start.unwrap() + PROJECTION_DRAIN_GRACE).await;
+                        anyhow::bail!(
+                            "projection drain expired before snapshot admission; replay required"
+                        )
+                    };
+                    tokio::select! {
+                        biased;
+                        result = remaining => return result,
+                        result = admission => result?,
+                    }
+                } else {
+                    admission.await?;
+                }
                 // A unit mailbox response alone does not imply acceptance.
                 if let Some(reason) = rejections.iter().find_map(|r| r.get()) {
                     anyhow::bail!("{reason}");
@@ -221,6 +249,9 @@ impl<E: Event> EventBus<E> {
     fn record_pre_fanout_failure(&self, error: &anyhow::Error) {
         let reason = format!("EventBus pre-fanout failed: {error:#}");
         for subscriber in &self.pre_fanout {
+            if let Some(rejection) = &subscriber.rejection {
+                let _ = rejection.set(reason.clone());
+            }
             if let Some(signal) = &subscriber.failure_signal {
                 record_failure(signal, reason.clone());
             }
@@ -404,6 +435,7 @@ pub struct SubscribePreFanout<E: Event> {
     listener: Recipient<E>,
     failure_signal: Option<tokio::sync::watch::Sender<Option<String>>>,
     rejection: Option<Arc<OnceLock<String>>>,
+    drain: Option<Drain>,
 }
 
 #[derive(Message)]
@@ -428,6 +460,7 @@ impl<E: Event> SubscribePreFanout<E> {
             listener,
             failure_signal: None,
             rejection: None,
+            drain: None,
         }
     }
 
@@ -435,6 +468,11 @@ impl<E: Event> SubscribePreFanout<E> {
     /// later delivery except Shutdown. Set the reason before acknowledging the offending event.
     pub fn with_rejection(mut self, reason: Arc<OnceLock<String>>) -> Self {
         self.rejection = Some(reason);
+        self
+    }
+
+    pub(crate) fn with_drain(mut self, drain: Drain) -> Self {
+        self.drain = Some(drain);
         self
     }
 
@@ -857,6 +895,46 @@ mod tests {
             events.iter().map(|event| event.id.0).collect::<Vec<_>>(),
             [1, 2, 3]
         );
+        Ok(())
+    }
+
+    #[actix::test]
+    async fn shutdown_leaves_a_slow_projection_and_its_queue_for_replay() -> anyhow::Result<()> {
+        tokio::time::pause();
+        let bus = EventBus::with_dedup_capacity(EventBusConfig::default(), 4).start();
+        let history = EventBus::history(&bus);
+        let (failure, health) = tokio::sync::watch::channel(None);
+        let (signal, drain) = tokio::sync::watch::channel(None);
+        let (observations, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        bus.send(
+            SubscribePreFanout::new(delayed(24))
+                .with_rejection(Arc::default())
+                .with_drain(drain),
+        )
+        .await?;
+        bus.send(SubscribePreFanout::new(
+            NotifyingSubscriber(observations).start().recipient(),
+        ))
+        .await?;
+        bus.send(SubscribePreFanout::new(delayed(24)).with_failure_signal(failure))
+            .await?;
+        bus.send(Subscribe::new(EventType::All, delayed(24)))
+            .await?;
+        bus.send(CollidingEvent::new(1)).await?;
+        let start = tokio::time::Instant::now();
+        signal.send(Some(start))?;
+        bus.send(CollidingEvent::new(2)).await?;
+        bus.send(CollidingEvent::shutdown(3)).await?;
+        bus.send(EventBusBarrier).await?;
+        assert!(start.elapsed() < NODE_SHUTDOWN_DEADLINE);
+        assert!(health
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.contains("replay required")));
+        assert_eq!(observed.try_recv()?, 3);
+        assert!(observed.try_recv().is_err());
+        let seen = history.send(GetEvents::new()).await?;
+        assert_eq!(seen.iter().map(|event| event.id.0).collect::<Vec<_>>(), [3]);
         Ok(())
     }
 

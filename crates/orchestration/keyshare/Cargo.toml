@@ -33,6 +33,7 @@ e3-zk-witness = { workspace = true }
 alloy = { workspace = true }
 fhe = { workspace = true }
 fhe-traits = { workspace = true }
+futures-util.workspace = true
 rand = { workspace = true }
 rand_chacha = { workspace = true }
 rand_core = { workspace = true }

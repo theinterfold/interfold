@@ -14,7 +14,7 @@
 mod actors;
 mod domain;
 pub mod ext;
-mod history;
+use e3_request::history;
 #[path = "public_key_aggregation/lbfv_aggregation_state.rs"]
 pub mod lbfv_aggregation_state;
 mod repo;

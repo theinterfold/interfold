@@ -86,6 +86,7 @@ struct CanonicalKeyState {
     synchronized_selections: HashMap<E3id, SynchronizedDkgSelection>,
     c4_wrappers: std::collections::HashSet<(u64, Address)>,
     c4: HashMap<E3id, Vec<C4Round>>,
+    c4_progress: HashMap<E3id, C4Progress>,
     synchronized_outputs: HashMap<E3id, synchronized_output::Publication>,
 }
 
@@ -164,6 +165,7 @@ impl CanonicalPublicKeys {
         keys.synchronized_contexts.remove(id);
         keys.synchronized_selections.remove(id);
         keys.c4.remove(id);
+        keys.c4_progress.remove(id);
         keys.synchronized_outputs.remove(id);
     }
 

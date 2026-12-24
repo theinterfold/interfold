@@ -21,8 +21,8 @@ pub use publication::ConfirmedSynchronizedDkgSetup;
 mod setup;
 pub use setup::SynchronizedSetupIntent;
 mod relay;
-pub(crate) use relay::ProposeC4;
 pub use relay::{ApproveC4, C4Relay, C4RelayIo};
+pub(crate) use relay::{C4Retries, ProposeC4};
 
 /// Resume only the latest confirmed round, including after a cold restart.
 #[derive(actix::Message)]

@@ -13,7 +13,7 @@ use e3_data_availability::public_key::MAX_PUBLIC_KEY_BYTES;
 use e3_events::{
     prelude::*, AggregateId, BusHandle, CommitteePublished, CorrelationId, E3Requested, E3id,
     EventSource, EventStoreQueryBy, EventStoreQueryResponse, InterfoldEvent, InterfoldEventData,
-    PublicKeyAggregated, SeqAgg, SubscribePreFanout,
+    PublicKeyAggregated, SeqAgg,
 };
 use e3_request::canonical_key::{CanonicalDkgAnchors, CanonicalPublicKey, CanonicalPublicKeys};
 use e3_utils::{actix::channel, ArcBytes};
@@ -114,10 +114,8 @@ impl CanonicalKeyProjection {
     pub async fn attach(mut self, bus: &BusHandle) -> Result<()> {
         self.bus = Some(bus.clone());
         let rejection = self.rejection.clone();
-        bus.event_bus()
-            .send(SubscribePreFanout::new(self.start().recipient()).with_rejection(rejection))
-            .await?;
-        Ok(())
+        bus.subscribe_projection(self.start().recipient(), rejection)
+            .await
     }
 
     /// Terminal chain observations remain authoritative when snapshot cursors skip their replay.

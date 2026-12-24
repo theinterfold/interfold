@@ -327,13 +327,13 @@ decryption viability still apply.
 
 The opt-in x3 route in [#2630](https://github.com/theinterfold/interfold/issues/2630) freezes a
 [separate wrapper](../../packages/interfold-contracts/contracts/verifiers/bfv/SynchronizedC4PublicationVerifier.sol)
-at request time. Selection, full N coordinates and H size never change. The first mutually ready H
-can start without the remaining Ready reports. A spare slot in N gives no guarantee of a reserve:
-each proposed member must already hold authenticated, verified contributions from every other
-member, and every selected Ready must identify the same ordered PK/C2 versions. A delayed Ready can
-complete that check. Missing share delivery at fixation, changed versions, expulsion or a failed
-verification can prevent it. Preparing an outside-H recipient setup establishes no reciprocal
-delivery.
+at request time. The wrapper must use the request registry. Selection, full N coordinates and H size
+never change. The first mutually ready H can start without the remaining Ready reports. A spare slot
+in N gives no guarantee of a reserve: each proposed member must already hold authenticated, verified
+contributions from every other member, and every selected Ready must identify the same ordered PK/C2
+versions. A delayed Ready can complete that check. Missing share delivery at fixation, changed
+versions, expulsion or a failed verification can prevent it. Preparing an outside-H recipient setup
+establishes no reciprocal delivery.
 
 The active aggregator can relay a proposal; any sender can submit it. All proposed members sign the
 ordered IDs and versions, parent digest, chain, controller, registry, wrapper, configuration, E3 and
@@ -343,18 +343,22 @@ initial roster the parent is zero. For a successor:
 
 - The relay checks for missing C4, then recipient setup, then consent. It tries the remaining
   incumbents before reserves, so a late lower-ID reserve cannot displace an incumbent when that set
-  can be completed. Signatures still follow full-N party order. The relay retries a missed successor
-  approval once per member and rechecks progress and the chain head before submission.
+  can be completed. The relay requests approvals concurrently and submits signatures in full-N party
+  order. It retries a missed successor approval once per member and rechecks progress and the chain
+  head before submission. Completed timeouts carry across the relay's per-attempt limit for the same
+  parent. A new parent or exhaustion clears these local scheduling hints.
 - Before the fixed grace period elapses, **every** removed member must be inactive in the registry.
-  After grace, silence can trigger a proposal without penalty. The wrapper enforces elapsed time; it
-  cannot prove a stall.
+  After grace, silence can trigger a proposal without penalty. Each signer checks every removal
+  against its own C4 deliveries and flushed publication progress or a confirmed expulsion. The
+  wrapper enforces elapsed time; it cannot prove a stall.
 - The first valid child in chain order wins. Retained members keep their versions. Every change
   permanently retires at least one member, so there are at most `1 + N − H` rosters. A partition can
   waste reserves. With no eligible successor the current H can still finish until the original
   cutoff; there is no smaller roster or deadline extension.
 - A promoted standby reads its own flushed publication progress and can collect approvals again. A
   receipt, RPC error or head read cannot install a roster. Replay joins confirmed wrapper logs to
-  the frozen request and checks the emitter, parent and digest. A missing parent, conflicting
+  the frozen request and checks the emitter, parent and digest. Logs for requests skipped by the
+  request reader do not install authority. For a tracked request a missing parent, conflicting
   advance or publication for a different H stops both replay and live ingestion. A reorg across the
   assumed confirmation boundary requires operator reconciliation.
 
@@ -364,6 +368,12 @@ each attempt. Keyshare rechecks its C0 key, sealed generation and dealer plan, r
 and original verification dispatch. A proposed member needs all its signed C1–C3 proofs. A reserve
 outside the current H can still record delayed local C1 and ordered C3 rows in empty slots of its
 original plan. The signed C2 root and completed rows stay fixed.
+
+On confirmation, keyshare and public-key aggregation also read the journal for deliveries that
+preceded local roster confirmation. They recheck candidate shares, recipient proofs and consents
+against the confirmed roster. This covers messages that domain deduplication may suppress on
+retransmission. A matching local calculation failure retries against current authority with a fresh
+correlation while the original window remains open.
 
 A reserve may send its signed C1 contribution and dealer join only once. The collectors retain
 authenticated candidates by full-N slot, even after the initial plan completes. Only the new plan's

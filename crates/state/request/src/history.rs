@@ -4,7 +4,7 @@
 // without even the implied warranty of MERCHANTABILITY
 // or FITNESS FOR A PARTICULAR PURPOSE.
 
-//! Restart recovery reads of an E3's event history.
+//! Bounded journal reads for restart and late confirmation of an E3's authority.
 
 use actix::Recipient;
 use anyhow::{ensure, Result};
@@ -15,7 +15,7 @@ use e3_events::{
 use std::collections::HashMap;
 
 /// Read the full E3 history, including events covered by snapshot cursors.
-pub(crate) async fn visit_e3_history(
+pub async fn visit_e3_history(
     store: &Recipient<EventStoreQueryBy<SeqAgg>>,
     e3_id: &E3id,
     mut visit: impl FnMut(&InterfoldEvent) -> Result<()>,
@@ -26,7 +26,7 @@ pub(crate) async fn visit_e3_history(
     .await
 }
 
-pub(crate) async fn visit_e3_history_range<F, Fut>(
+pub async fn visit_e3_history_range<F, Fut>(
     store: &Recipient<EventStoreQueryBy<SeqAgg>>,
     e3_id: &E3id,
     range: std::ops::RangeInclusive<u64>,
@@ -45,7 +45,7 @@ where
     Ok(())
 }
 
-pub(crate) struct E3HistoryPages<'a> {
+pub struct E3HistoryPages<'a> {
     store: &'a Recipient<EventStoreQueryBy<SeqAgg>>,
     id: &'a E3id,
     cursor: u64,
@@ -53,7 +53,7 @@ pub(crate) struct E3HistoryPages<'a> {
 }
 
 impl<'a> E3HistoryPages<'a> {
-    pub(crate) fn new(
+    pub fn new(
         store: &'a Recipient<EventStoreQueryBy<SeqAgg>>,
         id: &'a E3id,
         range: std::ops::RangeInclusive<u64>,
@@ -65,10 +65,10 @@ impl<'a> E3HistoryPages<'a> {
             end: *range.end(),
         }
     }
-    pub(crate) fn reached_end(&self) -> bool {
+    pub fn reached_end(&self) -> bool {
         self.cursor > self.end
     }
-    pub(crate) async fn next(&mut self) -> Result<Option<Vec<InterfoldEvent>>> {
+    pub async fn next(&mut self) -> Result<Option<Vec<InterfoldEvent>>> {
         if self.reached_end() {
             return Ok(None);
         }

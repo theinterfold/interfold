@@ -205,6 +205,11 @@ impl CanonicalKeyProjection {
                 && row.dealers.len() == row.versions.len(),
             "inconsistent C4 observation"
         );
+        // A watched wrapper can also serve profiles the request reader skipped.
+        // A tracked request still requires its complete committee and parent history.
+        if !self.requests.contains_key(&id) {
+            return Ok(());
+        }
         let dealers = row
             .dealers
             .into_iter()

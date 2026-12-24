@@ -16,6 +16,17 @@ use std::{collections::BTreeMap, process::Command, time::Instant};
 
 type Online = BTreeMap<usize, Node>;
 
+#[derive(Message)]
+#[rtype(result = "()")]
+struct AttachJournal(actix::Recipient<e3_events::EventStoreQueryBy<e3_events::SeqAgg>>);
+
+impl Handler<AttachJournal> for ThresholdKeyshare {
+    type Result = ();
+    fn handle(&mut self, journal: AttachJournal, _: &mut Self::Context) {
+        self.pending.c4_history = Some(journal.0);
+    }
+}
+
 enum RelayEvent {
     Missing(u64),
     Submitted(
@@ -505,6 +516,7 @@ async fn c4_reserve_small_keeps_incumbents_through_late_ready_and_a_missed_appro
         signers: Vec<PrivateKeySigner>,
         asked: std::sync::Mutex<Vec<u64>>,
         submitted: std::sync::Mutex<Option<C4Proposal>>,
+        silent: BTreeSet<u64>,
     }
     #[async_trait::async_trait(?Send)]
     impl C4RelayIo for Relay {
@@ -513,9 +525,15 @@ async fn c4_reserve_small_keeps_incumbents_through_late_ready_and_a_missed_appro
         }
         async fn approve(&self, party: u64, _: C4Proposal) -> Result<Signature> {
             use alloy::signers::SignerSync;
-            let mut asked = self.asked.lock().unwrap();
-            let first = !asked.contains(&party);
-            asked.push(party);
+            let first = {
+                let mut asked = self.asked.lock().unwrap();
+                let first = !asked.contains(&party);
+                asked.push(party);
+                first
+            };
+            if self.silent.contains(&party) {
+                std::future::pending::<()>().await;
+            }
             ensure!(party != 3 || !first, "transient approval failure");
             Ok(self.signers[party as usize].sign_hash_sync(&B256::ZERO)?)
         }
@@ -529,12 +547,13 @@ async fn c4_reserve_small_keeps_incumbents_through_late_ready_and_a_missed_appro
         signers: setup.signers,
         asked: Default::default(),
         submitted: Default::default(),
+        silent: BTreeSet::new(),
     });
     C4Relay {
         io: io.clone(),
         retry: Duration::from_millis(1),
     }
-    .attempt(actor.clone().recipient())
+    .attempt(actor.clone().recipient(), &mut Default::default())
     .await?;
     let submitted = io
         .submitted
@@ -549,6 +568,40 @@ async fn c4_reserve_small_keeps_incumbents_through_late_ready_and_a_missed_appro
         (wanted.clone(), wanted)
     );
     assert_eq!(submitted, chosen);
+
+    // Two nonresponsive reserves used to consume the full cap on every attempt.
+    let silent = Arc::new(Relay {
+        request: io.request.clone(),
+        signers: io.signers.clone(),
+        asked: Default::default(),
+        submitted: Default::default(),
+        silent: [0, 1].into(),
+    });
+    tokio::time::pause();
+    let relay = C4Relay {
+        io: silent.clone(),
+        retry: Duration::from_secs(1),
+    };
+    let mut retries = crate::synchronized::C4Retries::default();
+    assert!(actix::clock::timeout(
+        Duration::from_secs(120),
+        relay.attempt(actor.clone().recipient(), &mut retries),
+    )
+    .await
+    .is_err());
+    actix::clock::timeout(
+        Duration::from_secs(120),
+        relay.attempt(actor.clone().recipient(), &mut retries),
+    )
+    .await??;
+    let submitted = silent
+        .submitted
+        .lock()
+        .unwrap()
+        .take()
+        .context("lost replacement")?;
+    assert_eq!(ids(&submitted.dealers), (3..17).collect::<Vec<_>>());
+    tokio::time::resume();
 
     // Before grace, a second unavailable member cannot ride along with an expulsion.
     let mut expelled = expulsion_of(id, 2);
@@ -827,7 +880,51 @@ async fn replace(
     let (c1, c3) = nodes[&2].actor.send(DelayReserveProofs).await??;
     let mut parent = vec![];
     for (&owner, node) in &nodes {
-        let request = compute(node, 50, authority.history.last()).await?;
+        let mut request = compute(node, 50, authority.history.last()).await?;
+        if owner == 0 && authority.chain.is_none() {
+            let retry = node.bus.wait_for(EventType::ComputeRequest);
+            let failure = ComputeRequestError::new(
+                ComputeRequestErrorKind::TrBFV(e3_trbfv::TrBFVError::CalculateDecryptionKey(
+                    "transient worker failure".into(),
+                )),
+                request.clone(),
+            );
+            node.actor
+                .send(TypedEvent::new(failure.clone(), test_ec(50)))
+                .await?;
+            let event = actix::clock::timeout(Duration::from_secs(5), retry).await??;
+            let InterfoldEventData::ComputeRequest(replacement) = event.into_data() else {
+                anyhow::bail!("wrong retry");
+            };
+            assert_ne!(replacement.correlation_id, request.correlation_id);
+            let ComputeRequestKind::TrBFV(TrBFVRequest::CalculateDecryptionKey(previous)) =
+                &request.request
+            else {
+                anyhow::bail!("wrong original calculation");
+            };
+            let ComputeRequestKind::TrBFV(TrBFVRequest::CalculateDecryptionKey(retried)) =
+                &replacement.request
+            else {
+                anyhow::bail!("wrong calculation retry");
+            };
+            // Replanning seals the same ordered inputs with fresh AEAD randomness.
+            ensure!(retried.trbfv_config == previous.trbfv_config);
+            ensure!(retried.esi_sss_collected.is_empty());
+            ensure!(
+                retried
+                    .sk_sss_collected
+                    .clone()
+                    .decrypt(&setup.ciphers[owner])?
+                    == previous
+                        .sk_sss_collected
+                        .clone()
+                        .decrypt(&setup.ciphers[owner])?
+            );
+            request = replacement;
+            node.actor
+                .send(TypedEvent::new(failure, test_ec(50)))
+                .await?;
+        }
         if owner == 2 {
             node.actor
                 .send(keyshare_event(
@@ -1006,6 +1103,10 @@ async fn replace(
             ensure!(node.actor.send(request).await??.is_some() == stalled);
         }
         ensure!(node.actor.send(propose(early)).await??.is_none());
+        ensure!(
+            node.actor.send(ApproveC4(next.clone())).await?.is_err(),
+            "signed a replacement without a local stall"
+        );
         let mut expelled = expulsion_of(&id, 1);
         expelled.node = setup.signers[1].address();
         for node in nodes.values() {
@@ -1151,10 +1252,29 @@ async fn replace(
         if owner == 0 {
             // Chain replay is complete on 2 but the keyshare snapshot still names the parent.
             // The new C4 must survive that gap and a later old row from the same signer.
-            nodes[&2]
-                .actor
-                .send(keyshare_event(fresh[0].clone(), 65, EventSource::Net))
-                .await?;
+            if inject {
+                // The only successor delivery preceded local confirmation. It is in the
+                // journal, along with a superseded row from the very same owner.
+                let system = EventSystem::new().with_fresh_bus().with_aggregate_config(
+                    AggregateConfig::new(HashMap::from([(
+                        AggregateId::new(id.chain_id() as usize),
+                        Duration::ZERO,
+                    )])),
+                );
+                let bus = system.handle()?.enable("early");
+                bus.publish_from_remote(old.clone(), 64, None, EventSource::Net)?;
+                bus.publish_from_remote(fresh[0].clone(), 65, None, EventSource::Net)?;
+                bus.flush_event_pipeline().await?;
+                nodes[&2]
+                    .actor
+                    .send(AttachJournal(system.eventstore_reader()?.seq()))
+                    .await?;
+            } else {
+                nodes[&2]
+                    .actor
+                    .send(keyshare_event(fresh[0].clone(), 65, EventSource::Net))
+                    .await?;
+            }
             nodes[&2]
                 .actor
                 .send(keyshare_event(old.clone(), 66, EventSource::Net))

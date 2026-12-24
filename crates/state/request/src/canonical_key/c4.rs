@@ -148,6 +148,28 @@ impl CanonicalKeyState {
 }
 
 impl CanonicalPublicKeys {
+    /// Only a local, flushed publication record can supply the signing actor's delivery view.
+    pub fn record_c4_progress(&self, id: &E3id, progress: C4Progress) {
+        let mut keys = self.0.write().expect("canonical key lock");
+        if keys
+            .c4
+            .get(id)
+            .and_then(|r| r.last())
+            .is_some_and(|r| r.digest == progress.parent)
+        {
+            keys.c4_progress.insert(id.clone(), progress);
+        }
+    }
+
+    pub fn c4_progress(&self, id: &E3id) -> Option<C4Progress> {
+        self.0
+            .read()
+            .expect("canonical key lock")
+            .c4_progress
+            .get(id)
+            .cloned()
+    }
+
     /// Configure the same wrapper addresses as the confirmed log reader, before replay.
     /// The registry's frozen context selects the route, including before the first approval.
     pub fn watch_c4_wrapper(&self, chain: u64, wrapper: Address) -> Result<()> {
@@ -253,6 +275,7 @@ impl CanonicalPublicKeys {
             replace_after,
             retired,
         };
+        keys.c4_progress.remove(&id);
         keys.c4.entry(id).or_default().push(round);
         Ok(())
     }

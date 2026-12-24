@@ -81,10 +81,14 @@ For [C4 reserves](dkg.md#pre-publication-c4-reserves), a gap in confirmed author
 an advance or publication, the bus withholds that event and all queued work, including unrelated
 requests, from snapshots and domain subscribers. Admission closes and replay returns the error.
 `Shutdown` opens no batch, so projections and snapshot observers receive it concurrently despite a
-recorded rejection. Delivery still requires responsive mailboxes. Settling queued receipts releases
-capacity only. The durable log retains the rejected observation. Cold startup checks the full log
-and will fail again until the history or reader configuration is reconciled. Preserve the store and
-logs; skipping a row or resetting one request could leave workers using the previous roster.
+recorded rejection. Closing admission starts a shared five-second grace period for pending
+projections. On expiry the bus records a pipeline failure and leaves that sequence and the queue for
+replay before opening another snapshot batch. A batch that has already started must finish in order.
+Slow snapshot or domain acknowledgements and flushes can still exhaust the node's 60 s deadline.
+Settling receipts releases capacity only. The durable log retains the rejected observation. Cold
+startup checks the full log and will fail again until the history or reader configuration is
+reconciled. Preserve the store and logs; skipping a row or resetting one request could leave workers
+using the previous roster.
 
 EventStore append/index/flush errors call `report_fatal_failure` and stop the store before dispatch.
 An event with no configured aggregate store sets the same failure signal without dispatch or

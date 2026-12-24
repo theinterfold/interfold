@@ -9,6 +9,7 @@ pub mod canonical_key;
 mod context;
 mod domain;
 mod hetrogenous_map;
+pub mod history;
 mod meta;
 mod repo;
 mod request_router_checkpoint;

@@ -157,9 +157,9 @@ impl Handler<TypedEvent<ComputeRequestError>> for ThresholdKeyshare {
     fn handle(
         &mut self,
         msg: TypedEvent<ComputeRequestError>,
-        _ctx: &mut Self::Context,
+        ctx: &mut Self::Context,
     ) -> Self::Result {
-        let (msg, _) = msg.into_components();
+        let (msg, ec) = msg.into_components();
         let Some(state) = self.state.get() else {
             return;
         };
@@ -173,10 +173,13 @@ impl Handler<TypedEvent<ComputeRequestError>> for ThresholdKeyshare {
         if matches!(error_kind, e3_trbfv::TrBFVError::CalculateDecryptionKey(_))
             && self.canonical_keys.uses_c4_rounds(&state.e3_id)
         {
-            if self.pending.c4_calculation.as_ref() != Some(msg.correlation_id()) {
+            if ec.source() != e3_events::EventSource::Local
+                || self.pending.c4_calculation.as_ref() != Some(msg.correlation_id())
+            {
                 return;
             }
             self.pending.c4_calculation = None;
+            self.retry_c4_start(crate::synchronized::StartC4(ec), ctx);
         }
         let owned = matches!(
             error_kind,

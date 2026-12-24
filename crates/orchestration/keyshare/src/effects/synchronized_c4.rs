@@ -8,7 +8,7 @@ use crate::domain::timeout_policy::now_unix_secs;
 use crate::synchronized::{ApproveC4, C4Relay, ProposeC4, StartC4};
 use alloy::{primitives::Signature, signers::SignerSync};
 use anyhow::ensure;
-use e3_request::canonical_key::{C4Proposal, C4Round};
+use e3_request::canonical_key::{C4Progress, C4Proposal, C4Round};
 use std::collections::BTreeMap;
 
 impl ThresholdKeyshare {
@@ -62,16 +62,20 @@ impl ThresholdKeyshare {
         let relay = relay.clone();
         let retry = relay.retry;
         let proposer = ctx.address().recipient();
+        let mut retries = std::mem::take(&mut self.pending.c4_retries);
         self.pending.c4_attempt = Some(
             ctx.spawn(
                 async move {
                     let budget = std::time::Duration::from_secs(
                         deadline.saturating_sub(now_unix_secs()).min(120),
                     );
-                    actix::clock::timeout(budget, relay.attempt(proposer)).await
+                    let result =
+                        actix::clock::timeout(budget, relay.attempt(proposer, &mut retries)).await;
+                    (result, retries)
                 }
                 .into_actor(self)
-                .map(move |outcome, actor, ctx| {
+                .map(move |(outcome, retries), actor, ctx| {
+                    actor.pending.c4_retries = retries;
                     match outcome {
                         Ok(Ok(())) => (),
                         Ok(Err(error)) => warn!(%error, "C4 relay will reconcile before retry"),
@@ -156,7 +160,11 @@ impl ThresholdKeyshare {
 
     // EffectsEnabled can be the last input after restart. A failed flush must retry
     // even for an already fixed roster whose persisted proof job needs redelivery.
-    fn retry_c4_start(&mut self, msg: StartC4, ctx: &mut actix::Context<Self>) {
+    pub(in crate::actors::threshold_keyshare) fn retry_c4_start(
+        &mut self,
+        msg: StartC4,
+        ctx: &mut actix::Context<Self>,
+    ) {
         if self.pending.c4_start_retry.is_some() {
             return;
         }
@@ -458,6 +466,81 @@ impl ThresholdKeyshare {
                 .all(|d| !state.expelled_parties.contains(&d.party_id)))
     }
 
+    /// A peer can see the confirmed roster before we do. Its first delivery is already
+    /// journaled and a retransmission may be deduplicated, even across a snapshot cursor.
+    fn recover_c4_shares(
+        &mut self,
+        round: C4Round,
+        msg: StartC4,
+        ctx: &mut actix::Context<Self>,
+    ) -> Result<()> {
+        let Some(history) = self.pending.c4_history.clone() else {
+            return Ok(());
+        };
+        let recovery = self.recovery.try_get()?;
+        if self.pending.c4_scanned == Some(round.digest)
+            || recovery.decryption_verification_complete.is_some()
+        {
+            return Ok(());
+        }
+        let selected = recovery
+            .ciphernode_selected
+            .context("missing C4 selection")?;
+        let material = recovery.synchronized.context("missing C4 material")?;
+        let ids = round
+            .dealers()
+            .into_iter()
+            .map(u64::from)
+            .collect::<BTreeSet<_>>();
+        let interfold = self.interfold_address;
+        ctx.wait(
+            async move {
+                let mut shares = BTreeMap::new();
+                e3_request::history::visit_e3_history(&history, &selected.e3_id, |event| {
+                    if let InterfoldEventData::DecryptionKeyShared(row) = event.get_data() {
+                        if row.external
+                            && row.party_id != selected.party_id
+                            && ids.contains(&row.party_id)
+                            && !shares.contains_key(&row.party_id)
+                            && crate::synchronized::validate_c4_message(
+                                &selected,
+                                interfold,
+                                row,
+                                Some(&ids),
+                                Some(&material),
+                            )
+                            .is_ok()
+                        {
+                            shares.insert(row.party_id, (row.clone(), event.get_ctx().clone()));
+                        }
+                    }
+                    Ok(())
+                })
+                .await?;
+                Ok::<_, anyhow::Error>(shares)
+            }
+            .into_actor(self)
+            .map(move |result, actor, ctx| {
+                if !actor.current_c4(&round).unwrap_or(false) {
+                    return;
+                }
+                match result {
+                    Ok(shares) => {
+                        actor.pending.c4_scanned = Some(round.digest);
+                        for (row, ec) in shares.into_values() {
+                            actor.handle_decryption_key_shared(row, ec, ctx.address());
+                        }
+                    }
+                    Err(error) => {
+                        warn!(%error, "Cannot recover early C4 shares");
+                        actor.retry_c4_start(msg, ctx);
+                    }
+                }
+            }),
+        );
+        Ok(())
+    }
+
     fn start_c4(
         &mut self,
         round: C4Round,
@@ -617,6 +700,51 @@ impl Handler<C4Relay> for ThresholdKeyshare {
     }
 }
 
+// A later exchange cannot identify a missing dealer while the earlier one is incomplete.
+// In particular, a signer never relies on the relayer's report of who is missing.
+fn stalled_c4(
+    state: &ThresholdKeyshareState,
+    recovery: &ThresholdKeyshareRecoveryState,
+    round: &C4Round,
+    now: u64,
+    progress: Option<C4Progress>,
+) -> BTreeSet<u64> {
+    let active: BTreeSet<_> = round.proposal.dealers.iter().map(|d| d.party_id).collect();
+    let mut missing: BTreeSet<_> = active
+        .iter()
+        .copied()
+        .filter(|id| state.expelled_parties.contains(id))
+        .collect();
+    if !missing.is_empty() || now < round.replace_after {
+        return missing;
+    }
+    if recovery
+        .dkg_roster
+        .as_ref()
+        .is_some_and(|r| r.dealers == round.proposal.dealers)
+    {
+        missing.extend(active.iter().copied().filter(|id| {
+            *id != state.party_id && !recovery.decryption_key_shares.contains_key(id)
+        }));
+        if let Some(verdict) = &recovery.decryption_verification_complete {
+            missing.extend(
+                active
+                    .iter()
+                    .filter(|id| verdict.dishonest_parties.contains(id)),
+            );
+        }
+    }
+    if missing.is_empty() {
+        if let Some(progress) = progress.filter(|p| p.parent == round.digest) {
+            missing.extend(active.difference(&progress.recipients));
+            if missing.is_empty() {
+                missing.extend(active.difference(&progress.consents));
+            }
+        }
+    }
+    missing
+}
+
 impl Handler<ProposeC4> for ThresholdKeyshare {
     type Result = Result<Option<C4Proposal>>;
     fn handle(&mut self, msg: ProposeC4, _: &mut Self::Context) -> Self::Result {
@@ -636,43 +764,11 @@ impl Handler<ProposeC4> for ThresholdKeyshare {
         if let Some(round) = &prior {
             ensure!(deadline == round.proposal.deadline, "C4 deadline changed");
             active.extend(round.proposal.dealers.iter().map(|d| d.party_id));
-            if active.iter().all(|id| !state.expelled_parties.contains(id)) {
-                if msg.window.timestamp < round.replace_after {
-                    return Ok(None);
-                }
-                // Look at the earliest incomplete exchange. Missing all later rows while a
-                // peer is still waiting for C4 does not make every member unavailable.
-                let mut missing = BTreeSet::new();
-                if recovery
-                    .dkg_roster
-                    .as_ref()
-                    .is_some_and(|r| r.dealers == round.proposal.dealers)
-                {
-                    missing.extend(active.iter().copied().filter(|id| {
-                        *id != state.party_id && !recovery.decryption_key_shares.contains_key(id)
-                    }));
-                }
-                if let Some(verdict) = &recovery.decryption_verification_complete {
-                    missing.extend(
-                        active
-                            .iter()
-                            .filter(|id| verdict.dishonest_parties.contains(id)),
-                    );
-                }
-                if missing.is_empty() {
-                    let Some(progress) = msg.progress.filter(|p| p.parent == round.digest) else {
-                        return Ok(None);
-                    };
-                    missing.extend(active.difference(&progress.recipients));
-                    if missing.is_empty() {
-                        missing.extend(active.difference(&progress.consents));
-                    }
-                }
-                if missing.is_empty() {
-                    return Ok(None);
-                }
-                unavailable.extend(missing);
+            let missing = stalled_c4(&state, &recovery, round, msg.window.timestamp, msg.progress);
+            if missing.is_empty() {
+                return Ok(None);
             }
+            unavailable.extend(missing);
             ready.retain(|id, _| !round.retired.contains(id));
         }
         ready.retain(|id, _| !unavailable.contains(id));
@@ -718,6 +814,24 @@ impl Handler<ApproveC4> for ThresholdKeyshare {
             "outside C4 owner"
         );
         self.c4_inputs(&state, &proposal)?;
+        if let Some(round) = self.canonical_keys.c4_round(&state.e3_id) {
+            let missing = stalled_c4(
+                &state,
+                &self.recovery.try_get()?,
+                &round,
+                now_unix_secs(),
+                self.canonical_keys.c4_progress(&state.e3_id),
+            );
+            ensure!(
+                proposal.parent == round.digest
+                    && round
+                        .proposal
+                        .dealers
+                        .iter()
+                        .all(|d| proposal.dealers.contains(d) || missing.contains(&d.party_id)),
+                "C4 removal lacks local evidence after grace or confirmed inactivity"
+            );
+        }
         Ok(self.signer.sign_hash_sync(&digest)?)
     }
 }
@@ -746,12 +860,17 @@ impl Handler<StartC4> for ThresholdKeyshare {
             }
             .into_actor(self)
             .map(move |round, actor, ctx| {
-                let result = round.and_then(|round| actor.start_c4(round, msg.0.clone(), ctx));
+                let result = round.and_then(|round| {
+                    actor.start_c4(round.clone(), msg.0.clone(), ctx)?;
+                    actor.recover_c4_shares(round, StartC4(msg.0.clone()), ctx)
+                });
                 if let Err(error) = &result {
                     warn!(%error, "Cannot start confirmed C4 round");
                     actor.retry_c4_start(msg, ctx);
                 } else {
-                    actor.pending.c4_start_failures = 0;
+                    if actor.pending.c4_calculation.is_none() {
+                        actor.pending.c4_start_failures = 0;
+                    }
                     if let Some(retry) = actor.pending.c4_start_retry.take() {
                         ctx.cancel_future(retry);
                     }

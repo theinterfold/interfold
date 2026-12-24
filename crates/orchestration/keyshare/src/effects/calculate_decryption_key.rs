@@ -295,6 +295,7 @@ impl ThresholdKeyshare {
         self.stop_threshold_share_collector()?;
         self.pending.parked_share_verdicts.clear();
         self.pending.c4_calculation = None;
+        self.pending.c4_start_failures = 0;
         // A confirmed round may still need the exact original verification batch for reserves.
         if self.canonical_keys.c4_round(e3_id).is_none() {
             let party_count = self.state.try_get()?.threshold_n;

@@ -438,6 +438,12 @@ async fn c4_history_requires_the_frozen_emitter_and_an_unbroken_parent_chain() -
     assert!(projection.observe(&observed(&parent, other)).is_err());
     assert!(keys.c4_round(id).is_none());
     let initial = observed(&parent, wrapper);
+    // The reader can skip the request while still delivering the watched wrapper's logs.
+    let (skipped, mut untracked) = f.projection();
+    skipped.watch_c4_wrapper(1, wrapper)?;
+    untracked.observe(&event(f.context.clone(), EventSource::Evm, Some(1)))?;
+    untracked.observe(&initial)?;
+    assert!(skipped.c4_round(id).is_none());
     projection.observe(&initial)?;
     parent.replaceAfter += U256::from(1);
     assert!(projection.observe(&observed(&parent, wrapper)).is_err());
