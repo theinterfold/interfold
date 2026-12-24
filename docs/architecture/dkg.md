@@ -350,8 +350,9 @@ initial roster the parent is zero. For a successor:
 - Expelling a member of the installed roster interrupts work even on healthy nodes. The relay first
   tries to keep the other eligible incumbents. If one also misses both approval requests, the relay
   can omit it after grace when the local delivery record supports that removal. Each signer still
-  checks its own deliveries. If expulsion prevented local installation, the relay can use
-  independent recipient or consent progress for that parent.
+  checks its own deliveries. A signer that never installed this roster cannot scan for missing C4
+  shares or produce its local recipient proof. Without a matching publication record it can approve
+  only confirmed expulsions, even after grace. A second silent member can then prevent a successor.
 - Before the fixed grace period elapses, **every** removed member must be inactive in the registry.
   After grace, a single proposal can replace both expelled and silent members. Each signer checks
   every removal against a confirmed expulsion or its own evidence from the first incomplete stage
@@ -392,6 +393,12 @@ authority with a fresh correlation while the original window remains open.
 A reserve may send its signed C1 contribution and dealer join only once. The collectors retain
 authenticated candidates by full-N slot, even after the initial plan completes. Only the new plan's
 H can enter its proofs, after rechecking the native commitments and C2 provenance.
+
+Two missing inputs can still stall publication until the original cutoff with reserves unused.
+Recipient proofs need every selected dealer join. A missing join can leave the node without a local
+recipient proof and therefore without a publication record that reports progress for this roster. C5
+needs every selected `KeyshareCreated`, even when all recipients and consents have arrived. Neither
+omission by itself supplies local evidence for removal.
 
 A new H requires fresh C4 and recipient proofs, summed SK and directed-key bundle commitments,
 dealer batch, C5, publication proof and every H consent. Equal C4 verdicts from different dispatches

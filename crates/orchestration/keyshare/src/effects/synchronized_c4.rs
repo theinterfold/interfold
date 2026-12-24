@@ -529,8 +529,7 @@ impl ThresholdKeyshare {
         })
     }
 
-    // Only the installed round can have missing C4 rows in this snapshot. An expulsion
-    // can preclude installation altogether, leaving separate recipient/consent evidence.
+    // Only an installed round has the local C2 batch needed to validate journaled C4 rows.
     fn c4_history_to_scan(
         &self,
         round: &C4Round,
@@ -648,7 +647,11 @@ impl ThresholdKeyshare {
             "C4 changed during flush"
         );
         if interrupted(&state, &round) {
-            // Only recover_c4_shares may run, and only for an already installed roster.
+            // The roster write can succeed before cleanup is accepted. A parent row must
+            // not occupy a successor's slot when we scan the journal for delivery evidence.
+            if installed(&self.recovery.try_get()?, &round) {
+                self.discard_unanchored_synchronized_c4(&ec)?;
+            }
             return Ok(());
         }
         let current = self.c4_inputs(&state, &round.proposal)?;

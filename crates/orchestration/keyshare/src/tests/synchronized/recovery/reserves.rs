@@ -803,27 +803,63 @@ async fn c4_reserve_rechecks_deliveries_after_expulsion_and_restart() -> Result<
     let dir = tempfile::tempdir()?;
     let (setup, authority, node, rt) = expelled_micro(dir.path(), true).await?;
     let id = &setup.selected[0].e3_id;
-    let window = authority.window(id).await?;
-    let DecryptionKeyPlan::Proceed {
-        sk_request,
-        synchronized: Some(material),
-        ..
-    } = setup.plan_for(3, &(0..5).collect())?
-    else {
-        anyhow::bail!("missing dealer 3 plan");
-    };
-    let row = c4_message(
-        &setup,
-        3,
-        signed(
+    let delivery = |owner, dealers: &BTreeSet<u64>| {
+        let DecryptionKeyPlan::Proceed {
+            sk_request,
+            synchronized: Some(material),
+            ..
+        } = setup.plan_for(owner, dealers)?
+        else {
+            anyhow::bail!("missing dealer {owner} plan");
+        };
+        c4_message(
             &setup,
-            3,
-            ProofType::C4aSkShareDecryption,
-            c4_fields(&sk_request, &material, id)?,
-        )?,
+            owner,
+            signed(
+                &setup,
+                owner,
+                ProofType::C4aSkShareDecryption,
+                c4_fields(&sk_request, &material, id)?,
+            )?,
+        )
+    };
+    let old = delivery(2, &(0..5).collect())?;
+    node.actor
+        .send(keyshare_event(old, 51, EventSource::Net))
+        .await?;
+    let previous = node.root(id).await?.decryption_key_shares;
+    ensure!(previous.contains_key(&2));
+    let dealers = [0, 2, 3, 4, 5].into();
+    let current = C4Proposal {
+        parent: authority.window(id).await?.parent,
+        deadline: authority.deadline,
+        dealers: signed_roster(&setup, &dealers)?.dealers,
+    };
+    node.actor.send(ApproveC4(current.clone())).await??;
+    let digest = authority.keys.c4_approval_digest(id, &current)?;
+    authority.keys.remember_c4_round(
+        id.clone(),
+        Address::repeat_byte(4),
+        current,
+        digest,
+        now_unix_secs(),
     )?;
-    node.store.flush_sync().await?;
+    compute(&node, 52, None).await?;
+    let mut expelled = expulsion_of(id, 5);
+    expelled.node = setup.signers[5].address();
+    node.actor
+        .send(keyshare_event(expelled, 53, EventSource::Local))
+        .await?;
+    let window = authority.window(id).await?;
+    let row = delivery(3, &dealers)?;
+    let mut saved = node.root(id).await?;
     node.actor.send(StopForReopen).await??;
+    // Reopen the checkpoint after the successor roster write, before cleanup was accepted.
+    saved.decryption_key_shares = previous;
+    node.repositories
+        .threshold_keyshare_recovery(id)
+        .write_sync(&saved)
+        .await?;
     let (bus, history) = test_bus();
     let node = Node::restore(
         node.store,
@@ -834,18 +870,18 @@ async fn c4_reserve_rechecks_deliveries_after_expulsion_and_restart() -> Result<
         Some((&authority.keys, &rt)),
     )
     .await?;
-    // Party 3's authenticated C4 reached the journal but missed the snapshot. Party 2 was silent.
+    // Party 3 delivered only to the journal. Party 2 delivered only for the parent.
     attach_journal(&node, id, &[row]).await?;
-    node.enable(51).await?;
+    node.enable(54).await?;
     let next = C4Proposal {
         parent: window.parent,
         deadline: window.deadline,
-        dealers: signed_roster(&setup, &[0, 3, 4, 5, 6].into())?.dealers,
+        dealers: signed_roster(&setup, &[0, 3, 4, 6, 7].into())?.dealers,
     };
     node.actor
         .send(ApproveC4(next.clone()))
         .await?
-        .context("restart blocked independent evidence of a second missing member")?;
+        .context("a parent C4 row masked a missing successor delivery after expulsion")?;
     let mut request = propose(window);
     request.unavailable.insert(2);
     assert_eq!(node.actor.send(request).await??, Some(next));
@@ -856,7 +892,7 @@ async fn c4_reserve_rechecks_deliveries_after_expulsion_and_restart() -> Result<
     let unjustified = C4Proposal {
         parent: window.parent,
         deadline: window.deadline,
-        dealers: signed_roster(&setup, &[0, 2, 4, 5, 6].into())?.dealers,
+        dealers: signed_roster(&setup, &[0, 2, 4, 6, 7].into())?.dealers,
     };
     let error = node.actor.send(ApproveC4(unjustified)).await?.unwrap_err();
     ensure!(
