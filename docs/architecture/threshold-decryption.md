@@ -194,18 +194,20 @@ Starting at attempt zero would lose the confirmed successor.
    removal mask and expiry. READY omits the successor mask so another agreeing spare can fill a
    vacancy. Prefer parent signers, then spares, and encode signatures in H order. Proposers stagger
    by eligible rank. A collector keeps two votes per signer, phase and missing count so that
-   narrowing a mask does not displace a still-matching vote. While the collector catches up, the
-   writer rechecks expiry and settlement with capped exponential backoff. Waiting does not consume
-   transport retries. Each observed head limits the remaining vote lifetime from the start of the
-   head read, even when the subsequent deadline read fails. A stalled head or transport retry cannot
-   extend it. The writer rechecks both the budget and the collector's certificate before gas
-   estimation and again after the nonce lookup, before reserving a nonce. A transaction already
-   broadcast can still expire before inclusion. The registry checks active membership and
-   signatures; it cannot observe who received a message. The first valid transaction consumes the
-   parent. Removals are nonempty, drawn from the parent and permanent. Each transition rules out
-   every earlier set, bounding the **total** at H − T: five for Small and twelve for Medium.
-   Expelled nodes cannot authorize or join a successor. Original H, DKG keys and setup anchors
-   remain fixed.
+   narrowing a mask does not displace a still-matching vote. While the collector or the writer's
+   chain head catches up, the writer rechecks expiry and settlement with capped exponential backoff.
+   A head before the signing interval or proposer stagger can justify waiting only while the same
+   evidence still selects the certificate at its last usable second. Only the actual head can
+   authorize submission. Waiting shares one READY lifetime and does not consume transport retries.
+   Each observed head limits the remaining vote lifetime from the start of the head read, even when
+   the subsequent deadline read fails. A stalled head or transport retry cannot extend it. The
+   writer rechecks both the budget and the collector's certificate before gas estimation and again
+   after the nonce lookup, before reserving a nonce. A transaction already broadcast can still
+   expire before inclusion. The registry checks active membership and signatures; it cannot observe
+   who received a message. The first valid transaction consumes the parent. Removals are nonempty,
+   drawn from the parent and permanent. Each transition rules out every earlier set, bounding the
+   **total** at H − T: five for Small and twelve for Medium. Expelled nodes cannot authorize or join
+   a successor. Original H, DKG keys and setup anchors remain fixed.
 5. **Finish.** A previous set can still finish from its flushed allocations. Each collector pins the
    first complete verified set it observes and the journal positions of its rows. Collectors can
    pick different authorized sets; each reconstruction uses just one. The first accepted plaintext

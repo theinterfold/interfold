@@ -519,6 +519,42 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
             (U256::ZERO, U256::ZERO, U256::from(1000)).abi_encode(),
         ));
     };
+    // Keyshare signed in the new interval while the writer still sees the previous head.
+    // Only the second read can authorize this certificate.
+    preflight(now - 2);
+    preflight(now);
+    let stale = hex::encode(ISynchronizedDkgPublication::StaleDecryptionAttempt::SELECTOR);
+    rpc.push_failure_msg(format!("execution reverted: 0x{stale}"));
+    let start = Instant::now();
+    let result = crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
+        provider.clone(),
+        &keys,
+        &intent,
+    )
+    .await;
+    estimates
+        .try_recv()
+        .context("lost READY on a lagging head")?;
+    assert_eq!(start.elapsed().as_secs(), 2);
+    assert!(format!("{:?}", result.unwrap_err()).contains(&stale));
+    // A far older head must not give this vote more than one frozen lifetime.
+    // Five waits (2, 4, 8, 8, 8 plus jitter) exhaust the 30 s budget before catch-up.
+    for _ in 0..5 {
+        preflight(timing.opened_at);
+    }
+    preflight(now);
+    let start = Instant::now();
+    assert!(
+        crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
+            provider.clone(),
+            &keys,
+            &intent,
+        )
+        .await?
+        .is_none()
+    );
+    assert_eq!(start.elapsed().as_secs(), timing.ready_ttl);
+    assert!(estimates.try_recv().is_err());
     // The head has one second left. A slow or failed getDeadlines must not renew it.
     for failed in [false, true] {
         if failed {
@@ -676,7 +712,6 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     };
     // Once caught up, this same certificate must reach transaction estimation.
     // A competing advance there is final, even if a subsequent read would succeed.
-    let stale = hex::encode(ISynchronizedDkgPublication::StaleDecryptionAttempt::SELECTOR);
     rpc.push_failure_msg(format!("execution reverted: 0x{stale}"));
     rpc.push_success(&Bytes::from(true.abi_encode()));
     let ((), result) = tokio::join!(

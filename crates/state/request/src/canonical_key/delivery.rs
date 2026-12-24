@@ -352,6 +352,17 @@ impl AttemptDelivery {
 }
 
 impl CanonicalPublicKeys {
+    /// The writer can bound a pending certificate even while verification is catching up.
+    pub fn synchronized_ready_ttl(&self, id: &E3id) -> Option<u64> {
+        self.0
+            .read()
+            .expect("canonical key lock")
+            .synchronized_outputs
+            .get(id)?
+            .timing
+            .map(|timing| timing.ready_ttl)
+    }
+
     pub fn needs_failover_timing(&self, id: &E3id) -> bool {
         let state = self.0.read().expect("canonical key lock");
         state

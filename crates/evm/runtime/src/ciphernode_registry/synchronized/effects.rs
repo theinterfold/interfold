@@ -55,9 +55,12 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
         );
         // A transport failure can come after broadcast. Recheck settlement, the current
         // certificate and its expiry on every try, keeping one wait budget across retries.
+        let ttl = keys
+            .synchronized_ready_ttl(&intent.e3_id)
+            .context("missing frozen READY lifetime")?;
         let collector_wait = Mutex::new(CollectorWait {
             start: Instant::now(),
-            budget: Duration::MAX,
+            budget: Duration::from_secs(ttl),
             polls: 0,
         });
         retry_with_backoff(
@@ -151,16 +154,29 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
             let mut should_send = || match keys.preflight_synchronized_failover(&plan) {
                 Ok(None) => false,
                 Ok(Some((delivery, timing, active))) => {
-                    timing.deadline == deadline
-                        && delivery
-                            .certificate(&plan, timing, now, active, proposer)
+                    if timing.deadline != deadline {
+                        return false;
+                    }
+                    let matches_at = |timestamp| {
+                        delivery
+                            .certificate(&plan, timing, timestamp, active, proposer)
                             .as_ref()
                             == Some(intent)
-                        && !collector_wait
-                            .lock()
-                            .expect("collector wait lock")
-                            .remaining()
-                            .is_zero()
+                    };
+                    if !matches_at(now) {
+                        // The writer's provider can trail the signing head across a vote
+                        // interval or proposer stagger. Only wait if the same evidence still
+                        // selects this exact certificate by its last usable second.
+                        if matches_at(intent.ready.valid_until - 1) {
+                            lag = Some(anyhow::anyhow!("writer head precedes READY eligibility"));
+                        }
+                        return false;
+                    }
+                    !collector_wait
+                        .lock()
+                        .expect("collector wait lock")
+                        .remaining()
+                        .is_zero()
                 }
                 Err(error) => {
                     lag = Some(error);
@@ -203,7 +219,7 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
             if delay.is_zero() {
                 return Ok(None);
             }
-            debug!(%error, ?delay, "Waiting for synchronized collector");
+            debug!(%error, ?delay, "Waiting for synchronized advance preflight");
             tokio::time::sleep(delay).await;
         }
     }
