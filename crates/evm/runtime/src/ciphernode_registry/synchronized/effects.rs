@@ -58,19 +58,21 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
         let ttl = keys
             .synchronized_ready_ttl(&intent.e3_id)
             .context("missing frozen READY lifetime")?;
+        let lifetime = Duration::from_secs(ttl);
         let collector_wait = Mutex::new(CollectorWait {
             start: Instant::now(),
-            budget: Duration::from_secs(ttl),
+            budget: lifetime,
             polls: 0,
         });
-        retry_with_backoff(
+        let advance = retry_with_backoff(
             || async {
                 Self::try_advance(&provider, keys, intent, &collector_wait)
                     .await
                     .map_err(|error| {
                         let encoded = format!("{error:?}");
+                        // InvalidDecryptionAttempt also covers a lagging block during
+                        // estimation. Recheck settlement, time and evidence on retry.
                         if [
-                            ISynchronizedDkgPublication::InvalidDecryptionAttempt::SELECTOR,
                             ISynchronizedDkgPublication::InvalidDecryptionReady::SELECTOR,
                             ISynchronizedDkgPublication::StaleDecryptionAttempt::SELECTOR,
                         ]
@@ -85,8 +87,13 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
             },
             RPC_RETRY_ATTEMPTS,
             RPC_RETRY_FIRST_DELAY_MS,
-        )
-        .await
+        );
+        // A stalled RPC or receipt must release this parent's slot. A broadcast
+        // can still land, so keep its nonce reservation and rely on confirmed logs.
+        tokio::time::timeout(lifetime, advance).await.unwrap_or_else(|_| {
+            tracing::warn!(e3 = %intent.e3_id, parent = intent.parent, "READY lifetime elapsed without a confirmed receipt");
+            Ok(None)
+        })
     }
 
     async fn try_advance(

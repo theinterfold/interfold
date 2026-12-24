@@ -223,9 +223,8 @@ impl CanonicalKeyProjection {
                 if self.synchronized_request(id)
                     || (!self.requests.contains_key(id) && self.hydrating_contexts.contains(id))
                 {
-                    if self.keys.is_synchronized_candidate(id, event.get_data()) {
-                        self.keys.note_synchronized_candidate(id, event.seq());
-                    }
+                    self.keys
+                        .note_synchronized_message(id, event.seq(), event.get_data());
                 } else if !self.requests.contains_key(id)
                     && self.interfold_addresses.contains_key(&id.chain_id())
                 {

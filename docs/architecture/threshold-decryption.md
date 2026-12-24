@@ -178,18 +178,21 @@ Starting at attempt zero would lose the confirmed successor.
    delivery alone carries no penalty.
 3. **Reconcile.** With incomplete commitments, remove only missing or conflicting committers after
    the commitment cutoff. With complete commitments, wait through the additional proof window and
-   remove only owners missing valid bundles. A lagging journal or inconclusive local verification
-   defers voting. The collector checks the local C6 verification key against the request pin and
-   passes those same bytes to bb. This lets it reject a proof decoding error without confusing it
-   with a local key error. Missing artifacts, unknown backend pins and process failures still retry.
-   Once the opening is known, rejected vote signatures and repeats of retained votes or verified
-   rows cannot extend the range awaiting verification. A new proof for a known commitment still
-   needs checking until the slot verifies. A completed scan wakes waiting owners to recheck READY
-   and C6 against current authority. Peers answer disagreement with the original authenticated
-   headers or verified bundles, including after pinning a result. On restart, only pinned rows from
-   other attempts are reverified for repair. They cannot change the winner. Late delivery can shrink
-   the missing set or switch the local phase. Convergence depends on eventual delivery within the
-   remaining window.
+   remove only owners missing valid bundles. Unchecked contributions or inconclusive local
+   verification defer voting. The collector checks the local C6 verification key against the request
+   pin and passes those same bytes to bb. This lets it reject a proof decoding error without
+   confusing it with a local key error. Missing artifacts, unknown backend pins and process failures
+   still retry. Once the opening is known, rejected vote signatures and repeats of retained votes or
+   verified rows cannot extend the range awaiting verification. Scan new READY votes for repairs and
+   certificates without delaying a decision on which contributions are missing. A new proof for a
+   known commitment still needs checking until the slot verifies. A completed scan wakes waiting
+   owners to recheck READY and C6 against current authority. Peers answer disagreement with the
+   original authenticated headers or verified bundles, including after pinning a result. On restart,
+   only pinned rows from other attempts are reverified for repair. They cannot change the winner.
+   Late delivery can shrink the missing set or switch the local phase. Convergence requires delivery
+   and enough time to check outstanding contributions. A sustained backlog of distinct proof
+   candidates can defer voting until the deadline. Bounding that work while allowing corrections
+   remains open for distributed qualification.
 4. **Advance.** All T+1 successor owners must sign the same parent attempt and mask, scope, phase,
    removal mask and expiry. READY omits the successor mask so another agreeing spare can fill a
    vacancy. Prefer parent signers, then spares, and encode signatures in H order. Proposers stagger
@@ -202,12 +205,15 @@ Starting at attempt zero would lose the confirmed successor.
    Each observed head limits the remaining vote lifetime from the start of the head read, even when
    the subsequent deadline read fails. A stalled head or transport retry cannot extend it. The
    writer rechecks both the budget and the collector's certificate before gas estimation and again
-   after the nonce lookup, before reserving a nonce. A transaction already broadcast can still
-   expire before inclusion. The registry checks active membership and signatures; it cannot observe
-   who received a message. The first valid transaction consumes the parent. Removals are nonempty,
-   drawn from the parent and permanent. Each transition rules out every earlier set, bounding the
-   **total** at H − T: five for Small and twelve for Medium. Expelled nodes cannot authorize or join
-   a successor. Original H, DKG keys and setup anchors remain fixed.
+   after the nonce lookup, before reserving a nonce. Gas estimation can see an earlier block and
+   return `InvalidDecryptionAttempt`; the writer retries with the same budget and full preflight.
+   One frozen lifetime bounds the entire operation, including RPC and receipt waits. A transaction
+   already broadcast can still expire before inclusion. Losing its receipt does not free the nonce.
+   The registry checks active membership and signatures; it cannot observe who received a message.
+   The first valid transaction consumes the parent. Removals are nonempty, drawn from the parent and
+   permanent. Each transition rules out every earlier set, bounding the **total** at H − T: five for
+   Small and twelve for Medium. Expelled nodes cannot authorize or join a successor. Original H, DKG
+   keys and setup anchors remain fixed.
 5. **Finish.** A previous set can still finish from its flushed allocations. Each collector pins the
    first complete verified set it observes and the journal positions of its rows. Collectors can
    pick different authorized sets; each reconstruction uses just one. The first accepted plaintext

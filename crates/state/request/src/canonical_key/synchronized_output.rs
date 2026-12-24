@@ -3,7 +3,7 @@
 use super::*;
 use anyhow::Context;
 use e3_committee_hash::decryption_domain_limbs;
-use e3_events::{EventContext, Sequenced};
+use e3_events::{DecryptionStatement, EventContext, InterfoldEventData as Data, Sequenced};
 
 #[derive(Default, Clone, Debug)]
 pub(super) struct Publication {
@@ -19,6 +19,7 @@ pub(super) struct Publication {
     pub(super) expelled: std::collections::HashSet<Address>,
     pub(super) timing: Option<FailoverTiming>,
     pub(super) candidates: Option<(u64, u64)>,
+    pub(super) contributions_through: u64,
     // Only populated after opening the exact confirmed bytes. Retiring the publication drops it.
     plan: Arc<std::sync::OnceLock<SynchronizedDecryptionPlan>>,
 }
@@ -565,12 +566,7 @@ impl CanonicalPublicKeys {
 
     /// Once the opening is known, a rejected signature must not move the verification
     /// barrier. Earlier rows and authenticated future attempts still need journal replay.
-    pub fn is_synchronized_candidate(
-        &self,
-        id: &E3id,
-        data: &e3_events::InterfoldEventData,
-    ) -> bool {
-        use e3_events::InterfoldEventData as Data;
+    pub fn is_synchronized_candidate(&self, id: &E3id, data: &Data) -> bool {
         let (plan, attempt) = {
             let state = self.0.read().expect("canonical key lock");
             let Some(p) = state.synchronized_outputs.get(id) else {
@@ -613,13 +609,35 @@ impl CanonicalPublicKeys {
             })
     }
 
-    /// Journal locations are search hints, never verified inputs. One range per known E3.
+    /// READY votes need scanning for repairs and certificates. They cannot change
+    /// which owners have delivered a commitment or proof.
+    pub fn note_synchronized_message(&self, id: &E3id, seq: u64, data: &Data) {
+        if !self.is_synchronized_candidate(id, data) {
+            return;
+        }
+        let contribution = match data {
+            Data::SynchronizedDecryptionMessage(message) => {
+                matches!(message.vote.statement, DecryptionStatement::Commitment(_))
+            }
+            _ => true,
+        };
+        self.extend_candidate_range(id, seq, contribution);
+    }
+
+    /// Early journal bounds have no payload classification. Check the whole range.
     pub fn note_synchronized_candidate(&self, id: &E3id, seq: u64) {
+        self.extend_candidate_range(id, seq, true);
+    }
+
+    fn extend_candidate_range(&self, id: &E3id, seq: u64, contribution: bool) {
         let mut keys = self.0.write().expect("canonical key lock");
         let p = keys.synchronized_outputs.entry(id.clone()).or_default();
         let (first, last) = p.candidates.get_or_insert((seq, seq));
         *first = (*first).min(seq);
         *last = (*last).max(seq);
+        if contribution {
+            p.contributions_through = p.contributions_through.max(seq);
+        }
     }
 
     pub fn synchronized_candidates(&self, id: &E3id) -> Option<(u64, u64)> {

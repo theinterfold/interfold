@@ -362,11 +362,28 @@ async fn redelivered_votes_do_not_suspend_a_caught_up_collector() -> Result<()> 
     }
     bus.flush_event_pipeline().await?;
     assert!(keys.preflight_synchronized_failover(&plan)?.is_some());
+    // An agreeing spare can arrive after all contribution rows have been checked.
+    // The collector still needs that vote for certificates and repairs, but the
+    // local missing set is current even before the next scan.
+    let through = keys.synchronized_candidates(id).unwrap().1;
+    let spare = *plan.authority().party_ids.last().unwrap();
+    bus.publish_from_remote(
+        sign(spare, DecryptionStatement::Ready(ready))?,
+        3,
+        None,
+        EventSource::Net,
+    )?;
+    bus.flush_event_pipeline().await?;
+    assert!(keys.synchronized_candidates(id).unwrap().1 > through);
+    let (observed, timing, active) = keys
+        .synchronized_failover(&plan)
+        .context("a pending READY vote delayed a current missing set")?;
+    assert_eq!(observed.ready(&plan, timing, 91, active), Some(ready));
     let last = sign(
         plan.designated()[0],
         DecryptionStatement::Commitment([2; 32]),
     )?;
-    bus.publish_from_remote(last, 3, None, EventSource::Net)?;
+    bus.publish_from_remote(last, 4, None, EventSource::Net)?;
     bus.flush_event_pipeline().await?;
     assert!(keys.preflight_synchronized_failover(&plan).is_err());
     Ok(())
@@ -466,12 +483,16 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
         if let RequestPacket::Single(req) = &packet {
             match req.method() {
                 "eth_estimateGas" => estimate.send(()).unwrap(),
-                "eth_call" if delays.lock().unwrap().try_recv() == Ok(true) => {
-                    let response = mock.call(packet);
-                    return Box::pin(async move {
-                        tokio::time::sleep(Duration::from_secs(5)).await;
-                        response.await
-                    });
+                "eth_call" => {
+                    let delay = delays.lock().unwrap().try_recv().unwrap_or_default();
+                    if delay > 0 {
+                        let response = mock.call(packet);
+                        return Box::pin(async move {
+                            let response = response.await;
+                            tokio::time::sleep(Duration::from_secs(delay)).await;
+                            response
+                        });
+                    }
                 }
                 "eth_getTransactionCount" => {
                     let response = mock.call(packet);
@@ -494,19 +515,29 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
             .connect_client(RpcClient::new(transport, true)),
     )
     .await?;
-    // The rebroadcast would be redundant: a competing proposer mined during the outage.
-    rpc.push_failure_msg("connection reset");
-    rpc.push_success(&Bytes::from(true.abi_encode()));
-    assert!(
+    let advance = || {
         crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
             provider.clone(),
             &keys,
             &intent,
         )
-        .await?
-        .is_none()
-    );
+    };
+    // The rebroadcast would be redundant: a competing proposer mined during the outage.
+    rpc.push_failure_msg("connection reset");
+    rpc.push_success(&Bytes::from(true.abi_encode()));
+    assert!(advance().await?.is_none());
     parent.check_current(&keys, &ct)?;
+    // A provider that never answers within the vote lifetime must release the
+    // writer's slot so the next certificate for this parent can be considered.
+    delay_call.send(timing.ready_ttl + 5)?;
+    rpc.push_success(&Bytes::from(true.abi_encode()));
+    let start = Instant::now();
+    assert!(advance().await?.is_none());
+    assert_eq!(
+        start.elapsed().as_secs(),
+        timing.ready_ttl,
+        "stalled READY preflight"
+    );
     let observe_head = |timestamp| {
         let mut head: Block = Block::default();
         head.header.inner.timestamp = timestamp;
@@ -526,16 +557,24 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     let stale = hex::encode(ISynchronizedDkgPublication::StaleDecryptionAttempt::SELECTOR);
     rpc.push_failure_msg(format!("execution reverted: 0x{stale}"));
     let start = Instant::now();
-    let result = crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
-        provider.clone(),
-        &keys,
-        &intent,
-    )
-    .await;
+    let result = advance().await;
     estimates
         .try_recv()
         .context("lost READY on a lagging head")?;
     assert_eq!(start.elapsed().as_secs(), 2);
+    assert!(format!("{:?}", result.unwrap_err()).contains(&stale));
+    // Gas estimation may see a different block than the preceding head read.
+    // InvalidDecryptionAttempt also covers a block before the signing interval.
+    let early = hex::encode(ISynchronizedDkgPublication::InvalidDecryptionAttempt::SELECTOR);
+    preflight(now);
+    rpc.push_failure_msg(format!("execution reverted: 0x{early}"));
+    preflight(now + 2);
+    rpc.push_failure_msg(format!("execution reverted: 0x{stale}"));
+    let result = advance().await;
+    estimates.try_recv().context("missing first estimate")?;
+    estimates
+        .try_recv()
+        .context("lost READY on a timing revert")?;
     assert!(format!("{:?}", result.unwrap_err()).contains(&stale));
     // A far older head must not give this vote more than one frozen lifetime.
     // Five waits (2, 4, 8, 8, 8 plus jitter) exhaust the 30 s budget before catch-up.
@@ -544,15 +583,7 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     }
     preflight(now);
     let start = Instant::now();
-    assert!(
-        crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
-            provider.clone(),
-            &keys,
-            &intent,
-        )
-        .await?
-        .is_none()
-    );
+    assert!(advance().await?.is_none());
     assert_eq!(start.elapsed().as_secs(), timing.ready_ttl);
     assert!(estimates.try_recv().is_err());
     // The head has one second left. A slow or failed getDeadlines must not renew it.
@@ -561,16 +592,11 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
             observe_head(ready.valid_until - 1);
             rpc.push_failure_msg("connection reset");
         } else {
-            delay_call.send(false)?; // isAuthorizedDecryptionSet
-            delay_call.send(true)?;
+            delay_call.send(0)?; // isAuthorizedDecryptionSet
+            delay_call.send(5)?; // getDeadlines
         }
         preflight(ready.valid_until - 1);
-        let result = crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
-            provider.clone(),
-            &keys,
-            &intent,
-        )
-        .await;
+        let result = advance().await;
         assert!(estimates.try_recv().is_err(), "deadline read renewed READY");
         assert!(result?.is_none());
     }
@@ -585,15 +611,7 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     let start = Instant::now();
     preflight(ready.valid_until - 1);
     prepare_tx();
-    assert!(
-        crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
-            provider.clone(),
-            &keys,
-            &intent,
-        )
-        .await?
-        .is_none()
-    );
+    assert!(advance().await?.is_none());
     estimates.try_recv().context("expected gas estimation")?;
     assert_eq!(start.elapsed().as_secs(), 1);
     // A final commitment closes the missing set while the nonce lookup is in flight.
@@ -610,20 +628,12 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
         keys.record_synchronized_delivery(&parent, updated);
         Ok::<_, anyhow::Error>(())
     };
-    let (completed, result) = tokio::join!(
-        complete,
-        crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
-            provider.clone(),
-            &keys,
-            &intent,
-        )
-    );
+    let (completed, result) = tokio::join!(complete, advance());
     completed?;
     estimates.try_recv().context("expected gas estimation")?;
     assert!(result?.is_none());
     keys.record_synchronized_delivery(&parent, delivery.clone());
-    // A late spare vote advances the journal during preflight. The certificate is
-    // still live, so retry settlement even if keyshare never emits it a second time.
+    // Collect the late spare vote without suspending a live certificate.
     let spare = sign(parties[k + 1], DecryptionStatement::Ready(ready))?;
     let peer = |message: e3_events::SynchronizedDecryptionMessage, seq| {
         InterfoldEvent::<Unsequenced>::new_with_timestamp(
@@ -637,6 +647,11 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     };
     projection.observe(&peer(spare.clone(), 3))?;
     assert_eq!(keys.synchronized_candidates(id), Some((1, 3)));
+    let (observed, timing, active) = keys.preflight_synchronized_failover(&parent)?.unwrap();
+    assert_eq!(
+        observed.certificate(&parent, timing, now, active, parties[1]),
+        Some(intent.clone())
+    );
     delivery.observe(&parent, &spare)?;
     // A successor's owner can learn about it before our registry reader. Check
     // the signature immediately, then rescan the row on confirmed authorization.
@@ -681,14 +696,7 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
                 keys.record_synchronized_delivery(&parent, late);
             }
         };
-        let ((), result) = tokio::join!(
-            late_scan,
-            crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
-                provider.clone(),
-                &keys,
-                &intent,
-            )
-        );
+        let ((), result) = tokio::join!(late_scan, advance());
         assert!(
             estimates.try_recv().is_err(),
             "submitted after the collector budget expired"
@@ -714,10 +722,7 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     // A competing advance there is final, even if a subsequent read would succeed.
     rpc.push_failure_msg(format!("execution reverted: 0x{stale}"));
     rpc.push_success(&Bytes::from(true.abi_encode()));
-    let ((), result) = tokio::join!(
-        catch_up,
-        crate::CiphernodeRegistrySolWriter::advance_decryption_definition(provider, &keys, &intent)
-    );
+    let ((), result) = tokio::join!(catch_up, advance());
     assert!(
         (22..=24).contains(&start.elapsed().as_secs()),
         "{:?}",

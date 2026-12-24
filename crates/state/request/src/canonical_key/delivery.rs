@@ -474,7 +474,7 @@ impl CanonicalPublicKeys {
         }
     }
 
-    /// A lagging journal, including a verifier error or recovery in progress, cannot accuse a peer.
+    /// Outstanding contributions, including an inconclusive verification, defer READY.
     pub fn synchronized_failover(
         &self,
         plan: &SynchronizedDecryptionPlan,
@@ -492,7 +492,7 @@ impl CanonicalPublicKeys {
         let Some(p) = state.synchronized_outputs.get(plan.e3_id()) else {
             return Ok(None);
         };
-        let (Some(timing), Some((_, through))) = (p.timing, p.candidates) else {
+        let (Some(timing), Some(_)) = (p.timing, p.candidates) else {
             return Ok(None);
         };
         if p.attempts.len() != plan.attempt().number as usize
@@ -502,6 +502,7 @@ impl CanonicalPublicKeys {
         {
             return Ok(None);
         }
+        let through = p.contributions_through;
         let evidence = p
             .delivery
             .get(&plan.attempt().number)
