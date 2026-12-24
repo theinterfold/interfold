@@ -11,6 +11,27 @@ use anyhow::ensure;
 use e3_request::canonical_key::{C4Progress, C4Proposal, C4Round};
 use std::collections::BTreeMap;
 
+pub(super) enum C4Intake {
+    Inactive,
+    EvidenceOnly,
+    Active,
+}
+
+fn interrupted(state: &ThresholdKeyshareState, round: &C4Round) -> bool {
+    round
+        .proposal
+        .dealers
+        .iter()
+        .any(|d| state.expelled_parties.contains(&d.party_id))
+}
+
+fn installed(recovery: &ThresholdKeyshareRecoveryState, round: &C4Round) -> bool {
+    recovery
+        .dkg_roster
+        .as_ref()
+        .is_some_and(|r| r.dealers == round.proposal.dealers)
+}
+
 impl ThresholdKeyshare {
     /// One active relayer per local role. Promotion and restart use the same path. A demotion
     /// may race a broadcast; the wrapper orders it against the next relayer's transaction.
@@ -108,11 +129,7 @@ impl ThresholdKeyshare {
         };
         if self.synchronized_dkg_published(&state.e3_id)
             || now_unix_secs() >= round.proposal.deadline
-            || round
-                .proposal
-                .dealers
-                .iter()
-                .any(|d| state.expelled_parties.contains(&d.party_id))
+            || interrupted(&state, &round)
             || !matches!(
                 state.state,
                 KeyshareState::AggregatingDecryptionKey(_) | KeyshareState::ReadyForDecryption(_)
@@ -124,10 +141,7 @@ impl ThresholdKeyshare {
             return;
         };
         if recovery.share_verification_complete.is_none()
-            || (recovery
-                .dkg_roster
-                .as_ref()
-                .is_some_and(|r| r.dealers == round.proposal.dealers)
+            || (installed(&recovery, &round)
                 && (self.pending.c4_calculation.is_some()
                     || matches!(state.state, KeyshareState::ReadyForDecryption(_))))
         {
@@ -175,11 +189,11 @@ impl ThresholdKeyshare {
             return;
         };
         if self.c4_window(&state, round.proposal.deadline).is_err()
-            || round
-                .proposal
-                .dealers
-                .iter()
-                .any(|d| state.expelled_parties.contains(&d.party_id))
+            || (interrupted(&state, &round)
+                && !self
+                    .recovery
+                    .get()
+                    .is_some_and(|r| self.c4_history_to_scan(&round, &r).is_some()))
         {
             return;
         }
@@ -493,21 +507,26 @@ impl ThresholdKeyshare {
         &self,
         round: &C4Round,
     ) -> Result<bool> {
+        Ok(matches!(self.c4_intake(round)?, C4Intake::Active))
+    }
+
+    // An expulsion stops the old calculation and publication. Authenticated deliveries
+    // still matter when deciding which other incumbents may be removed after grace.
+    pub(super) fn c4_intake(&self, round: &C4Round) -> Result<C4Intake> {
         let state = self.state.try_get()?;
-        Ok(!self.ended
-            && !self.synchronized_dkg_published(&state.e3_id)
-            && now_unix_secs() < round.proposal.deadline
-            && self.canonical_keys.c4_round(&state.e3_id).as_ref() == Some(round)
-            && self
-                .recovery
-                .try_get()?
-                .dkg_roster
-                .is_some_and(|r| r.dealers == round.proposal.dealers)
-            && round
-                .proposal
-                .dealers
-                .iter()
-                .all(|d| !state.expelled_parties.contains(&d.party_id)))
+        if self.ended
+            || self.synchronized_dkg_published(&state.e3_id)
+            || now_unix_secs() >= round.proposal.deadline
+            || self.canonical_keys.c4_round(&state.e3_id).as_ref() != Some(round)
+            || !installed(&self.recovery.try_get()?, round)
+        {
+            return Ok(C4Intake::Inactive);
+        }
+        Ok(if interrupted(&state, round) {
+            C4Intake::EvidenceOnly
+        } else {
+            C4Intake::Active
+        })
     }
 
     // Only the installed round can have missing C4 rows in this snapshot. An expulsion
@@ -520,10 +539,7 @@ impl ThresholdKeyshare {
         self.pending.c4_history.as_ref().filter(|_| {
             self.pending.c4_scanned != Some(round.digest)
                 && recovery.decryption_verification_complete.is_none()
-                && recovery
-                    .dkg_roster
-                    .as_ref()
-                    .is_some_and(|r| r.dealers == round.proposal.dealers)
+                && installed(recovery, round)
         })
     }
 
@@ -593,7 +609,10 @@ impl ThresholdKeyshare {
             }
             .into_actor(self)
             .map(move |result, actor, ctx| {
-                if !actor.current_c4(&round).unwrap_or(false) {
+                if !matches!(
+                    actor.c4_intake(&round),
+                    Ok(C4Intake::Active | C4Intake::EvidenceOnly)
+                ) {
                     return;
                 }
                 let result = result.and_then(|shares| {
@@ -628,6 +647,10 @@ impl ThresholdKeyshare {
             self.canonical_keys.c4_round(&state.e3_id).as_ref() == Some(&round),
             "C4 changed during flush"
         );
+        if interrupted(&state, &round) {
+            // Only recover_c4_shares may run, and only for an already installed roster.
+            return Ok(());
+        }
         let current = self.c4_inputs(&state, &round.proposal)?;
         let ids = round
             .proposal
@@ -795,11 +818,7 @@ fn stalled_c4(
     }
     // An expulsion is independent of which exchange has stalled.
     let mut missing = BTreeSet::new();
-    if recovery
-        .dkg_roster
-        .as_ref()
-        .is_some_and(|r| r.dealers == round.proposal.dealers)
-    {
+    if installed(recovery, round) {
         missing.extend(active.iter().copied().filter(|id| {
             *id != state.party_id && !recovery.decryption_key_shares.contains_key(id)
         }));
@@ -839,17 +858,25 @@ impl Handler<ProposeC4> for ThresholdKeyshare {
         let mut ready = self.ready_c4(&state, &recovery)?;
         let mut unavailable = msg.unavailable;
         let mut active = BTreeSet::new();
-        let allow_stalls = prior
-            .as_ref()
-            .is_some_and(|round| self.can_infer_c4_stall(round, &recovery, msg.window.timestamp));
+        let mut missing = BTreeSet::new();
         if let Some(round) = &prior {
             ensure!(deadline == round.proposal.deadline, "C4 deadline changed");
             active.extend(round.proposal.dealers.iter().map(|d| d.party_id));
-            let missing = stalled_c4(&state, &recovery, round, allow_stalls, msg.progress);
+            missing = stalled_c4(
+                &state,
+                &recovery,
+                round,
+                self.can_infer_c4_stall(round, &recovery, msg.window.timestamp),
+                msg.progress,
+            );
             if missing.is_empty() {
                 return Ok(None);
             }
-            unavailable.extend(missing);
+            // Expulsion interrupts every unfinished incumbent. Try them in the successor
+            // before excluding any that also miss their approval and its retry.
+            if !interrupted(&state, round) || !installed(&recovery, round) {
+                unavailable.extend(&missing);
+            }
             ready.retain(|id, _| !round.retired.contains(id));
         }
         ready.retain(|id, _| !unavailable.contains(id));
@@ -860,10 +887,11 @@ impl Handler<ProposeC4> for ThresholdKeyshare {
         };
         if let Some(round) = prior {
             if round.proposal.dealers == dealers
-                || (!allow_stalls
-                    && round.proposal.dealers.iter().any(|d| {
-                        !state.expelled_parties.contains(&d.party_id) && !dealers.contains(d)
-                    }))
+                || round
+                    .proposal
+                    .dealers
+                    .iter()
+                    .any(|d| !missing.contains(&d.party_id) && !dealers.contains(d))
             {
                 return Ok(None);
             }

@@ -122,15 +122,22 @@ impl ThresholdKeyshare {
         ec: EventContext<Sequenced>,
         self_addr: Addr<Self>,
     ) -> Result<()> {
+        use super::synchronized_c4::C4Intake;
+        let mut evidence_only = false;
         if self.canonical_keys.uses_c4_rounds(&data.e3_id) {
             let Some(round) = self.canonical_keys.c4_round(&data.e3_id) else {
                 return Ok(());
             };
-            if !self.current_c4(&round)? {
-                if let Err(error) = self.hold_confirmed_c4(&round, data, ec) {
-                    warn!(%error, "Could not retain early C4 delivery");
+            match self.c4_intake(&round)? {
+                C4Intake::Inactive => {
+                    if let Err(error) = self.hold_confirmed_c4(&round, data, ec) {
+                        warn!(%error, "Could not retain early C4 delivery");
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                C4Intake::EvidenceOnly if !data.external => return Ok(()),
+                C4Intake::EvidenceOnly => evidence_only = true,
+                C4Intake::Active => (),
             }
         }
         if !data.external {
@@ -198,6 +205,9 @@ impl ThresholdKeyshare {
         }
         let recovered_event = TypedEvent::new(data.clone(), ec.clone());
         self.record_decryption_key_share(&recovered_event)?;
+        if evidence_only {
+            return Ok(());
+        }
         match &state.state {
             KeyshareState::AggregatingDecryptionKey(_) => {
                 self.handle_early_decryption_key_share(data, ec)

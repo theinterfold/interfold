@@ -659,8 +659,10 @@ async fn c4_reserve_small_keeps_incumbents_through_late_ready_and_a_missed_appro
     Ok(())
 }
 
-#[actix::test]
-async fn c4_reserve_combines_expulsion_with_a_local_stall_after_grace() -> Result<()> {
+async fn expelled_micro(
+    dir: &Path,
+    install: bool,
+) -> Result<(Setup, Authority, Node, DecryptionRuntime)> {
     let size = CiphernodesCommitteeSize::Micro;
     let mut setup = Setup::for_committee(
         vec![cipher(0).await?; size.values().n],
@@ -668,15 +670,14 @@ async fn c4_reserve_combines_expulsion_with_a_local_stall_after_grace() -> Resul
         PROFILE,
         size,
     )?;
-    let dir = tempfile::tempdir()?;
-    let authority = Authority::new(&setup, None, dir.path()).await?;
+    let authority = Authority::new(&setup, None, dir).await?;
     setup.frozen_dkg_deadline = Some(authority.deadline);
     let inputs = artifacts(&mut setup, None).await?;
     let id = &setup.selected[0].e3_id;
     let keys = &authority.keys;
     let (bus, history) = test_bus();
     let store = DataStore::from_in_mem(&e3_data::InMemStore::new(false).start());
-    let rt = reserve_runtime(unused_prover(dir.path()));
+    let rt = reserve_runtime(unused_prover(dir));
     let node = Node::from_store(
         store,
         bus,
@@ -721,14 +722,27 @@ async fn c4_reserve_combines_expulsion_with_a_local_stall_after_grace() -> Resul
         parent,
         now_unix_secs(),
     )?;
-    // The expulsion precedes local installation. No C4 scan can be started for this roster.
     attach_journal(&node, id, &[]).await?;
+    if install {
+        compute(&node, 49, None).await?;
+    }
     let mut expelled = expulsion_of(id, 1);
     expelled.node = setup.signers[1].address();
     actor
         .send(keyshare_event(expelled, 50, EventSource::Local))
         .await?;
+    Ok((setup, authority, node, rt))
+}
 
+#[actix::test]
+async fn c4_reserve_combines_expulsion_with_a_local_stall_after_grace() -> Result<()> {
+    // The expulsion precedes local installation. No C4 scan can be started for this roster.
+    let dir = tempfile::tempdir()?;
+    let (setup, authority, node, _) = expelled_micro(dir.path(), false).await?;
+    let id = &setup.selected[0].e3_id;
+    let keys = &authority.keys;
+    let parent = authority.window(id).await?.parent;
+    let actor = &node.actor;
     let expected = C4Proposal {
         parent,
         deadline: authority.deadline,
@@ -755,6 +769,100 @@ async fn c4_reserve_combines_expulsion_with_a_local_stall_after_grace() -> Resul
         assert_eq!(actor.send(request).await??, Some(expected.clone()));
         actor.send(ApproveC4(expected.clone())).await??;
     }
+    node.stop().await
+}
+
+#[actix::test]
+async fn c4_reserve_keeps_interrupted_incumbents_after_expulsion() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (setup, authority, node, _) = expelled_micro(dir.path(), true).await?;
+    let window = authority.window(&setup.selected[0].e3_id).await?;
+    let mut request = propose(window);
+    // Expulsion interrupted everyone's calculation. Try the other incumbents first.
+    let first = node
+        .actor
+        .send(request.clone())
+        .await??
+        .context("interrupted incumbents exhausted the reserves")?;
+    ensure!(first.dealers == signed_roster(&setup, &[0, 2, 3, 4, 5].into())?.dealers);
+    node.actor.send(ApproveC4(first)).await??;
+    // Party 2 also missed the successor approval and its retry.
+    request.unavailable.insert(2);
+    let next = node
+        .actor
+        .send(request)
+        .await??
+        .context("no mixed replacement")?;
+    ensure!(next.dealers == signed_roster(&setup, &[0, 3, 4, 5, 6].into())?.dealers);
+    node.actor.send(ApproveC4(next)).await??;
+    node.stop().await
+}
+
+#[actix::test]
+async fn c4_reserve_rechecks_deliveries_after_expulsion_and_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (setup, authority, node, rt) = expelled_micro(dir.path(), true).await?;
+    let id = &setup.selected[0].e3_id;
+    let window = authority.window(id).await?;
+    let DecryptionKeyPlan::Proceed {
+        sk_request,
+        synchronized: Some(material),
+        ..
+    } = setup.plan_for(3, &(0..5).collect())?
+    else {
+        anyhow::bail!("missing dealer 3 plan");
+    };
+    let row = c4_message(
+        &setup,
+        3,
+        signed(
+            &setup,
+            3,
+            ProofType::C4aSkShareDecryption,
+            c4_fields(&sk_request, &material, id)?,
+        )?,
+    )?;
+    node.store.flush_sync().await?;
+    node.actor.send(StopForReopen).await??;
+    let (bus, history) = test_bus();
+    let node = Node::restore(
+        node.store,
+        bus,
+        history,
+        0,
+        &setup,
+        Some((&authority.keys, &rt)),
+    )
+    .await?;
+    // Party 3's authenticated C4 reached the journal but missed the snapshot. Party 2 was silent.
+    attach_journal(&node, id, &[row]).await?;
+    node.enable(51).await?;
+    let next = C4Proposal {
+        parent: window.parent,
+        deadline: window.deadline,
+        dealers: signed_roster(&setup, &[0, 3, 4, 5, 6].into())?.dealers,
+    };
+    node.actor
+        .send(ApproveC4(next.clone()))
+        .await?
+        .context("restart blocked independent evidence of a second missing member")?;
+    let mut request = propose(window);
+    request.unavailable.insert(2);
+    assert_eq!(node.actor.send(request).await??, Some(next));
+    // A missed approval alone cannot displace 3 once the journal has been checked.
+    let mut request = propose(window);
+    request.unavailable.insert(3);
+    ensure!(node.actor.send(request).await??.is_none());
+    let unjustified = C4Proposal {
+        parent: window.parent,
+        deadline: window.deadline,
+        dealers: signed_roster(&setup, &[0, 2, 4, 5, 6].into())?.dealers,
+    };
+    let error = node.actor.send(ApproveC4(unjustified)).await?.unwrap_err();
+    ensure!(
+        error.to_string().contains("lacks local evidence"),
+        "{error}"
+    );
     node.stop().await
 }
 

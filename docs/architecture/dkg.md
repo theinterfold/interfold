@@ -347,6 +347,11 @@ initial roster the parent is zero. For a successor:
   order. It retries a missed successor approval once per member and rechecks progress and the chain
   head before submission. Completed timeouts carry across the relay's per-attempt limit for the same
   parent. A new parent or exhaustion clears these local scheduling hints.
+- Expelling a member of the installed roster interrupts work even on healthy nodes. The relay first
+  tries to keep the other eligible incumbents. If one also misses both approval requests, the relay
+  can omit it after grace when the local delivery record supports that removal. Each signer still
+  checks its own deliveries. If expulsion prevented local installation, the relay can use
+  independent recipient or consent progress for that parent.
 - Before the fixed grace period elapses, **every** removed member must be inactive in the registry.
   After grace, a single proposal can replace both expelled and silent members. Each signer checks
   every removal against a confirmed expulsion or its own evidence from the first incomplete stage
@@ -378,9 +383,11 @@ preceded local roster confirmation. They recheck candidate shares, recipient pro
 against the confirmed roster. This covers messages that domain deduplication may suppress on
 retransmission. If the snapshot mailbox rejects a live or recovered C4 share for the installed
 roster, keyshare retries the journal scan with backoff. Until the scan succeeds, only confirmed
-expulsions justify a removal on that node. Enqueuing the write does not guarantee a durable flush. A
-matching local calculation failure retries against current authority with a fresh correlation while
-the original window remains open.
+expulsions justify a removal on that node. After an expulsion, the node still records authenticated
+deliveries from the other members, including on restart. These rows inform replacement decisions
+without restarting the interrupted calculation, verification or publication. Enqueuing a write does
+not guarantee a durable flush. A matching local calculation failure retries against current
+authority with a fresh correlation while the original window remains open.
 
 A reserve may send its signed C1 contribution and dealer join only once. The collectors retain
 authenticated candidates by full-N slot, even after the initial plan completes. Only the new plan's
