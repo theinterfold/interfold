@@ -26,6 +26,7 @@ use crate::policy::{InputPolicy, InputRecord, PublishedInput};
 use e3_bfv_client::client::compute_ct_commitment_with_params;
 use e3_fhe_params::decode_bfv_params_arc;
 use fhe::bfv::BfvParameters;
+use fhe::trlbfv::LBFVRelinearizationKey;
 use std::sync::Arc;
 
 /// What the first pass keeps of one input once its bytes are gone.
@@ -43,6 +44,7 @@ pub struct SecureProcess {
     published: Vec<PublishedData>,
     absorbed: Vec<Absorbed>,
     tree: MerkleTreeBuilder,
+    relinearization_key: Option<LBFVRelinearizationKey>,
 }
 
 impl SecureProcess {
@@ -74,7 +76,61 @@ impl SecureProcess {
             tree: MerkleTreeBuilder::new(indices.len()),
             indices,
             published,
+            relinearization_key: None,
         })
+    }
+
+    /// Binds the committee key that the computation uses to the committee public key hash.
+    ///
+    /// The parameters decide whether the round needs a relinearization key. They are the E3's
+    /// parameters, which the journal binds through the parameter hash. When they belong to an
+    /// l-BFV preset, `committee_key` must be the l-BFV key envelope that matches
+    /// `expected_commitment`, which is the committee public key hash the journal reveals. The
+    /// processor then receives the relinearization key from that envelope and no other. A missing
+    /// envelope, any other committee key and a missing commitment are errors, so the processor
+    /// never runs on an l-BFV round without the key. For any other parameters the processor
+    /// receives no relinearization key, and an l-BFV envelope is an error.
+    pub fn bind_committee_key(
+        &mut self,
+        committee_key: &[u8],
+        expected_commitment: Option<[u8; 32]>,
+    ) -> Result<(), ComputeError> {
+        let lbfv_preset = e3_fhe_params::BfvPreset::from_threshold_parameters(
+            self.params.degree(),
+            self.params.plaintext(),
+            self.params.moduli(),
+        )
+        .and_then(e3_fhe_params::BfvPreset::lbfv_label);
+        let is_envelope = e3_bfv_client::is_lbfv_key_envelope(committee_key);
+        let Some(lbfv_preset) = lbfv_preset else {
+            if is_envelope {
+                return Err(ComputeError::CommitteeKey(
+                    "the parameters are not l-BFV parameters, but the committee key is an l-BFV key envelope"
+                        .to_string(),
+                ));
+            }
+            self.relinearization_key = None;
+            return Ok(());
+        };
+        if !is_envelope {
+            return Err(ComputeError::CommitteeKey(
+                "l-BFV computation requires the l-BFV key envelope as the committee key"
+                    .to_string(),
+            ));
+        }
+        let expected_commitment = expected_commitment.ok_or_else(|| {
+            ComputeError::CommitteeKey(
+                "l-BFV computation requires a committee-key commitment".to_string(),
+            )
+        })?;
+        let (_, _, relinearization_key) = e3_bfv_client::validate_lbfv_key_envelope(
+            committee_key,
+            expected_commitment,
+            lbfv_preset,
+        )
+        .map_err(|error| ComputeError::CommitteeKey(error.to_string()))?;
+        self.relinearization_key = Some(relinearization_key);
+        Ok(())
     }
 
     /// The decoded BFV parameters.
@@ -183,6 +239,7 @@ impl SecureProcess {
                 .map(|absorbed| absorbed.ciphertext_hash)
                 .collect(),
             selected,
+            relinearization_key: self.relinearization_key,
         })
     }
 }
@@ -195,6 +252,7 @@ pub struct Selected {
     indices: Vec<u64>,
     hashes: Vec<[u8; 32]>,
     selected: Vec<usize>,
+    relinearization_key: Option<LBFVRelinearizationKey>,
 }
 
 impl Selected {
@@ -225,6 +283,7 @@ impl Selected {
         let output = processor(FHEProcessorInput {
             ciphertexts: &mut ciphertexts,
             params: &self.params,
+            relinearization_key: self.relinearization_key.as_ref(),
         });
         if let Some(error) = ciphertexts.failure {
             return Err(error);
@@ -434,6 +493,7 @@ mod tests {
             fhe_inputs: FHEInputs {
                 ciphertexts,
                 params: encode_bfv_params(&params),
+                committee_key: Vec::new(),
             },
             published,
         }
