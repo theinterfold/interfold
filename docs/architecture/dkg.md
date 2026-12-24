@@ -348,8 +348,9 @@ initial roster the parent is zero. For a successor:
   head before submission. Completed timeouts carry across the relay's per-attempt limit for the same
   parent. A new parent or exhaustion clears these local scheduling hints.
 - Before the fixed grace period elapses, **every** removed member must be inactive in the registry.
-  After grace, silence can trigger a proposal without penalty. Each signer checks every removal
-  against its own C4 deliveries and flushed publication progress or a confirmed expulsion. The
+  After grace, a single proposal can replace both expelled and silent members. Each signer checks
+  every removal against a confirmed expulsion or its own evidence from the first incomplete stage
+  (C4 deliveries, then flushed recipient and consent progress). Silence carries no penalty. The
   wrapper enforces elapsed time; it cannot prove a stall.
 - The first valid child in chain order wins. Retained members keep their versions. Every change
   permanently retires at least one member, so there are at most `1 + N − H` rosters. A partition can

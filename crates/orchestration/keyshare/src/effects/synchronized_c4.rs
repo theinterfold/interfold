@@ -710,14 +710,16 @@ fn stalled_c4(
     progress: Option<C4Progress>,
 ) -> BTreeSet<u64> {
     let active: BTreeSet<_> = round.proposal.dealers.iter().map(|d| d.party_id).collect();
-    let mut missing: BTreeSet<_> = active
+    let expelled: BTreeSet<_> = active
         .iter()
         .copied()
         .filter(|id| state.expelled_parties.contains(id))
         .collect();
-    if !missing.is_empty() || now < round.replace_after {
-        return missing;
+    if now < round.replace_after {
+        return expelled;
     }
+    // An expulsion is independent of which exchange has stalled.
+    let mut missing = BTreeSet::new();
     if recovery
         .dkg_roster
         .as_ref()
@@ -742,6 +744,7 @@ fn stalled_c4(
             }
         }
     }
+    missing.extend(expelled);
     missing
 }
 

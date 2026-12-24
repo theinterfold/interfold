@@ -617,6 +617,107 @@ async fn c4_reserve_small_keeps_incumbents_through_late_ready_and_a_missed_appro
     Ok(())
 }
 
+#[actix::test]
+async fn c4_reserve_combines_expulsion_with_a_local_stall_after_grace() -> Result<()> {
+    let size = CiphernodesCommitteeSize::Micro;
+    let mut setup = Setup::for_committee(
+        vec![cipher(0).await?; size.values().n],
+        Address::repeat_byte(1),
+        PROFILE,
+        size,
+    )?;
+    let dir = tempfile::tempdir()?;
+    let authority = Authority::new(&setup, None, dir.path()).await?;
+    setup.frozen_dkg_deadline = Some(authority.deadline);
+    let inputs = artifacts(&mut setup, None).await?;
+    let id = &setup.selected[0].e3_id;
+    let keys = &authority.keys;
+    let (bus, history) = test_bus();
+    let store = DataStore::from_in_mem(&e3_data::InMemStore::new(false).start());
+    let rt = reserve_runtime(ZkProver::new(&e3_zk_prover::ZkBackend::new(
+        e3_zk_prover::BBPath::Custom(dir.path().join("unused")),
+        dir.path().join("empty"),
+        dir.path().join("work"),
+    )));
+    let node = Node::from_store(
+        store,
+        bus,
+        history,
+        0,
+        &setup,
+        Some(&inputs),
+        Some((keys, &rt)),
+    )
+    .await?;
+    let report = ready(&node, 0, &inputs, id).await?;
+    let actor = &node.actor;
+    actor
+        .send(DriveSetup {
+            result: None,
+            effects: true,
+        })
+        .await??;
+    for party in 1..size.values().n {
+        let report = DkgCoordination::sign(
+            id.clone(),
+            setup.interfold,
+            party as u64,
+            DkgCoordinationKind::Ready,
+            report.dealers.clone(),
+            &setup.signers[party],
+        )?;
+        actor
+            .send(keyshare_event(report, 40 + party as u64, EventSource::Net))
+            .await?;
+    }
+    let first = C4Proposal {
+        parent: B256::ZERO,
+        deadline: authority.deadline,
+        dealers: signed_roster(&setup, &(0..5).collect())?.dealers,
+    };
+    let parent = keys.c4_approval_digest(id, &first)?;
+    keys.remember_c4_round(
+        id.clone(),
+        Address::repeat_byte(4),
+        first,
+        parent,
+        now_unix_secs(),
+    )?;
+    let mut expelled = expulsion_of(id, 1);
+    expelled.node = setup.signers[1].address();
+    actor
+        .send(keyshare_event(expelled, 50, EventSource::Local))
+        .await?;
+
+    let expected = C4Proposal {
+        parent,
+        deadline: authority.deadline,
+        dealers: signed_roster(&setup, &[0, 3, 4, 5, 6].into())?.dealers,
+    };
+    // A relayer's report alone cannot authorize removing party 2.
+    let error = actor.send(ApproveC4(expected.clone())).await?.unwrap_err();
+    assert!(
+        error.to_string().contains("lacks local evidence"),
+        "{error}"
+    );
+    for (recipients, consents) in [
+        ([0, 1, 3, 4].into(), BTreeSet::new()),
+        ((0..5).collect(), [0, 1, 3, 4].into()),
+    ] {
+        let progress = C4Progress {
+            parent,
+            recipients,
+            consents,
+        };
+        let mut request = propose(authority.window(id).await?);
+        request.progress = Some(progress.clone());
+        keys.record_c4_progress(id, progress);
+        assert_eq!(actor.send(request).await??, Some(expected.clone()));
+        actor.send(ApproveC4(expected.clone())).await??;
+    }
+    node.stop().await
+}
+
 // The same actor dispatch and causation as the live C2/C3 path. In the proof campaign every
 // input was independently proved and verified by dealer_artifacts before this verdict.
 async fn ready(
@@ -659,7 +760,7 @@ async fn ready(
     let dispatch = actix::clock::timeout(Duration::from_secs(10), dispatch).await??;
     ensure!(
         matches!(dispatch.get_data(), InterfoldEventData::ShareVerificationDispatched(d)
-        if d.pre_dishonest.is_empty() && d.share_proofs.len() == 2),
+        if d.pre_dishonest.is_empty() && d.share_proofs.len() == inputs.keys.len() - 1),
         "C2/C3 prechecks failed"
     );
     let verdict = node.bus.wait_for(EventType::ShareVerificationComplete);
@@ -671,7 +772,7 @@ async fn ready(
         .send(actix::clock::timeout(Duration::from_secs(10), verdict).await??)
         .await?;
     let root = node.root(id).await?;
-    ensure!(root.threshold_share_refs.len() == 2);
+    ensure!(root.threshold_share_refs.len() == inputs.keys.len() - 1);
     root.dkg_ready.context("actor missing Ready")
 }
 
@@ -1650,15 +1751,19 @@ async fn exercise_reserves(real: bool, mined: bool) -> Result<()> {
         COMMITTEE,
     )?;
     let authority = Authority::new(&setup, chain, dir).await?;
-    let rt = DecryptionRuntime {
+    let rt = reserve_runtime(prover);
+    let result = Box::pin(replace(setup, authority, rt, real, dir)).await;
+    drop(work);
+    result
+}
+
+fn reserve_runtime(prover: ZkProver) -> DecryptionRuntime {
+    DecryptionRuntime {
         prover,
         pool: e3_task_pool::TaskPool::new(1, 1),
         task_scope: "c4-replacement".into(),
         timing: Arc::new(|_| Box::pin(async { Ok((7200, 1)) })),
-    };
-    let result = Box::pin(replace(setup, authority, rt, real, dir)).await;
-    drop(work);
-    result
+    }
 }
 
 #[actix::test]
