@@ -36,10 +36,18 @@ impl VerifyKey<'_> {
             if version != "6.0.0" || code != Some(1) {
                 return false;
             }
-            // bb 6 can stop while decoding a proof point, before printing its usual verdict.
-            // Only a pinned key rules out the same diagnostic from decoding the local VK.
-            if stderr.lines().last() == Some("Deserialized point is not on the curve") {
-                return true;
+            // bb 6 field_conversion.hpp can stop before the usual verdict. Only accept
+            // the decoder's final reason, with the exact key checked against the pin.
+            let last = stderr.trim_end().lines().next_back().map(str::trim_start);
+            if matches!(
+                last,
+                Some(
+                    "Deserialized point is not on the curve"
+                        | "Reason : Conversion error here usually implies some bad proof serde or parsing"
+                        | "Reason : Non-canonical field element: value >= fq::modulus"
+                )
+            ) {
+                return !invalid_vk_size(stderr, stdout);
             }
         }
         verifier_reported_invalid_proof(stderr, stdout)
@@ -102,14 +110,17 @@ fn bounded_tail<R: io::Read + io::Seek>(output: &mut R, len: u64) -> io::Result<
     Ok(format!("... truncated {skipped} byte(s)\n{value}"))
 }
 
+// bb 6 prefixes a malformed local key with the same failure text as a rejected proof.
+fn invalid_vk_size(stderr: &str, stdout: &str) -> bool {
+    [stderr, stdout]
+        .iter()
+        .any(|s| s.contains("invalid VK size"))
+}
+
 /// `bb prove` verifies the proof it wrote and says so on stderr when that check fails. A Chonk
 /// run reports "Failed to verify the generated proof!" in place of the UltraHonk message.
 fn verifier_reported_invalid_proof(stderr: &str, stdout: &str) -> bool {
-    // bb 6 prefixes a malformed local key with the same failure text as a rejected proof.
-    if [stderr, stdout]
-        .iter()
-        .any(|s| s.contains("invalid VK size"))
-    {
+    if invalid_vk_size(stderr, stdout) {
         return false;
     }
     [stderr, stdout].into_iter().any(|stream| {
@@ -793,12 +804,24 @@ mod tests {
     fn synchronized_c6_decoding_requires_a_checked_key_and_normal_verifier_exit() {
         let installed = VerifyKey::Installed(CircuitVariant::Recursive, "insecure-64");
         let pinned = VerifyKey::PinnedC6(&[]);
-        let diagnostic = "Deserialized point is not on the curve\n";
-        assert!(pinned.rejected_proof("6.0.0", Some(1), diagnostic, ""));
-        assert!(!installed.rejected_proof("6.0.0", Some(1), diagnostic, ""));
-        assert!(!pinned.rejected_proof("unknown", Some(1), diagnostic, ""));
-        assert!(!pinned.rejected_proof("6.0.0", None, diagnostic, ""));
-        assert!(!pinned.rejected_proof("6.0.0", Some(2), diagnostic, ""));
+        for diagnostic in [
+            "  Reason : Conversion error here usually implies some bad proof serde or parsing\n",
+            "  Reason : Non-canonical field element: value >= fq::modulus\n\n",
+            "Deserialized point is not on the curve\n",
+        ] {
+            assert!(
+                pinned.rejected_proof("6.0.0", Some(1), diagnostic, ""),
+                "{diagnostic}"
+            );
+            assert!(!installed.rejected_proof("6.0.0", Some(1), diagnostic, ""));
+            assert!(!pinned.rejected_proof("unknown", Some(1), diagnostic, ""));
+            assert!(!pinned.rejected_proof("6.0.0", None, diagnostic, ""));
+            assert!(!pinned.rejected_proof("6.0.0", Some(2), diagnostic, ""));
+            assert!(!pinned.rejected_proof("6.0.0", Some(1), diagnostic, "invalid VK size"));
+            let interrupted = format!("{diagnostic}failed to read temporary file");
+            assert!(!pinned.rejected_proof("6.0.0", Some(1), &interrupted, ""));
+        }
+        assert!(!pinned.rejected_proof("6.0.0", Some(1), "  Reason : Conversion error", ""));
         assert!(!pinned.rejected_proof("6.0.0", Some(1), "std::bad_alloc", ""));
         assert!(!pinned.rejected_proof(
             "6.0.0",
