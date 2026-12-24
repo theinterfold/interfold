@@ -447,10 +447,19 @@ pnpm run hardhat committee:new --network [network]
 ```
 
 The task defaults to the SS profile of the active circuit build. Select another
-with `--profile ss-insecure-64` or `--profile ss-secure-8192`; the profile and
-committee derive the configuration ID and registry slot. Unknown or disabled
-profiles and unregistered parameter sets stop the task before it sends a
-transaction.
+with `--profile ss-insecure-64`, `--profile ss-secure-8192`,
+`--profile ss-insecure-lbfv` (registry slot 6), or `--profile ss-secure-16384`
+(registry slot 5); the profile and committee derive the configuration ID and
+registry slot. The two l-BFV profiles run the l-BFV protocol path. Unknown or
+disabled profiles and unregistered parameter sets stop the task before it sends
+a transaction.
+
+`InterfoldPricing` rejects an `ss-secure-16384` request with
+`InvalidTimeoutWindow` while `dkgWindow` is below 21,600 seconds, and the
+default window is 7,200 seconds. Before you request this profile, the owner must
+call `setTimeoutConfig` with a `dkgWindow` of at least 21,600 seconds. The
+timeout configuration is global, so the new window applies to every later E3 on
+the chain.
 
 After an SS DKG key is confirmed, use that **E3's own key** and encoded
 threshold parameters to produce one level-zero `Enc(19) + Enc(18)` and its SAFE
