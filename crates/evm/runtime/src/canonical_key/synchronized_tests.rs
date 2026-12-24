@@ -271,7 +271,10 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
         providers::ProviderBuilder,
         rpc::{client::RpcClient, json_rpc::RequestPacket, types::Block},
         sol_types::SolError,
-        transports::mock::{Asserter, MockTransport},
+        transports::{
+            mock::{Asserter, MockTransport},
+            TransportFut,
+        },
     };
     use e3_events::DecryptionStatement;
     use e3_request::canonical_key::{AttemptDelivery, FailoverTiming};
@@ -368,9 +371,22 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     rpc.push_success(&"0x1");
     let (estimate, mut estimates) = tokio::sync::mpsc::unbounded_channel();
     let mut mock = MockTransport::new(rpc.clone());
-    let transport = tower::service_fn(move |packet: RequestPacket| {
-        if matches!(&packet, RequestPacket::Single(req) if req.method() == "eth_estimateGas") {
-            estimate.send(()).unwrap();
+    let transport = tower::service_fn(move |packet: RequestPacket| -> TransportFut<'static> {
+        if let RequestPacket::Single(req) = &packet {
+            match req.method() {
+                "eth_estimateGas" => estimate.send(()).unwrap(),
+                "eth_getTransactionCount" => {
+                    let response = mock.call(packet);
+                    return Box::pin(async move {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        response.await
+                    });
+                }
+                "eth_sendRawTransaction" | "eth_sendTransaction" => {
+                    panic!("broadcast an expired READY certificate")
+                }
+                _ => {}
+            }
         }
         mock.call(packet)
     });
@@ -393,6 +409,34 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
         .is_none()
     );
     parent.check_current(&keys, &bytes[0])?;
+    let preflight = |timestamp| {
+        let mut head: Block = Block::default();
+        head.header.inner.timestamp = timestamp;
+        rpc.push_success(&Bytes::from(false.abi_encode()));
+        rpc.push_success(&head);
+        rpc.push_success(&Bytes::from(
+            (U256::ZERO, U256::ZERO, U256::from(1000)).abi_encode(),
+        ));
+    };
+    // Estimation succeeds with one second left. The nonce read consumes that second.
+    let start = Instant::now();
+    preflight(ready.valid_until - 1);
+    rpc.push_success(&"0x10000");
+    rpc.push_success(&serde_json::json!({
+        "oldestBlock":"0x1", "baseFeePerGas":["0x1","0x1"], "gasUsedRatio":[0.5]
+    }));
+    rpc.push_success(&"0x0");
+    assert!(
+        crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
+            provider.clone(),
+            &keys,
+            &intent,
+        )
+        .await?
+        .is_none()
+    );
+    estimates.try_recv().context("expected gas estimation")?;
+    assert_eq!(start.elapsed().as_secs(), 1);
     // A late spare vote advances the journal during preflight. The certificate is
     // still live, so retry settlement even if keyshare never emits it a second time.
     let spare = sign(parties[k + 1], DecryptionStatement::Ready(ready))?;
@@ -430,15 +474,6 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
         delivery.certificate(&parent, timing, now, active, parties[1]),
         Some(intent.clone())
     );
-    let preflight = |timestamp| {
-        let mut head: Block = Block::default();
-        head.header.inner.timestamp = timestamp;
-        rpc.push_success(&Bytes::from(false.abi_encode()));
-        rpc.push_success(&head);
-        rpc.push_success(&Bytes::from(
-            (U256::ZERO, U256::ZERO, U256::from(1000)).abi_encode(),
-        ));
-    };
     // A head jump leaves one second even if the next poll would normally take four.
     // A transport retry against a stalled head cannot renew that last second.
     for stalled in [false, true] {

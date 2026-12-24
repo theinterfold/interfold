@@ -190,11 +190,14 @@ unsupported request skipped by the reader confer no authority.
    narrowing a mask does not displace a still-matching vote. While the collector catches up, the
    writer rechecks expiry and settlement with capped exponential backoff. Waiting does not consume
    transport retries. A newer head can shorten the wait to the remaining vote lifetime; a stalled
-   head or transport retry cannot extend it. The registry checks active membership and signatures;
-   it cannot observe who received a message. The first valid transaction consumes the parent.
-   Removals are nonempty, drawn from the parent and permanent. Each transition rules out every
-   earlier set, bounding the **total** at H − T: five for Small and twelve for Medium. Expelled
-   nodes cannot authorize or join a successor. Original H, DKG keys and setup anchors remain fixed.
+   head or transport retry cannot extend it. The writer checks that same budget before gas
+   estimation and again after the nonce lookup, before reserving a nonce. A transaction already
+   broadcast can still expire before inclusion. The registry checks active membership and
+   signatures; it cannot observe who received a message. The first valid transaction consumes the
+   parent. Removals are nonempty, drawn from the parent and permanent. Each transition rules out
+   every earlier set, bounding the **total** at H − T: five for Small and twelve for Medium.
+   Expelled nodes cannot authorize or join a successor. Original H, DKG keys and setup anchors
+   remain fixed.
 5. **Finish.** A previous set can still finish from its flushed allocations. Each collector pins the
    first complete verified set it observes and the journal positions of its rows. Collectors can
    pick different authorized sets; each reconstruction uses just one. The first accepted plaintext

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::contracts::ISynchronizedDkgPublication;
+use crate::helpers::send_with_next_nonce_if;
 use alloy::sol_types::SolValue;
 use e3_evm_transactions::{RPC_RETRY_ATTEMPTS, RPC_RETRY_FIRST_DELAY_MS};
 use e3_request::canonical_key::CanonicalDkgAnchors;
@@ -159,13 +160,15 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
                 }
             }
         }
-        // Verification may have finished during transport backoff, after expiry.
-        if collector_wait
-            .lock()
-            .expect("collector wait lock")
-            .remaining()
-            .is_zero()
-        {
+        // A transport retry or the transaction's own preparation can outlast the vote.
+        let still_live = || {
+            !collector_wait
+                .lock()
+                .expect("collector wait lock")
+                .remaining()
+                .is_zero()
+        };
+        if !still_live() {
             return Ok(None);
         }
         let certificate = ISynchronizedDkgPublication::Certificate {
@@ -181,11 +184,15 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
                 .collect(),
         }
         .abi_encode();
-        let pending = send_with_next_nonce(
+        let Some(pending) = send_with_next_nonce_if(
             provider,
             contract.advanceDecryptionAttempt(id, certificate.into()),
+            still_live,
         )
-        .await?;
+        .await?
+        else {
+            return Ok(None);
+        };
         let receipt = pending.get_receipt().await?;
         require_successful_receipt("advance decryption attempt", &receipt)?;
         Ok(Some(receipt))

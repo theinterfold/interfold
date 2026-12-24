@@ -170,6 +170,23 @@ where
     C: Provider,
     D: CallDecoder,
 {
+    Ok(send_with_next_nonce_if(provider, call, || true)
+        .await?
+        .expect("an unconditional send cannot be skipped"))
+}
+
+/// Check time-sensitive intent after all RPC reads and the signer lock wait. A skipped
+/// call reserves no nonce. Once broadcast starts, normal reservation rules apply.
+pub(crate) async fn send_with_next_nonce_if<P, C, D>(
+    provider: &EthProvider<P>,
+    call: CallBuilder<C, D>,
+    should_send: impl FnOnce() -> bool,
+) -> Result<Option<PendingTransactionBuilder<Ethereum>>, alloy::contract::Error>
+where
+    P: Provider + WalletProvider + Clone,
+    C: Provider,
+    D: CallDecoder,
+{
     let call = match call.as_ref().gas {
         Some(_) => call,
         None => {
@@ -190,10 +207,14 @@ where
         .get_transaction_count(signer)
         .pending()
         .await?;
+    if !should_send() {
+        return Ok(None);
+    }
     send_with_reservation(&mut sent, pending, |nonce| async move {
         call.nonce(nonce).send().await
     })
     .await
+    .map(Some)
 }
 
 /// Reserve the next free nonce at or above `pending`, and broadcast with it.
