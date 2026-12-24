@@ -330,10 +330,11 @@ adapters and fixture checkpoint hydration do not establish whole-node startup, n
 hard-crash durability.
 
 Shutdown's barrier covers delivery of persisted Shutdown to current subscribers, event flush, open
-snapshot drain, and backing-store flush. It does not own every detached task; process exit can
-cancel unowned work. Node deadline is 60 seconds (30-second fanout plus flush margin); swarm/Docker
-wait 65 before SIGKILL. Detached daemon launch confirms its control socket; dropping a launcher must
-not kill the daemon. Supervisors must exceed the node deadline, not merely equal it.
+snapshot drain, and backing-store flush. The node rechecks pipeline health after the flushes so a
+failure during signal-initiated shutdown still produces an unsuccessful exit. Process exit can
+cancel detached work outside the barrier. The node deadline is 60 seconds; swarm/Docker wait 65
+before SIGKILL. Detached daemon launch confirms its control socket; dropping a launcher must not
+kill the daemon. Supervisors must exceed the node deadline.
 
 Chain gateway fatal errors after startup trigger unsuccessful exit **after durability shutdown**.
 Head-read heartbeats under `<data>/ingestion/` fail health at >120 seconds age or no head/cursor
