@@ -984,7 +984,7 @@ async fn synchronized_missing_c2_provenance_does_not_accuse_or_reserve_a_c4_slot
         Ok(recovery)
     })?;
     let (parent, _, _, _) = build_actor(e3, KeyshareState::Init, 7200, 7200, &[]).await?;
-    actor.handle_decryption_key_shared(messages[0].clone(), test_ec(1), parent.start());
+    actor.handle_decryption_key_shared(messages[0].clone(), test_ec(1), parent.start())?;
     assert!(actor.recovery.try_get()?.decryption_key_shares.is_empty());
     assert!(history
         .send(GetEvents::<InterfoldEvent>::new())

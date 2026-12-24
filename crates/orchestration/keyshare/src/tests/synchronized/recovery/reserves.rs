@@ -27,6 +27,48 @@ impl Handler<AttachJournal> for ThresholdKeyshare {
     }
 }
 
+#[derive(Message)]
+#[rtype(result = "()")]
+struct RecoveryMailbox(e3_data::StoreConnector);
+
+impl Handler<RecoveryMailbox> for ThresholdKeyshare {
+    type Result = ();
+    fn handle(&mut self, mailbox: RecoveryMailbox, _: &mut Self::Context) {
+        self.recovery = e3_data::Persistable::new(self.recovery.get(), mailbox.0);
+    }
+}
+
+async fn reject_snapshot_writes(node: &Node, id: &E3id) -> Result<RecoveryMailbox> {
+    let closed = DataStore::from_in_mem(&e3_data::InMemStore::new(false).start());
+    closed.shutdown().await?;
+    let store = node
+        .repositories
+        .threshold_keyshare_recovery(id)
+        .to_connector();
+    let mut offline = store.clone();
+    offline.insert = closed.insert_recipient().clone();
+    node.actor.send(RecoveryMailbox(offline)).await?;
+    Ok(RecoveryMailbox(store))
+}
+
+async fn attach_journal(node: &Node, id: &E3id, rows: &[DecryptionKeyShared]) -> Result<BusHandle> {
+    let system = EventSystem::new()
+        .with_fresh_bus()
+        .with_aggregate_config(AggregateConfig::new(HashMap::from([(
+            AggregateId::new(id.chain_id() as usize),
+            Duration::ZERO,
+        )])));
+    let bus = system.handle()?.enable("early");
+    for (i, row) in rows.iter().enumerate() {
+        bus.publish_from_remote(row.clone(), 64 + i as u128, None, EventSource::Net)?;
+    }
+    bus.flush_event_pipeline().await?;
+    node.actor
+        .send(AttachJournal(system.eventstore_reader()?.seq()))
+        .await?;
+    Ok(bus)
+}
+
 enum RelayEvent {
     Missing(u64),
     Submitted(
@@ -679,6 +721,8 @@ async fn c4_reserve_combines_expulsion_with_a_local_stall_after_grace() -> Resul
         parent,
         now_unix_secs(),
     )?;
+    // The expulsion precedes local installation. No C4 scan can be started for this roster.
+    attach_journal(&node, id, &[]).await?;
     let mut expelled = expulsion_of(id, 1);
     expelled.node = setup.signers[1].address();
     actor
@@ -1269,10 +1313,28 @@ async fn replace(
             .await?
             .is_err());
         let node = &nodes[&2];
-        node.actor
-            .send(keyshare_event(delayed, 55, EventSource::Net))
-            .await?;
-        ensure!(node.root(&id).await?.decryption_key_shares.contains_key(&1));
+        // The journal is the only delivery of 1's C4. Reject its first snapshot write,
+        // then reconnect the store without another StartC4 or peer retransmission.
+        attach_journal(node, &id, std::slice::from_ref(&delayed)).await?;
+        let reconnect = reject_snapshot_writes(node, &id).await?;
+        let dispatch = node.bus.wait_for(EventType::ShareVerificationDispatched);
+        node.actor.send(StartC4(test_ec(55))).await??;
+        ensure!(
+            node.actor.send(ApproveC4(next.clone())).await?.is_err(),
+            "approved removing a dealer while its journaled C4 awaited local storage"
+        );
+        ensure!(node.actor.send(propose(window)).await??.is_none());
+        ensure!(!node.root(&id).await?.decryption_key_shares.contains_key(&1));
+        node.actor.send(reconnect).await?;
+        actix::clock::timeout(Duration::from_secs(10), dispatch)
+            .await
+            .context("lost journaled C4 after a rejected snapshot write")??;
+        ensure!(node
+            .root(&id)
+            .await?
+            .decryption_key_shares
+            .get(&1)
+            .is_some_and(|row| **row == delayed));
         for (recipients, consents, stalled) in [
             (BTreeSet::from([0]), BTreeSet::new(), true),
             ([0, 1].into(), [0].into(), true),
@@ -1369,6 +1431,11 @@ async fn replace(
         );
         ensure!(saved.restore().await? == (owner == 0).then_some(current.digest.0));
     }
+    let live = if inject {
+        Some(attach_journal(&nodes[&0], &id, &[]).await?)
+    } else {
+        None
+    };
     let checks = [0, 2].map(|owner| {
         nodes[&owner]
             .bus
@@ -1439,20 +1506,7 @@ async fn replace(
             if inject {
                 // The only successor delivery preceded local confirmation. It is in the
                 // journal, along with a superseded row from the very same owner.
-                let system = EventSystem::new().with_fresh_bus().with_aggregate_config(
-                    AggregateConfig::new(HashMap::from([(
-                        AggregateId::new(id.chain_id() as usize),
-                        Duration::ZERO,
-                    )])),
-                );
-                let bus = system.handle()?.enable("early");
-                bus.publish_from_remote(old.clone(), 64, None, EventSource::Net)?;
-                bus.publish_from_remote(fresh[0].clone(), 65, None, EventSource::Net)?;
-                bus.flush_event_pipeline().await?;
-                nodes[&2]
-                    .actor
-                    .send(AttachJournal(system.eventstore_reader()?.seq()))
-                    .await?;
+                attach_journal(&nodes[&2], &id, &[old.clone(), fresh[0].clone()]).await?;
             } else {
                 nodes[&2]
                     .actor
@@ -1496,16 +1550,25 @@ async fn replace(
             .is_some_and(|row| **row == fresh[0]),
         "lost early successor C4 at replay"
     );
-    nodes[&0]
-        .actor
-        .send(keyshare_event(fresh[1].clone(), 81, EventSource::Net))
-        .await?;
-    ensure!(nodes[&0].root(&id).await?.decryption_key_shares.len() == 1);
+    let node = &nodes[&0];
+    let delivery = keyshare_event(fresh[1].clone(), 81, EventSource::Net);
+    if let Some(bus) = live {
+        // The first scan was empty. Reject the live delivery after journal admission.
+        bus.publish_from_remote(fresh[1].clone(), 81, None, EventSource::Net)?;
+        bus.flush_event_pipeline().await?;
+        let reconnect = reject_snapshot_writes(node, &id).await?;
+        node.actor.send(delivery).await?;
+        ensure!(node.root(&id).await?.decryption_key_shares.is_empty());
+        node.actor.send(reconnect).await?;
+    } else {
+        node.actor.send(delivery).await?;
+    }
     // Both C4 proofs were checked by signed_c4 in the secure run. Supply the verdict below
     // admission, first for the other node's batch. Only the exact local cause can release C1.
     let [a, b] = checks;
     let a = actix::clock::timeout(Duration::from_secs(10), a).await??;
     let b = actix::clock::timeout(Duration::from_secs(10), b).await??;
+    ensure!(node.root(&id).await?.decryption_key_shares.len() == 1);
     // Crash after dispatch. On node 0 the verdict is in the replay suffix; on node 2 it
     // arrives live. Replaying a verdict consumes its delivery ID even before effects start.
     stop(nodes.into_values().collect()).await?;

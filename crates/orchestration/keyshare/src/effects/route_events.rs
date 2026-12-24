@@ -200,7 +200,17 @@ impl Handler<InterfoldEvent> for ThresholdKeyshare {
                 }
             }
             InterfoldEventData::DecryptionKeyShared(data) => {
-                self.handle_decryption_key_shared(data, ec, ctx.address())
+                if let Err(error) =
+                    self.handle_decryption_key_shared(data, ec.clone(), ctx.address())
+                {
+                    error!(%error, "Failed to handle DecryptionKeyShared");
+                    if self.pending.c4_history.is_some() {
+                        // The live row was journaled after the last scan. Deduplication
+                        // can suppress a retransmission even though local admission failed.
+                        self.pending.c4_scanned = None;
+                        self.retry_c4_start(crate::synchronized::StartC4(ec), ctx);
+                    }
+                }
             }
             InterfoldEventData::DecryptionShareProofSigned(data) => {
                 self.notify_sync(ctx, TypedEvent::new(data, ec))

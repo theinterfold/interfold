@@ -510,6 +510,33 @@ impl ThresholdKeyshare {
                 .all(|d| !state.expelled_parties.contains(&d.party_id)))
     }
 
+    // Only the installed round can have missing C4 rows in this snapshot. An expulsion
+    // can preclude installation altogether, leaving separate recipient/consent evidence.
+    fn c4_history_to_scan(
+        &self,
+        round: &C4Round,
+        recovery: &ThresholdKeyshareRecoveryState,
+    ) -> Option<&Recipient<e3_events::EventStoreQueryBy<e3_events::SeqAgg>>> {
+        self.pending.c4_history.as_ref().filter(|_| {
+            self.pending.c4_scanned != Some(round.digest)
+                && recovery.decryption_verification_complete.is_none()
+                && recovery
+                    .dkg_roster
+                    .as_ref()
+                    .is_some_and(|r| r.dealers == round.proposal.dealers)
+        })
+    }
+
+    fn can_infer_c4_stall(
+        &self,
+        round: &C4Round,
+        recovery: &ThresholdKeyshareRecoveryState,
+        now: u64,
+    ) -> bool {
+        // A missing snapshot row is not evidence of peer silence until recovery succeeds.
+        now >= round.replace_after && self.c4_history_to_scan(round, recovery).is_none()
+    }
+
     /// A peer can see the confirmed roster before we do. Its first delivery is already
     /// journaled and a retransmission may be deduplicated, even across a snapshot cursor.
     fn recover_c4_shares(
@@ -518,15 +545,15 @@ impl ThresholdKeyshare {
         msg: StartC4,
         ctx: &mut actix::Context<Self>,
     ) -> Result<()> {
-        let Some(history) = self.pending.c4_history.clone() else {
+        let recovery = self.recovery.try_get()?;
+        let Some(history) = self.c4_history_to_scan(&round, &recovery).cloned() else {
+            if self.pending.c4_calculation.is_none() {
+                self.pending.c4_start_failures = 0;
+            }
             return Ok(());
         };
-        let recovery = self.recovery.try_get()?;
-        if self.pending.c4_scanned == Some(round.digest)
-            || recovery.decryption_verification_complete.is_some()
-        {
-            return Ok(());
-        }
+        // A retry can follow a partially admitted batch. Leave those slots intact.
+        let recorded: BTreeSet<_> = recovery.decryption_key_shares.into_keys().collect();
         let selected = recovery
             .ciphernode_selected
             .context("missing C4 selection")?;
@@ -545,6 +572,7 @@ impl ThresholdKeyshare {
                         if row.external
                             && row.party_id != selected.party_id
                             && ids.contains(&row.party_id)
+                            && !recorded.contains(&row.party_id)
                             && !shares.contains_key(&row.party_id)
                             && crate::synchronized::validate_c4_message(
                                 &selected,
@@ -568,17 +596,20 @@ impl ThresholdKeyshare {
                 if !actor.current_c4(&round).unwrap_or(false) {
                     return;
                 }
-                match result {
-                    Ok(shares) => {
-                        actor.pending.c4_scanned = Some(round.digest);
-                        for (row, ec) in shares.into_values() {
-                            actor.handle_decryption_key_shared(row, ec, ctx.address());
-                        }
+                let result = result.and_then(|shares| {
+                    for (row, ec) in shares.into_values() {
+                        actor.handle_decryption_key_shared(row, ec, ctx.address())?;
                     }
-                    Err(error) => {
-                        warn!(%error, "Cannot recover early C4 shares");
-                        actor.retry_c4_start(msg, ctx);
-                    }
+                    Ok(())
+                });
+                if let Err(error) = result {
+                    warn!(%error, "Cannot recover early C4 shares");
+                    actor.retry_c4_start(msg, ctx);
+                    return;
+                }
+                actor.pending.c4_scanned = Some(round.digest);
+                if actor.pending.c4_calculation.is_none() {
+                    actor.pending.c4_start_failures = 0;
                 }
             }),
         );
@@ -750,7 +781,7 @@ fn stalled_c4(
     state: &ThresholdKeyshareState,
     recovery: &ThresholdKeyshareRecoveryState,
     round: &C4Round,
-    now: u64,
+    allow_stalls: bool,
     progress: Option<C4Progress>,
 ) -> BTreeSet<u64> {
     let active: BTreeSet<_> = round.proposal.dealers.iter().map(|d| d.party_id).collect();
@@ -759,7 +790,7 @@ fn stalled_c4(
         .copied()
         .filter(|id| state.expelled_parties.contains(id))
         .collect();
-    if now < round.replace_after {
+    if !allow_stalls {
         return expelled;
     }
     // An expulsion is independent of which exchange has stalled.
@@ -808,10 +839,13 @@ impl Handler<ProposeC4> for ThresholdKeyshare {
         let mut ready = self.ready_c4(&state, &recovery)?;
         let mut unavailable = msg.unavailable;
         let mut active = BTreeSet::new();
+        let allow_stalls = prior
+            .as_ref()
+            .is_some_and(|round| self.can_infer_c4_stall(round, &recovery, msg.window.timestamp));
         if let Some(round) = &prior {
             ensure!(deadline == round.proposal.deadline, "C4 deadline changed");
             active.extend(round.proposal.dealers.iter().map(|d| d.party_id));
-            let missing = stalled_c4(&state, &recovery, round, msg.window.timestamp, msg.progress);
+            let missing = stalled_c4(&state, &recovery, round, allow_stalls, msg.progress);
             if missing.is_empty() {
                 return Ok(None);
             }
@@ -826,7 +860,7 @@ impl Handler<ProposeC4> for ThresholdKeyshare {
         };
         if let Some(round) = prior {
             if round.proposal.dealers == dealers
-                || (msg.window.timestamp < round.replace_after
+                || (!allow_stalls
                     && round.proposal.dealers.iter().any(|d| {
                         !state.expelled_parties.contains(&d.party_id) && !dealers.contains(d)
                     }))
@@ -862,11 +896,12 @@ impl Handler<ApproveC4> for ThresholdKeyshare {
         );
         self.c4_inputs(&state, &proposal)?;
         if let Some(round) = self.canonical_keys.c4_round(&state.e3_id) {
+            let recovery = self.recovery.try_get()?;
             let missing = stalled_c4(
                 &state,
-                &self.recovery.try_get()?,
+                &recovery,
                 &round,
-                now_unix_secs(),
+                self.can_infer_c4_stall(&round, &recovery, now_unix_secs()),
                 self.canonical_keys.c4_progress(&state.e3_id),
             );
             ensure!(
@@ -914,13 +949,8 @@ impl Handler<StartC4> for ThresholdKeyshare {
                 if let Err(error) = &result {
                     warn!(%error, "Cannot start confirmed C4 round");
                     actor.retry_c4_start(msg, ctx);
-                } else {
-                    if actor.pending.c4_calculation.is_none() {
-                        actor.pending.c4_start_failures = 0;
-                    }
-                    if let Some(retry) = actor.pending.c4_start_retry.take() {
-                        ctx.cancel_future(retry);
-                    }
+                } else if let Some(retry) = actor.pending.c4_start_retry.take() {
+                    ctx.cancel_future(retry);
                 }
                 result
             }),

@@ -121,40 +121,25 @@ impl ThresholdKeyshare {
         data: DecryptionKeyShared,
         ec: EventContext<Sequenced>,
         self_addr: Addr<Self>,
-    ) {
+    ) -> Result<()> {
         if self.canonical_keys.uses_c4_rounds(&data.e3_id) {
             let Some(round) = self.canonical_keys.c4_round(&data.e3_id) else {
-                return;
+                return Ok(());
             };
-            if !self.current_c4(&round).unwrap_or(false) {
+            if !self.current_c4(&round)? {
                 if let Err(error) = self.hold_confirmed_c4(&round, data, ec) {
                     warn!(%error, "Could not retain early C4 delivery");
                 }
-                return;
+                return Ok(());
             }
         }
         if !data.external {
-            return self.handle_own_decryption_key_share(data, ec);
+            self.handle_own_decryption_key_share(data, ec);
+            return Ok(());
         }
-        let dealer = self
-            .dkg_dealer_address(&data.e3_id, data.party_id)
-            .ok()
-            .flatten();
-        let Some(state) = self.state.get() else {
-            warn!(
-                party_id = data.party_id,
-                e3_id = %data.e3_id,
-                "Dropping decryption key share without its dealer's signature"
-            );
-            return;
-        };
-        let recovery = match self.recovery.try_get() {
-            Ok(recovery) => recovery,
-            Err(err) => {
-                error!("Failed to inspect DecryptionKeyShared recovery state: {err}");
-                return;
-            }
-        };
+        let dealer = self.dkg_dealer_address(&data.e3_id, data.party_id)?;
+        let state = self.state.try_get()?;
+        let recovery = self.recovery.try_get()?;
         let admission = validation::admit_peer_decryption_key_share(
             &data,
             dealer,
@@ -190,7 +175,7 @@ impl ThresholdKeyshare {
                     "Ignoring DecryptionKeyShared after C4 collection completed"
                 ),
             }
-            return;
+            return Ok(());
         }
         if self.params_profile.protocol() == e3_fhe_params::BfvDecryptionProtocol::Synchronized {
             let result = recovery
@@ -208,15 +193,12 @@ impl ThresholdKeyshare {
                 });
             if let Err(error) = result {
                 warn!(%error, "Dropping synchronized C4 before reserving its owner slot");
-                return;
+                return Ok(());
             }
         }
         let recovered_event = TypedEvent::new(data.clone(), ec.clone());
-        if let Err(err) = self.record_decryption_key_share(&recovered_event) {
-            error!("Failed to persist DecryptionKeyShared recovery input: {err}");
-            return;
-        }
-        let result = match &state.state {
+        self.record_decryption_key_share(&recovered_event)?;
+        match &state.state {
             KeyshareState::AggregatingDecryptionKey(_) => {
                 self.handle_early_decryption_key_share(data, ec)
             }
@@ -237,9 +219,6 @@ impl ThresholdKeyshare {
                 );
                 Ok(())
             }
-        };
-        if let Err(err) = result {
-            error!("Failed to handle DecryptionKeyShared: {err}");
         }
     }
 

@@ -376,8 +376,11 @@ fixed.
 On confirmation, keyshare and public-key aggregation also read the journal for deliveries that
 preceded local roster confirmation. They recheck candidate shares, recipient proofs and consents
 against the confirmed roster. This covers messages that domain deduplication may suppress on
-retransmission. A matching local calculation failure retries against current authority with a fresh
-correlation while the original window remains open.
+retransmission. If the snapshot mailbox rejects a live or recovered C4 share for the installed
+roster, keyshare retries the journal scan with backoff. Until the scan succeeds, only confirmed
+expulsions justify a removal on that node. Enqueuing the write does not guarantee a durable flush. A
+matching local calculation failure retries against current authority with a fresh correlation while
+the original window remains open.
 
 A reserve may send its signed C1 contribution and dealer join only once. The collectors retain
 authenticated candidates by full-N slot, even after the initial plan completes. Only the new plan's
