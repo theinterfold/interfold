@@ -23,7 +23,7 @@ pub async fn read_decryption_window<P: Provider + Clone>(
     address: Address,
     e3: &E3id,
 ) -> Result<(u64, u64)> {
-    decryption_window(provider, address, e3, None).await
+    decryption_window(provider, address, e3, None, |_| {}).await
 }
 
 impl<P: Provider + Clone> EthProvider<P> {
@@ -35,15 +35,16 @@ impl<P: Provider + Clone> EthProvider<P> {
         e3: &E3id,
         keys: &CanonicalPublicKeys,
     ) -> Result<(u64, u64)> {
-        decryption_window(self, address, e3, Some(keys)).await
+        decryption_window(self, address, e3, Some(keys), |_| {}).await
     }
 }
 
-async fn decryption_window<P: Provider + Clone>(
+pub(crate) async fn decryption_window<P: Provider + Clone>(
     provider: &EthProvider<P>,
     address: Address,
     e3: &E3id,
     keys: Option<&CanonicalPublicKeys>,
+    observe_head: impl FnOnce(u64),
 ) -> Result<(u64, u64)> {
     ensure!(
         provider.chain_id() == e3.chain_id(),
@@ -56,6 +57,8 @@ async fn decryption_window<P: Provider + Clone>(
         .await?
         .context("missing head for decryption deadline")?
         .header;
+    // The writer must retain this observation even if a subsequent RPC fails.
+    observe_head(head.timestamp);
     let id = e3.clone().try_into()?;
     let deadline: u64 = contract
         .getDeadlines(id)

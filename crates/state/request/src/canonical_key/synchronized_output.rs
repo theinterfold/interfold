@@ -585,6 +585,14 @@ impl CanonicalPublicKeys {
             if plan.designated_mask().is_none() {
                 return false;
             }
+            if let Some(delivery) = p.delivery.get(&message.vote.attempt) {
+                let Ok(position) = plan.roster_position(message.vote.party_id) else {
+                    return false;
+                };
+                if delivery.already_observed(position, message) {
+                    return false;
+                }
+            }
             let attempt = match message.vote.attempt {
                 0 => Some(plan.attempt()),
                 n => p.attempts.get(n as usize - 1).copied(),

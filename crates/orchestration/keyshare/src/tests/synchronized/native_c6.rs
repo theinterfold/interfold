@@ -762,11 +762,23 @@ async fn repair_and_finish_prior_attempt(size: CiphernodesCommitteeSize) -> Resu
         a.receive(&plan, message).await?;
     }
     let last = release(&b.keys, last).await?;
-    b.receive(&plan, last.clone()).await?;
     let ready = |peer: &Peer| {
         let (delivery, timing, active) = peer.keys.synchronized_failover(&plan).unwrap();
         delivery.ready(&plan, timing, 91, active).unwrap()
     };
+    // A signed, full-width placeholder reaches the pinned verifier. The scan must
+    // finish without counting that row, then accept the owner's corrected proof.
+    let mut placeholder = last.clone();
+    let bundle = placeholder.bundle.as_mut().unwrap();
+    let signed = &mut bundle.signed_decryption_proofs[0];
+    let mut payload = signed.payload.clone();
+    payload.proof.data = ArcBytes::from_bytes(&scalar(1)?.repeat(payload.proof.data.len() / 32));
+    *signed = SignedProofPayload::sign(payload, &setup.signers[bundle.party_id as usize])?;
+    e3_zk_prover::synchronized::fixed_set::authenticate(&plan, bundle)?;
+    let missing = ready(&b);
+    b.receive(&plan, placeholder).await?;
+    assert_eq!(ready(&b), missing);
+    b.receive(&plan, last.clone()).await?;
     assert_eq!(ready(&b).phase, DeliveryPhase::Proof);
     assert_eq!(ready(&b).removed, 1);
     for phase in [DeliveryPhase::Commitment, DeliveryPhase::Proof] {

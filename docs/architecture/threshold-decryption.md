@@ -157,7 +157,9 @@ confirmed registry log can extend the sequence; a READY certificate, transaction
 head-state read grants no authority. The projection reconstructs every predecessor from the journal
 and checks numbering, masks, eligibility and activation times. A gap or conflict in a tracked
 request stops the live pipeline and retires the previous authorization. Registry logs for an
-unsupported request skipped by the reader confer no authority.
+unsupported request skipped by the reader confer no authority. If a supported synchronized request
+arrives after its first advance, the projection rejects that history before admitting the request.
+Starting at attempt zero would lose the confirmed successor.
 
 1. **Commit.** A designated owner must receive the latest authorization live with effects enabled
    (the opening for attempt zero). It reserves and flushes independent noise once per attempt,
@@ -177,20 +179,26 @@ unsupported request skipped by the reader confer no authority.
 3. **Reconcile.** With incomplete commitments, remove only missing or conflicting committers after
    the commitment cutoff. With complete commitments, wait through the additional proof window and
    remove only owners missing valid bundles. A lagging journal or inconclusive local verification
-   defers voting. Once the opening is known, rejected vote signatures cannot extend the range
-   awaiting verification. A completed scan wakes waiting owners to recheck READY and C6 against
-   current authority. Peers answer disagreement with the original authenticated headers or verified
-   bundles, including after pinning a result. On restart, only pinned rows from other attempts are
-   reverified for repair. They cannot change the winner. Late delivery can shrink the missing set or
-   switch the local phase. Convergence depends on eventual delivery within the remaining window.
+   defers voting. The collector checks the local C6 verification key against the request pin and
+   passes those same bytes to bb. This lets it reject a proof decoding error without confusing it
+   with a local key error. Missing artifacts, unknown backend pins and process failures still retry.
+   Once the opening is known, rejected vote signatures and repeats of retained votes or verified
+   rows cannot extend the range awaiting verification. A new proof for a known commitment still
+   needs checking until the slot verifies. A completed scan wakes waiting owners to recheck READY
+   and C6 against current authority. Peers answer disagreement with the original authenticated
+   headers or verified bundles, including after pinning a result. On restart, only pinned rows from
+   other attempts are reverified for repair. They cannot change the winner. Late delivery can shrink
+   the missing set or switch the local phase. Convergence depends on eventual delivery within the
+   remaining window.
 4. **Advance.** All T+1 successor owners must sign the same parent attempt and mask, scope, phase,
    removal mask and expiry. READY omits the successor mask so another agreeing spare can fill a
    vacancy. Prefer parent signers, then spares, and encode signatures in H order. Proposers stagger
    by eligible rank. A collector keeps two votes per signer, phase and missing count so that
    narrowing a mask does not displace a still-matching vote. While the collector catches up, the
    writer rechecks expiry and settlement with capped exponential backoff. Waiting does not consume
-   transport retries. A newer head can shorten the wait to the remaining vote lifetime; a stalled
-   head or transport retry cannot extend it. The writer checks that same budget before gas
+   transport retries. Each observed head limits the remaining vote lifetime from the start of the
+   head read, even when the subsequent deadline read fails. A stalled head or transport retry cannot
+   extend it. The writer rechecks both the budget and the collector's certificate before gas
    estimation and again after the nonce lookup, before reserving a nonce. A transaction already
    broadcast can still expire before inclusion. The registry checks active membership and
    signatures; it cannot observe who received a message. The first valid transaction consumes the

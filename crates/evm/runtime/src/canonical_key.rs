@@ -44,6 +44,7 @@ pub struct CanonicalKeyProjection {
     synchronized_authorities:
         HashMap<E3id, crate::contracts::ISynchronizedDkgPublication::Authority>,
     synchronized_proofs: HashMap<E3id, SynchronizedPublicationObservation>,
+    attempts_before_request: HashSet<E3id>,
 }
 
 impl CanonicalKeyProjection {
@@ -62,6 +63,7 @@ impl CanonicalKeyProjection {
             early_shares: EarlyShares::default(),
             synchronized_authorities: HashMap::new(),
             synchronized_proofs: HashMap::new(),
+            attempts_before_request: HashSet::new(),
         }
     }
 
@@ -185,6 +187,7 @@ impl CanonicalKeyProjection {
             self.assemblies.retain(|candidate, _| candidate.0 != id);
             self.synchronized_authorities.remove(&id);
             self.synchronized_proofs.remove(&id);
+            self.attempts_before_request.remove(&id);
             self.closed
                 .entry(id)
                 .and_modify(|confirmed| *confirmed |= chain_fact)
@@ -288,6 +291,12 @@ impl CanonicalKeyProjection {
                     .contains_key(&request.e3_id.chain_id())
                     && (request.params_profile.admission_enabled() || dormant_setup)
                 {
+                    if dormant_setup && self.attempts_before_request.contains(&request.e3_id) {
+                        return self.reject_attempt_history(
+                            Some(&request.e3_id),
+                            anyhow::anyhow!("confirmed decryption attempt preceded its request"),
+                        );
+                    }
                     if let Some(previous) = self.requests.get(&request.e3_id) {
                         if dormant_setup
                             || previous.params_profile.protocol()
@@ -345,17 +354,7 @@ impl CanonicalKeyProjection {
                     && log.event_name == "SynchronizedDecryptionAttemptAuthorized" =>
             {
                 if let Err(error) = self.record_synchronized_attempt(event, log) {
-                    // A missing or conflicting confirmed transition also invalidates the
-                    // previous live authorization. Fence workers before fanout and shutdown.
-                    if let Some(bus) = &self.bus {
-                        if let Some(id) = &log.e3_id {
-                            self.keys.retire_synchronized_output(id);
-                        }
-                        let reason = format!("canonical key projection: {error:#}");
-                        let _ = self.rejection.set(reason.clone());
-                        bus.fail_event_pipeline(reason);
-                    }
-                    return Err(error);
+                    return self.reject_attempt_history(log.e3_id.as_ref(), error);
                 }
             }
             InterfoldEventData::EvmLogObserved(log)
@@ -503,8 +502,21 @@ impl CanonicalKeyProjection {
         })
     }
 
+    fn reject_attempt_history(&self, id: Option<&E3id>, error: anyhow::Error) -> Result<()> {
+        // Fence the previous live authorization before snapshot admission or domain delivery.
+        if let Some(bus) = &self.bus {
+            if let Some(id) = id {
+                self.keys.retire_synchronized_output(id);
+            }
+            let reason = format!("canonical key projection: {error:#}");
+            let _ = self.rejection.set(reason.clone());
+            bus.fail_event_pipeline(reason);
+        }
+        Err(error)
+    }
+
     fn record_synchronized_attempt(
-        &self,
+        &mut self,
         event: &InterfoldEvent,
         log: &e3_events::EvmLogObserved,
     ) -> Result<()> {
@@ -525,9 +537,10 @@ impl CanonicalKeyProjection {
                 && event.aggregate_id().to_chain_id() == Some(log.chain_id),
             "attempt observation has inconsistent request identity"
         );
-        // The reader skips unsupported E3Requested events but still journals registry logs.
-        // Enforce the full predecessor chain for every request we did observe.
+        // The reader skips unsupported requests but still journals registry logs. Remember
+        // only the ID: a later supported request cannot safely restart at attempt zero.
         if !self.requests.contains_key(&id) {
+            self.attempts_before_request.insert(id);
             return Ok(());
         }
         self.keys.remember_synchronized_attempt(

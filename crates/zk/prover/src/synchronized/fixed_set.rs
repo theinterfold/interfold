@@ -144,15 +144,12 @@ pub fn verify_contribution(
     {
         return Ok(false);
     }
-    super::decryption::child_key(
+    let key = super::decryption::child_key(
         prover,
         &Configs::for_profile(plan.profile(), plan.committee())?,
         CircuitName::ThresholdShareDecryption,
     )?;
-    let namespace = plan
-        .profile()
-        .artifacts_dir_for_committee(plan.committee())?;
-    Ok(prover.verify_proof(proof, job, bundle.party_id, &namespace)?)
+    Ok(prover.verify_pinned_c6(proof, job, bundle.party_id, &key.verification_key_bytes)?)
 }
 
 pub fn verify_saved_result(

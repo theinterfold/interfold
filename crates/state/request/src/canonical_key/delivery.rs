@@ -127,6 +127,26 @@ pub struct AttemptDelivery {
 }
 
 impl AttemptDelivery {
+    /// Projection sees retransmissions even when domain deduplication suppresses the wake.
+    /// A known header can still carry the first valid proof or a correction.
+    pub(super) fn already_observed(
+        &self,
+        position: usize,
+        message: &SynchronizedDecryptionMessage,
+    ) -> bool {
+        match message.vote.statement {
+            DecryptionStatement::Commitment(hash) => {
+                self.conflicts.contains_key(&position)
+                    || (self.committed(position) == Some(hash)
+                        && (message.bundle.is_none() || self.verified & (1 << position) != 0))
+            }
+            DecryptionStatement::Ready(r) => self
+                .votes
+                .get(&(position, r.phase as u8, r.removed.count_ones()))
+                .is_some_and(|votes| votes.iter().any(|(old, _)| *old == r)),
+        }
+    }
+
     /// Validate before reserving any slot. A bundle carries its own signed opening commitment.
     /// A competing signature never overwrites a stored commitment or verified row.
     pub fn observe(

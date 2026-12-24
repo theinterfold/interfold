@@ -19,9 +19,11 @@ struct CollectorWait {
 }
 
 impl CollectorWait {
-    fn observe_head(&mut self, ttl: Duration) {
+    fn observe_head(&mut self, requested: Instant, ttl: Duration) {
         // A newer head can shorten the wait. A stalled head or RPC retry cannot extend it.
-        self.budget = self.budget.min(self.start.elapsed().saturating_add(ttl));
+        self.budget = self
+            .budget
+            .min(requested.duration_since(self.start).saturating_add(ttl));
     }
 
     fn remaining(&self) -> Duration {
@@ -123,79 +125,87 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
             {
                 return Ok(None);
             }
-            let (deadline, now) = provider
-                .read_synchronized_window(key.interfold_address, e3, keys)
-                .await?;
-            let expires = intent.ready.valid_until.min(deadline);
-            if now >= expires || plan.check_current(keys, &ct).is_err() {
-                return Ok(None);
-            }
-            collector_wait
-                .lock()
-                .expect("collector wait lock")
-                .observe_head(Duration::from_secs(expires - now));
-            match keys.preflight_synchronized_failover(&plan) {
-                Ok(None) => return Ok(None),
-                Ok(Some((delivery, timing, active))) => {
-                    if timing.deadline != deadline
-                        || delivery
-                            .certificate(&plan, timing, now, active, proposer)
-                            .as_ref()
-                            != Some(intent)
-                    {
-                        return Ok(None);
-                    }
-                    break;
-                }
-                Err(error) => {
-                    let delay = collector_wait
+            let requested = Instant::now();
+            let (deadline, now) = crate::dkg_timing::decryption_window(
+                provider,
+                key.interfold_address,
+                e3,
+                Some(keys),
+                |timestamp| {
+                    let ttl = intent.ready.valid_until.saturating_sub(timestamp);
+                    collector_wait
                         .lock()
                         .expect("collector wait lock")
-                        .next_delay();
-                    if delay.is_zero() {
-                        return Ok(None);
-                    }
-                    debug!(%error, ?delay, "Waiting for synchronized collector");
-                    tokio::time::sleep(delay).await;
+                        .observe_head(requested, Duration::from_secs(ttl));
+                },
+            )
+            .await?;
+            if now >= intent.ready.valid_until.min(deadline)
+                || plan.check_current(keys, &ct).is_err()
+            {
+                return Ok(None);
+            }
+            // A new scan can start during gas estimation or the signer lock wait.
+            // If it is still pending, resume polling against the same expiry.
+            let mut lag = None;
+            let mut should_send = || match keys.preflight_synchronized_failover(&plan) {
+                Ok(None) => false,
+                Ok(Some((delivery, timing, active))) => {
+                    timing.deadline == deadline
+                        && delivery
+                            .certificate(&plan, timing, now, active, proposer)
+                            .as_ref()
+                            == Some(intent)
+                        && !collector_wait
+                            .lock()
+                            .expect("collector wait lock")
+                            .remaining()
+                            .is_zero()
+                }
+                Err(error) => {
+                    lag = Some(error);
+                    false
+                }
+            };
+            if should_send() {
+                let certificate = ISynchronizedDkgPublication::Certificate {
+                    parent: intent.parent,
+                    removed: intent.ready.removed,
+                    designated: intent.designated,
+                    phase: intent.ready.phase as u8,
+                    validUntil: intent.ready.valid_until,
+                    signatures: intent
+                        .signatures
+                        .iter()
+                        .map(|s| Bytes::copy_from_slice(s))
+                        .collect(),
+                }
+                .abi_encode();
+                if let Some(pending) = send_with_next_nonce_if(
+                    provider,
+                    contract.advanceDecryptionAttempt(id, certificate.into()),
+                    should_send,
+                )
+                .await?
+                {
+                    let receipt = pending.get_receipt().await?;
+                    require_successful_receipt("advance decryption attempt", &receipt)?;
+                    return Ok(Some(receipt));
                 }
             }
-        }
-        // A transport retry or the transaction's own preparation can outlast the vote.
-        let still_live = || {
-            !collector_wait
+            let Some(error) = lag else {
+                return Ok(None);
+            };
+            let delay = collector_wait
                 .lock()
                 .expect("collector wait lock")
-                .remaining()
-                .is_zero()
-        };
-        if !still_live() {
-            return Ok(None);
+                .next_delay();
+            if delay.is_zero() {
+                return Ok(None);
+            }
+            debug!(%error, ?delay, "Waiting for synchronized collector");
+            tokio::time::sleep(delay).await;
         }
-        let certificate = ISynchronizedDkgPublication::Certificate {
-            parent: intent.parent,
-            removed: intent.ready.removed,
-            designated: intent.designated,
-            phase: intent.ready.phase as u8,
-            validUntil: intent.ready.valid_until,
-            signatures: intent
-                .signatures
-                .iter()
-                .map(|s| Bytes::copy_from_slice(s))
-                .collect(),
-        }
-        .abi_encode();
-        let Some(pending) = send_with_next_nonce_if(
-            provider,
-            contract.advanceDecryptionAttempt(id, certificate.into()),
-            still_live,
-        )
-        .await?
-        else {
-            return Ok(None);
-        };
-        let receipt = pending.get_receipt().await?;
-        require_successful_receipt("advance decryption attempt", &receipt)?;
-        Ok(Some(receipt))
     }
 }
 
