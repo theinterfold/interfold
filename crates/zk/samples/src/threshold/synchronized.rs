@@ -74,7 +74,7 @@ pub struct Sample {
 impl Sample {
     pub fn generate(cfg: &Configs) -> Result<Self> {
         ensure!(cfg.committee == CiphernodesCommitteeSize::Minimum);
-        Self::generate_for(cfg, &OWNERS)
+        Self::generate_for(cfg, &OWNERS, 0)
     }
 
     pub fn micro_x3(cfg: &Configs) -> Result<Self> {
@@ -83,14 +83,20 @@ impl Sample {
     }
 
     pub fn candidate_x3(cfg: &Configs) -> Result<Self> {
-        Self::generate_for(cfg, candidate_roster(cfg.committee)?)
+        Self::generate_for(cfg, candidate_roster(cfg.committee)?, 0)
     }
 
-    fn generate_for(cfg: &Configs, roster: &'static [u32]) -> Result<Self> {
+    /// Simulate a first replacement after the lowest roster position went silent.
+    pub fn replacement(cfg: &Configs) -> Result<Self> {
+        ensure!(cfg.profile.supports_replacement(cfg.committee));
+        Self::generate_for(cfg, candidate_roster(cfg.committee)?, 1)
+    }
+
+    fn generate_for(cfg: &Configs, roster: &'static [u32], first: usize) -> Result<Self> {
         request_prf(cfg.profile)?;
         let committee = cfg.committee.values();
         ensure!(committee.h == roster.len() && committee.threshold < roster.len());
-        let owners = &roster[..=committee.threshold];
+        let owners = &roster[first..=first + committee.threshold];
         let params = &cfg.threshold;
         let mut rng = rand::rng();
         let mut manager = ShareManager::new(committee.n, committee.threshold, params.clone())?;
@@ -142,7 +148,7 @@ impl Sample {
         let mut bundles = Vec::with_capacity(roster.len());
         let mut partials = Vec::new();
         let mut native = Vec::new();
-        for (slot, &owner) in roster.iter().enumerate() {
+        for &owner in roster {
             let i = owner as usize;
             let sk = Zeroizing::new(
                 manager.aggregate_collected_shares(
@@ -175,7 +181,7 @@ impl Sample {
             )?;
             sk_commitments.push(sk_commitment);
             bundles.push(bundle);
-            if slot >= owners.len() {
+            if !owners.contains(&owner) {
                 continue;
             }
             // Native keys use full committee indices; the C4 opening selects its H rows.
@@ -231,14 +237,19 @@ impl Sample {
             .partials
             .get(index)
             .context("unknown designated slot")?;
-        let owner = self.roster[index];
+        let owner = u32::try_from(p.coordinate - 1)?;
+        let row = self
+            .roster
+            .binary_search(&owner)
+            .ok()
+            .context("missing owner")?;
         let opening = Opening {
             setup: SETUP,
             domain: DOMAIN,
             owner,
             roster: self.roster,
-            expected_sk: &self.sk_commitments[index],
-            expected_bundle: &self.bundles[index],
+            expected_sk: &self.sk_commitments[row],
+            expected_bundle: &self.bundles[row],
             expected_ct: &self.commitment,
             outgoing: &p.outgoing,
             incoming: &p.incoming,

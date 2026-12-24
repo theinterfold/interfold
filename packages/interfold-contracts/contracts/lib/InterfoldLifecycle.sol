@@ -33,6 +33,9 @@ import {
     ISynchronizedDkgPublicationVerifier
 } from "../interfaces/ISynchronizedDkgPublication.sol";
 import {
+    ISynchronizedAttemptTiming
+} from "../interfaces/ISynchronizedDecryption.sol";
+import {
     SynchronizedDecryptionVerifier
 } from "../verifiers/bfv/SynchronizedDecryptionVerifier.sol";
 import { FailurePayerLib } from "./FailurePayerLib.sol";
@@ -131,16 +134,17 @@ library InterfoldLifecycle {
         mapping(bytes32 => IDecryptionVerifier) storage decryptionRoutes
     ) external returns (IPkVerifier pk, IDecryptionVerifier decryption) {
         ActiveCryptoConfig.validateEncryptionScheme(encryptionSchemeId);
-        bytes32 paramsHash = keccak256(encodedParams);
-        CiphertextVerifierStorage.Layout
-            storage state = _ciphertextVerifierLayout();
-        ICiphertextVerifier verifier = state.current[encryptionSchemeId];
-        if (address(verifier) == address(0))
-            revert IInterfold.InvalidEncryptionScheme(encryptionSchemeId);
-        state.requests[e3Id] = CiphertextVerifierStorage.RequestConfig(
-            verifier,
-            paramsHash
-        );
+        {
+            CiphertextVerifierStorage.Layout
+                storage state = _ciphertextVerifierLayout();
+            ICiphertextVerifier verifier = state.current[encryptionSchemeId];
+            if (address(verifier) == address(0))
+                revert IInterfold.InvalidEncryptionScheme(encryptionSchemeId);
+            state.requests[e3Id] = CiphertextVerifierStorage.RequestConfig(
+                verifier,
+                keccak256(encodedParams)
+            );
+        }
         bool synchronized = _isSynchronizedVerifierRoute(configId);
         bytes32 route = synchronized ? configId : encryptionSchemeId;
         pk = pkRoutes[route];
@@ -153,11 +157,18 @@ library InterfoldLifecycle {
                 address(pk),
                 configId
             );
-            _validateSynchronizedDecryption(
+            uint256 requiredWindow = _validateSynchronizedDecryption(
                 address(decryption),
                 configId,
                 registry
             );
+            if (
+                requiredWindow != 0 &&
+                IInterfold(address(this))
+                    .getE3TimeoutConfig(e3Id)
+                    .decryptionWindow <
+                requiredWindow
+            ) revert IInterfold.UnsupportedCryptoConfig();
         }
     }
 
@@ -878,13 +889,19 @@ library InterfoldLifecycle {
         return true;
     }
 
+    // Both getters are optional on other verifier routes.
+    function _probeVerifier(
+        address verifier,
+        bytes4 selector
+    ) private view returns (bool, bytes memory) {
+        return verifier.staticcall(abi.encodeWithSelector(selector));
+    }
+
     // A synchronized wrapper must never occupy an SS default, even if its H/T matches.
     function _rejectSynchronizedDefault(address verifier) private view {
-        (bool ok, bytes memory result) = verifier.staticcall(
-            abi.encodeCall(
-                ISynchronizedDkgPublicationVerifier.CRYPTO_CONFIG_ID,
-                ()
-            )
+        (bool ok, bytes memory result) = _probeVerifier(
+            verifier,
+            ISynchronizedDkgPublicationVerifier.CRYPTO_CONFIG_ID.selector
         );
         if (
             ok &&
@@ -897,12 +914,12 @@ library InterfoldLifecycle {
         address verifier,
         bytes32 id,
         address registry
-    ) private view {
+    ) private view returns (uint256 requiredWindow) {
         SynchronizedDecryptionVerifier wrapper = SynchronizedDecryptionVerifier(
             verifier
         );
         (bytes32 c6, bytes32 c7) = BfvProtocol.synchronizedChildKeys(id);
-        (, , uint32 t) = BfvProtocol.synchronizedDimensions(id);
+        (, uint32 h, uint32 t) = BfvProtocol.synchronizedDimensions(id);
         if (
             c6 == 0 ||
             c7 == 0 ||
@@ -912,6 +929,37 @@ library InterfoldLifecycle {
             wrapper.C6_KEY_HASH() != c6 ||
             wrapper.C7_KEY_HASH() != c7
         ) revert IInterfold.UnsupportedCryptoConfig();
+        // Even attempt zero needs the frozen timing before owners can commit.
+        if (h > uint256(t) + 1)
+            requiredWindow = _validateAttemptTiming(verifier);
+    }
+
+    function _validateAttemptTiming(
+        address verifier
+    ) private view returns (uint256) {
+        (bool ok, bytes memory result) = _probeVerifier(
+            verifier,
+            ISynchronizedAttemptTiming.attemptTiming.selector
+        );
+        if (!ok || result.length != 5 * 32)
+            revert IInterfold.UnsupportedCryptoConfig();
+        (
+            uint64 commitmentWindow,
+            uint64 proofWindow,
+            uint64 readyTtl,
+            ,
+            uint64 completionReserve
+        ) = abi.decode(result, (uint64, uint64, uint64, uint64, uint64));
+        // The parent proof timeout must leave room for a complete successor.
+        // READY, inclusion and exclusive expiry each need a distinct second.
+        if (
+            commitmentWindow == 0 ||
+            proofWindow == 0 ||
+            readyTtl < 3 ||
+            completionReserve == 0
+        ) revert IInterfold.UnsupportedCryptoConfig();
+        uint256 attemptWindow = uint256(commitmentWindow) + proofWindow;
+        return attemptWindow + attemptWindow + completionReserve + 3;
     }
 
     /// @notice Checks the request input window and total duration.

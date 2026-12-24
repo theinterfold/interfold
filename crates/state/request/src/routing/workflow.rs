@@ -79,7 +79,10 @@ impl RequestRouter {
             if has_context
                 && msg.source() == EventSource::Evm
                 && log.contract == "CiphernodeRegistry"
-                && log.event_name == "CommitteeProofPublished"
+                && matches!(
+                    log.event_name.as_str(),
+                    "CommitteeProofPublished" | "SynchronizedDecryptionAttemptAuthorized"
+                )
                 && !log.e3_id.as_ref().is_some_and(|id| completed.contains(id))
             {
                 return RoutingDecision::Process {

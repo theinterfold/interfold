@@ -146,6 +146,18 @@ fn inputs_for(setup: &Setup, dealers: &BTreeSet<u64>, owner: usize) -> Result<In
         a.sk_commitment,
         a.key_bundle,
         commitment,
+    ]);
+    if setup
+        .config
+        .profile
+        .supports_replacement(setup.config.committee)
+    {
+        fields.push(scalar(
+            e3_request::canonical_key::DecryptionAttempt::initial(setup.config.committee)
+                .designated,
+        )?);
+    }
+    fields.extend([
         scalar(share_hash)?,
         e3_bfv_client::client::validate_synchronized_ciphertext(&ct, params, commitment)?,
     ]);

@@ -8,6 +8,22 @@ import { IInterfold } from "../interfaces/IInterfold.sol";
 import { E3 } from "../interfaces/IE3.sol";
 import { IDecryptionVerifier } from "../interfaces/IDecryptionVerifier.sol";
 import { InterfoldLifecycle } from "../lib/InterfoldLifecycle.sol";
+import { SynchronizedRouteHarness } from "./SynchronizedRouteHarness.sol";
+
+/// Exercise failover request binding against a frozen decryption window.
+contract SynchronizedTimedRouteHarness is SynchronizedRouteHarness {
+    uint256 private window = 3600;
+
+    function setDecryptionWindow(uint256 seconds_) external {
+        window = seconds_;
+    }
+
+    function getE3TimeoutConfig(
+        uint256
+    ) external view returns (IInterfold.E3TimeoutConfig memory config) {
+        config.decryptionWindow = window;
+    }
+}
 
 /// Seed only the disabled request's application/DA checkpoint. Use the real lifecycle's
 /// request-bound proof check against the registry that actually accepted the DKG publication.
@@ -56,6 +72,16 @@ contract SynchronizedDecryptionControllerHarness is
         uint256 id
     ) external view returns (IInterfold.E3Deadlines memory) {
         return deadlines[id];
+    }
+
+    function setDecryptionDeadline(uint256 id, uint256 deadline) external {
+        deadlines[id].decryptionDeadline = deadline;
+    }
+
+    function getE3TimeoutConfig(
+        uint256
+    ) external pure returns (IInterfold.E3TimeoutConfig memory config) {
+        config.decryptionWindow = 3600;
     }
 
     function failureCondition(

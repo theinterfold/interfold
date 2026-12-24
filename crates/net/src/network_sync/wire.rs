@@ -309,20 +309,20 @@ mod tests {
     use e3_ciphernode_config::NetworkProfile;
     use e3_events::AggregateId;
 
-    // The locked wire bytes for gossip wire 8 and sync wire 7.
+    // The locked wire bytes for gossip wire 9 and sync wire 8.
     const GOSSIP_LEN: usize = 390;
-    const GOSSIP_DIGEST: &str = "5b49aca90736de8b8686641a2ae9a1cc5af1f9d80e6d26c0b871a55ffb713c7d";
+    const GOSSIP_DIGEST: &str = "fc23ef4aae3b421c1fc7de0d3043beb0d3b4e268d55412f16d175957f0a70229";
     const FETCH_LEN: usize = 82;
-    const FETCH_DIGEST: &str = "b60dc42e62e883e6e77ed5d8ea854ec68771adb58d077e43aab918fed77aa673";
+    const FETCH_DIGEST: &str = "eb95a9346aecf46e5599d718576c6b70b04328a204efb9e505dbb014701a8ac0";
     const BATCH_LEN: usize = 314;
-    const BATCH_DIGEST: &str = "5d8b762e1f1a26a8f8672a25d2e4419efc2842ff34d4e617ee8f107675dc8e68";
+    const BATCH_DIGEST: &str = "beb3d0b17b4f578799180181027f3a03eab9828176af461132733c7bf9b63de6";
     const REQUEST_FRAME: (usize, &str) = (
         119,
-        "959cb88a7ab282655010ad49e5e708625c99b6fdbb71bf5d3d64f117cdd6f026",
+        "b73ad2e9b9989bddaf20ec8f39956596fa6e8e8062ac64ac2a2fd1ffade005ce",
     );
     const OK_FRAME: (usize, &str) = (
         88,
-        "9726d172d8e987aed66d22f0a8b265296696d9ae32fb141640179ecfef81cf7c",
+        "c39f03d4d59202d97d3b02389a110481b49a49f9486b01b863f52e55d79ca681",
     );
     const BAD_REQUEST_FRAME: (usize, &str) = (
         24,
@@ -563,27 +563,106 @@ mod tests {
     }
 
     #[test]
+    fn synchronized_decryption_gossip_and_history_only_admit_owner_messages() -> Result<()> {
+        use e3_events::*;
+        use e3_utils::ArcBytes;
+        let policy = NetworkPolicy::local_unrestricted();
+        let id = E3id::new("2462", 1);
+        let ready = DecryptionReady {
+            phase: DeliveryPhase::Proof,
+            removed: 1,
+            valid_until: 100,
+        };
+        let event = |data| {
+            InterfoldEvent::<Unsequenced>::new_with_timestamp(
+                data,
+                None,
+                1,
+                None,
+                EventSource::Local,
+            )
+        };
+        let mut batch = EventBatch {
+            events: vec![],
+            next: BatchCursor::Next(9),
+            aggregate_id: AggregateId::new(1),
+            observed_from: Some(1),
+        };
+        let header = SynchronizedDecryptionMessage {
+            vote: DecryptionVote {
+                e3_id: id.clone(),
+                party_id: 1,
+                attempt: 0,
+                designated: 1023,
+                statement: DecryptionStatement::Commitment([7; 32]),
+            },
+            signature: ArcBytes::from_bytes(&[8; 65]),
+            bundle: None,
+        };
+        let mut bundle = header.clone();
+        bundle.bundle = Some(Box::new(DecryptionshareCreated {
+            e3_id: id.clone(),
+            party_id: 1,
+            node: "node-1".into(),
+            decryption_share: vec![ArcBytes::from_bytes(&[9; 32])],
+            signed_decryption_proofs: vec![],
+        }));
+        let mut vote = header.clone();
+        vote.vote.statement = DecryptionStatement::Ready(ready);
+        for message in [header.clone(), bundle, vote] {
+            let original = event(message.into());
+            let gossip: GossipData = original.clone().into_sequenced(1).try_into()?;
+            assert_eq!(
+                decode_gossip(&encode_gossip(&gossip, &policy, None)?, &policy, Utc::now())?,
+                gossip
+            );
+            batch.events.push(original);
+        }
+        let bytes: Vec<u8> = batch.clone().try_into()?;
+        let decoded: EventBatch<InterfoldEvent<Unsequenced>> = bytes.try_into()?;
+        assert_eq!(decoded.events.len(), batch.events.len());
+        for (received, original) in decoded.events.iter().zip(batch.events) {
+            policy.validate_peer_event(received)?;
+            assert_eq!(received.get_data(), original.get_data());
+        }
+        let intent = SynchronizedAdvanceReady {
+            e3_id: id,
+            parent: 0,
+            designated: 2046,
+            ready,
+            signatures: vec![],
+        };
+        for local in [
+            event(SynchronizedDecryptionRelay(header).into()),
+            event(intent.into()),
+        ] {
+            assert!(policy.validate_peer_event(&local).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn previous_gossip_and_sync_majors_are_rejected_before_payload_decoding() -> Result<()> {
         let policy = NetworkPolicy::local_unrestricted();
         let bytes = encode_gossip(&forwardable_gossip(), &policy, None)?;
         let mut old: GossipWireEnvelope = bincode::deserialize(&bytes)?;
-        old.schema_version = 6;
+        old.schema_version = 8;
         old.payload = vec![255]; // Even malformed payloads stop at the version boundary.
         assert!(
             decode_gossip(&bincode::serialize(&old)?, &policy, Utc::now())
                 .unwrap_err()
                 .to_string()
-                .contains("unsupported gossip schema version 6")
+                .contains("unsupported gossip schema version 8")
         );
         let bytes = encode_sync(SyncMessageKind::FetchEvents, &7u64)?;
         let mut old: SyncWireEnvelope = bincode::deserialize(&bytes)?;
-        old.schema_version = 5;
+        old.schema_version = 7;
         old.payload = vec![255];
         assert!(
             decode_sync::<u64>(&bincode::serialize(&old)?, SyncMessageKind::FetchEvents)
                 .unwrap_err()
                 .to_string()
-                .contains("unsupported sync schema version 5")
+                .contains("unsupported sync schema version 7")
         );
         Ok(())
     }
@@ -638,12 +717,12 @@ mod tests {
         let policy = NetworkPolicy::local_unrestricted();
         let gossip = encode_gossip(&forwardable_gossip(), &policy, Some([7; 16])).unwrap();
         let mut prior = gossip.clone();
-        prior[4..6].copy_from_slice(&6u16.to_le_bytes());
+        prior[4..6].copy_from_slice(&8u16.to_le_bytes());
         assert_locked_bytes(
             "unchanged SS gossip payload",
             &prior,
             GOSSIP_LEN,
-            "58e1c8b3e268657b73e9782890b95309ea9725d30fa66b041884b1c16fc2ecfc",
+            "5b49aca90736de8b8686641a2ae9a1cc5af1f9d80e6d26c0b871a55ffb713c7d",
         );
         assert_locked_bytes("gossip event envelope", &gossip, GOSSIP_LEN, GOSSIP_DIGEST);
 
@@ -651,12 +730,12 @@ mod tests {
             .try_into()
             .unwrap();
         let mut prior = fetch.clone();
-        prior[4..6].copy_from_slice(&5u16.to_le_bytes());
+        prior[4..6].copy_from_slice(&7u16.to_le_bytes());
         assert_locked_bytes(
             "unchanged FetchEvents payload",
             &prior,
             FETCH_LEN,
-            "3f79eeac430a9527c4703230064fa10039bd2ceb0f36f9d29782272f473840e0",
+            "b60dc42e62e883e6e77ed5d8ea854ec68771adb58d077e43aab918fed77aa673",
         );
         assert_locked_bytes("FetchEvents", &fetch, FETCH_LEN, FETCH_DIGEST);
 
@@ -669,12 +748,12 @@ mod tests {
         .try_into()
         .unwrap();
         let mut prior = batch.clone();
-        prior[4..6].copy_from_slice(&5u16.to_le_bytes());
+        prior[4..6].copy_from_slice(&7u16.to_le_bytes());
         assert_locked_bytes(
             "unchanged SS EventBatch payload",
             &prior,
             BATCH_LEN,
-            "791aaea600f1eb91345539f6fd84d3e2c8843325faa2597900f5891c131a4aaa",
+            "5d8b762e1f1a26a8f8672a25d2e4419efc2842ff34d4e617ee8f107675dc8e68",
         );
         assert_locked_bytes("EventBatch", &batch, BATCH_LEN, BATCH_DIGEST);
     }

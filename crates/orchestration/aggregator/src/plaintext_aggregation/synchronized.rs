@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 
-//! Fixed-set plaintext recipient. The journal is the durable input queue on every committee
+//! Synchronized plaintext recipient. The journal is the durable input queue on every committee
 //! node; cursor advancement follows verification, so a local verifier failure can retry.
 use actix::prelude::*;
 use anyhow::{ensure, Result};
@@ -8,9 +8,9 @@ use e3_data::{DataStore, DurableIntent};
 use e3_events::{
     prelude::*, AggregationInputsReady, AggregationPhase, BusHandle, DecryptionshareCreated,
     E3Stage, E3id, EventSource, EventStoreQueryBy, InterfoldEvent, InterfoldEventData as Data,
-    PlaintextAggregated, SeqAgg,
+    PlaintextAggregated, SeqAgg, SynchronizedDecryptionRelay,
 };
-use e3_request::canonical_key::{CanonicalPublicKeys, SynchronizedDecryptionPlan};
+use e3_request::canonical_key::{AttemptDelivery, CanonicalPublicKeys, SynchronizedDecryptionPlan};
 use e3_task_pool::{scoped_task_group, TaskTimeouts};
 use e3_utils::ArcBytes;
 use e3_zk_prover::synchronized::fixed_set::{
@@ -20,7 +20,16 @@ use std::{collections::BTreeMap, ops::RangeInclusive, time::Duration};
 
 type VerifiedRows = BTreeMap<u64, (u64, DecryptionshareCreated)>;
 
+#[derive(Clone, Default)]
+struct PendingSets {
+    rows: BTreeMap<u32, VerifiedRows>,
+    evidence: BTreeMap<u32, AttemptDelivery>,
+    relayed: std::collections::HashSet<e3_events::DecryptionVote>,
+    relayed_proofs: std::collections::HashSet<e3_events::DecryptionVote>,
+}
+
 struct Collection {
+    bus: BusHandle,
     journal: Recipient<EventStoreQueryBy<SeqAgg>>,
     checkpoints: DataStore,
     keys: CanonicalPublicKeys,
@@ -30,33 +39,80 @@ struct Collection {
 impl Collection {
     async fn admit(
         &self,
-        plan: SynchronizedDecryptionPlan,
+        plans: Vec<SynchronizedDecryptionPlan>,
         ct: ArcBytes,
         deadline: u64,
         range: RangeInclusive<u64>,
-        mut rows: VerifiedRows,
-    ) -> Result<(VerifiedRows, Option<u64>)> {
+        mut pending: PendingSets,
+    ) -> Result<(PendingSets, Option<u64>, Option<u32>)> {
+        let initial = &plans[0];
+        let masked = initial.designated_mask().is_some();
+        let winner_slot = DurableIntent::<u32>::new(self.checkpoints.scope("winner-v2"));
+        let mut winner = if masked {
+            winner_slot.restore().await?
+        } else {
+            None
+        };
         let mut retry = None;
         let mut pins = BTreeMap::new();
-        for &owner in plan.designated() {
-            let slot =
-                DurableIntent::<u64>::new(self.checkpoints.scope(format!("verified-{owner}")));
-            pins.insert(u64::from(owner), (slot.restore().await?, slot));
+        for plan in &plans {
+            let k = plan.attempt().number;
+            let root = if masked {
+                self.checkpoints.scope(format!("attempt-v2-{k}"))
+            } else {
+                self.checkpoints.clone()
+            };
+            for &owner in plan.designated() {
+                let slot = DurableIntent::<u64>::new(root.scope(format!("verified-{owner}")));
+                pins.insert((k, u64::from(owner)), (slot.restore().await?, slot));
+            }
         }
-        let group = scoped_task_group(&self.runtime.task_scope, plan.e3_id());
-        let mut pages = crate::history::E3HistoryPages::new(&self.journal, plan.e3_id(), range);
+        let group = scoped_task_group(&self.runtime.task_scope, initial.e3_id());
+        let through = *range.end();
+        let mut pages = crate::history::E3HistoryPages::new(&self.journal, initial.e3_id(), range);
         while let Some(page) = pages.next().await? {
             for event in page {
                 let seq = event.seq();
-                let Data::DecryptionshareCreated(bundle) = event.into_data() else {
+                let (k, bundle, commitment) = match event.into_data() {
+                    Data::DecryptionshareCreated(bundle) if !masked => (0, bundle, None),
+                    Data::SynchronizedDecryptionMessage(message) if masked => {
+                        let k = message.vote.attempt;
+                        let Some(plan) = plans.get(k as usize) else {
+                            continue;
+                        };
+                        let evidence = pending.evidence.entry(k).or_default();
+                        if evidence.observe(plan, &message).is_err() {
+                            continue;
+                        }
+                        let (Some(bundle), e3_events::DecryptionStatement::Commitment(hash)) =
+                            (message.bundle, message.vote.statement)
+                        else {
+                            continue;
+                        };
+                        if bundle.party_id != u64::from(message.vote.party_id)
+                            || evidence.committed(plan.designated_position(message.vote.party_id)?)
+                                != Some(hash)
+                        {
+                            continue;
+                        }
+                        (k, *bundle, Some(hash))
+                    }
+                    _ => continue,
+                };
+                let Some((saved, slot)) = pins.get(&(k, bundle.party_id)) else {
                     continue;
                 };
-                let Some((saved, slot)) = pins.get(&bundle.party_id) else {
+                // Reopen only previously verified rows of other attempts for peer repair.
+                // Recheck the exact journal body; a pin alone never authorizes a relay.
+                let repair_only = winner.is_some_and(|selected| selected != k);
+                if repair_only && *saved != Some(seq) {
                     continue;
-                };
+                }
+                let rows = pending.rows.entry(k).or_default();
                 if rows.contains_key(&bundle.party_id) || saved.is_some_and(|s| s != seq) {
                     continue;
                 }
+                let plan = &plans[k as usize];
                 let (plan, keys, ct, prover) = (
                     plan.clone(),
                     self.keys.clone(),
@@ -75,7 +131,15 @@ impl Collection {
                         "verify designated C6".into(),
                         TaskTimeouts::default(),
                         move || {
-                            plan.check_current(&keys, &ct)?;
+                            plan.check_authorized(&keys, &ct)?;
+                            if let Some(hash) = commitment {
+                                let [signed] = bundle.signed_decryption_proofs.as_slice() else { return Ok(None); };
+                                let proof = &signed.payload.proof;
+                                let cfg = e3_zk_config::synchronized::Configs::for_profile(plan.profile(), plan.committee())?;
+                                let Ok(row) = e3_zk_config::synchronized::public_signals::PublicSignals::decode(
+                                    &cfg, proof.circuit, &proof.public_signals) else { return Ok(None); };
+                                if row.decryption_share_commitment() != Some(hash) { return Ok(None); }
+                            }
                             Ok::<_, anyhow::Error>(
                                 verify_contribution(&prover, &plan, &bundle, &job)?
                                     .then_some(bundle),
@@ -86,10 +150,34 @@ impl Collection {
                 match verified {
                     Ok(Some(bundle)) => {
                         slot.record(&seq).await?;
+                        if let Some(hash) = commitment {
+                            pending.evidence.entry(k).or_default().record_verified(
+                                &plans[k as usize],
+                                bundle.party_id.try_into()?,
+                                hash,
+                            )?;
+                        }
                         rows.insert(bundle.party_id, (seq, bundle));
+                        if winner.is_none()
+                            && rows.len() == initial.designated().len()
+                            && (!masked || pending.evidence[&k].complete(&plans[k as usize]))
+                        {
+                            if masked {
+                                winner_slot.record(&k).await?;
+                            }
+                            winner = Some(k);
+                        }
+                    }
+                    Ok(None) if repair_only => {
+                        tracing::warn!(seq, "discarding invalid C6 repair body");
                     }
                     Ok(None) => {
                         ensure!(saved.is_none(), "previously verified C6 no longer verifies")
+                    }
+                    Err(error) if winner == Some(k) => {
+                        // Finish rechecking the pinned rows in journal order. Processing a
+                        // later conflict now would turn it into a pre-completion conflict.
+                        return Err(error.context("rechecking the winning C6 batch"));
                     }
                     Err(error) => {
                         // Retry inconclusive bodies without blocking a corrected later candidate.
@@ -104,9 +192,39 @@ impl Collection {
             "history ended before the observed contribution sequence"
         );
         self.runtime
-            .open_deadline(plan.e3_id(), Some(deadline))
+            .open_deadline(initial.e3_id(), Some(deadline))
             .await?;
-        Ok((rows, retry))
+        if masked {
+            let (_, ec) = self
+                .keys
+                .synchronized_opening(initial.e3_id())
+                .ok_or_else(|| anyhow::anyhow!("synchronized ciphertext retired"))?;
+            for plan in &plans {
+                plan.check_authorized(&self.keys, &ct)?;
+                let k = plan.attempt().number;
+                let delivery = pending.evidence.entry(k).or_default();
+                for (mut header, attach) in delivery.repairs() {
+                    let sent = if attach {
+                        &mut pending.relayed_proofs
+                    } else {
+                        &mut pending.relayed
+                    };
+                    if !sent.insert(header.vote.clone()) {
+                        continue;
+                    }
+                    if attach {
+                        let owner = u64::from(header.vote.party_id);
+                        header.bundle = Some(Box::new(pending.rows[&k][&owner].1.clone()));
+                    }
+                    self.bus
+                        .publish(SynchronizedDecryptionRelay(header), ec.clone())?;
+                }
+                delivery.checked_through = retry.map_or(through, |seq| seq - 1);
+                self.keys
+                    .record_synchronized_delivery(plan, delivery.clone());
+            }
+        }
+        Ok((pending, retry, winner))
     }
 }
 
@@ -129,6 +247,9 @@ pub struct FixedSetPlaintext {
     checked: u64,
     deadline: Option<u64>,
     rows: VerifiedRows,
+    pending: PendingSets,
+    winner: Option<u32>,
+    scanned_attempts: usize,
 }
 
 impl FixedSetPlaintext {
@@ -162,6 +283,9 @@ impl FixedSetPlaintext {
             checked: 0,
             deadline: None,
             rows: BTreeMap::new(),
+            pending: PendingSets::default(),
+            winner: None,
+            scanned_attempts: 0,
         }
     }
 
@@ -171,31 +295,30 @@ impl FixedSetPlaintext {
             || self.ended
             || self.running.is_some()
             || self.retry.is_some()
-            || self.published
-            || (self.standby_waiting && !self.active)
         {
             return Ok(());
         }
         let Some((first, through)) = self.keys.synchronized_candidates(&self.id) else {
             return Ok(());
         };
-        if self.rows.is_empty() && self.checked >= through {
-            return Ok(());
-        }
         let Some((ct, ec)) = self.keys.synchronized_opening(&self.id) else {
             return Ok(());
         };
         let Some(key) = self.keys.get(&self.id) else {
             return Ok(());
         };
-        let Some(plan) = self.keys.synchronized_decryption_definition(
-            &self.id,
-            key.params_profile,
-            std::slice::from_ref(&ct),
-        )?
-        else {
+        let plans = self
+            .keys
+            .synchronized_plans(&self.id, key.params_profile, &ct)?;
+        let Some(plan) = plans.get(self.winner.unwrap_or(0) as usize).cloned() else {
             return Ok(());
         };
+        if plans.len() != self.scanned_attempts {
+            // A signed bundle can outrun the local confirmed registry log. Reconsider it
+            // once its mask becomes authorized, without re-verifying pinned rows.
+            self.checked = 0;
+            self.scanned_attempts = plans.len();
+        }
         let Some(deadline) = self.deadline else {
             let runtime = self.runtime.clone();
             let id = self.id.clone();
@@ -220,29 +343,42 @@ impl FixedSetPlaintext {
         // The chain failure watch marks DecryptionTimeout. It starts from CiphertextReady,
         // independently of our role or readiness; promotion never creates another window.
         let pinned_count = plan.designated().len();
-        if self.rows.len() < pinned_count {
-            if self.checked >= through {
+        let waiting = self.published || (self.standby_waiting && !self.active);
+        if self.rows.len() < pinned_count || waiting {
+            if self.checked >= through || (waiting && plan.designated_mask().is_none()) {
                 return Ok(());
             }
             let range = first.max(self.checked + 1)..=through;
             let collection = Collection {
+                bus: self.bus.clone(),
                 journal: self.journal.clone(),
                 keys: self.keys.clone(),
                 checkpoints: self.checkpoints.clone(),
                 runtime: self.runtime.clone(),
             };
-            let rows = self.rows.clone();
+            let pending = self.pending.clone();
             self.running = Some(
                 ctx.spawn(
-                    async move { collection.admit(plan, ct, deadline, range, rows).await }
+                    async move { collection.admit(plans, ct, deadline, range, pending).await }
                         .into_actor(self)
                         .map(move |result, actor, ctx| {
                             actor.running = None;
                             match result {
-                                Ok((rows, retry)) => {
-                                    actor.rows = rows;
+                                Ok((pending, retry, winner)) => {
+                                    actor.winner = winner;
+                                    if let Some(rows) = winner.and_then(|k| pending.rows.get(&k)) {
+                                        // Keep the journal rows available for repair after
+                                        // readiness, including on a demoted or standby node.
+                                        actor.rows = rows.clone();
+                                    }
+                                    actor.pending = pending;
                                     actor.checked = retry.map_or(through, |seq| seq - 1);
-                                    if retry.is_none() || actor.rows.len() == pinned_count {
+                                    // A repair retry must neither block the winner nor spin
+                                    // a waiting standby on an unavailable verifier.
+                                    let can_finish = actor.rows.len() == pinned_count
+                                        && !actor.published
+                                        && (!actor.standby_waiting || actor.active);
+                                    if retry.is_none() || can_finish {
                                         actor.failures = 0;
                                         actor.wake(ctx);
                                     } else {
@@ -278,7 +414,7 @@ impl FixedSetPlaintext {
             ctx.spawn(
                 async move {
                     rt.open_deadline(plan.e3_id(), Some(deadline)).await?;
-                    plan.check_current(&keys, &ct)?;
+                    plan.check_authorized(&keys, &ct)?;
                     if let Some(saved) = DurableIntent::<Vec<u64>>::new(start.clone())
                         .restore()
                         .await?
@@ -303,7 +439,7 @@ impl FixedSetPlaintext {
                             "synchronized reconstruction and final proof".into(),
                             TaskTimeouts::default(),
                             move || {
-                                plan.check_current(&keys, &ct)?;
+                                plan.check_authorized(&keys, &ct)?;
                                 if let Some(saved) = saved {
                                     ensure!(
                                         verify_saved_result(
@@ -332,15 +468,21 @@ impl FixedSetPlaintext {
                                 return;
                             }
                             let result = plan
-                                .check_current(&actor.keys, &ct)
+                                .check_authorized(&actor.keys, &ct)
                                 .and_then(|_| actor.bus.publish(intent, ec));
                             match result {
-                                Ok(()) => actor.published = true,
+                                Ok(()) => {
+                                    actor.published = true;
+                                    actor.wake(ctx);
+                                }
                                 Err(error) => actor.defer(ctx, error),
                             }
                         }
                         Ok(None) if actor.active => actor.wake(ctx),
-                        Ok(None) => actor.standby_waiting = true,
+                        Ok(None) => {
+                            actor.standby_waiting = true;
+                            actor.wake(ctx);
+                        }
                         Err(error) => actor.defer(ctx, error),
                     }
                 }),
@@ -461,6 +603,7 @@ impl Handler<InterfoldEvent> for FixedSetPlaintext {
                 }
             }
             Data::DecryptionshareCreated(b) if b.e3_id == self.id => (),
+            Data::SynchronizedDecryptionMessage(_) | Data::EvmLogObserved(_) => (),
             // The router also delivers finalized failure directly as a Local stage before replay.
             Data::E3StageChanged(stage)
                 if (event.source() == EventSource::Evm && stage.new_stage.is_terminal())

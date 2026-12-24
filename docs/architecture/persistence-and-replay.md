@@ -12,17 +12,23 @@ An enqueued mutation is not a commit acknowledgment.
 
 ## One-use synchronized decryption (disabled definition)
 
-Keyshare has one private `synchronized-contribution-v1` scope per local E3, **not** per ciphertext,
-set, coordinator or delivery ID. The first live authorization reserves a freshly seeded noise stream
-before sharing it with any calculation. V1 fixes ChaCha20 from a 32-byte CSPRNG seed, starting at
-offset zero for the pinned fhe.rs signed-integer sampler. This stream is exclusively for one noise
-polynomial. The range proof does not establish freshness.
+Minimum and Micro keep one private `synchronized-contribution-v1` scope per local E3. For
+[Small and Medium replacement](threshold-decryption.md#replacing-designated-owners), keyshare uses
+`synchronized-contribution-v2` with one slot per confirmed attempt number, including zero. The
+owner, ciphertext and designated set are bound inside the slot. Changing them at the same attempt
+number must hit the existing lock. Only live delivery of the latest authorization permits a new
+allocation. An older authorized attempt can finish from an existing allocation until the deadline.
+
+Each allocation fixes ChaCha20 from a 32-byte CSPRNG seed, starting at offset zero for the pinned
+fhe.rs signed-integer sampler. Each stream supplies one noise polynomial. The range proof does not
+establish freshness.
 
 | Last acknowledged checkpoint | Permitted redrive after rechecking authority                                |
 | ---------------------------- | --------------------------------------------------------------------------- |
 | None                         | Recovery stops. Only a known first live authorization may reserve a stream. |
 | Allocation                   | Calculate with the saved stream and confirmed setup.                        |
-| Generated share              | Prove the exact saved native bytes with the same noise.                     |
+| Generated share              | In v1, prove the saved bytes. In v2, sign and flush their commitment.       |
+| Signed commitment (v2)       | Rebroadcast it. Prepare C6 only after all T+1 authenticated commitments.    |
 | Signed bundle                | Retransmit that exact payload. Transport delivery IDs may change.           |
 
 Each checkpoint is immutable and locally authenticated/encrypted. It binds the C6 phase, plan,
@@ -30,8 +36,20 @@ owner, and sealed predecessor. A visible insert whose flush failed must be flush
 before releasing its value. A conflict, corrupt record, missing predecessor or lost store is not
 authorization to resample. Never restore an older private store into an active E3: complete loss of
 local history cannot be detected from an empty database alone. Terminal keyshare cleanup retires the
-private slots. Standbys pin the verified party sequences in `synchronized-v1` under plaintext
-recovery; the started ordered batch and final intent are write-once and survive node shutdown.
+private slots.
+
+A gap in confirmed attempt history retires local output authority and fails the pipeline before
+snapshot admission or domain delivery. The journal keeps that event and the queued suffix. Replay
+must establish the full chain of attempts. Do not skip a broken predecessor or reset allocations.
+Closing admission gives pending projections a shared five seconds before leaving unadmitted work for
+replay and reporting failure. Snapshot batches already opened retain delivery order. Shutdown itself
+opens no batch and can still reach subscribers after rejection; the overall deadline stays 60
+seconds, including flushes.
+
+Collectors pin verified journal sequences in `synchronized-v1` under plaintext recovery. Masked
+requests separate rows by attempt and pin the first complete attempt locally. Replay must reverify
+its pinned rows in journal order before applying later conflicts. A local verifier error defers that
+replay. The started ordered batch and final intent are write-once and survive node shutdown.
 Terminal cleanup removes this public scope. Before request discovery, early shares supply exact
 journal bounds keyed by chain and request, not verdicts. Overflow uses a temporary disk index;
 startup rebuilds it from the retained journal. An index error fails recovery or the live pipeline
@@ -312,10 +330,11 @@ adapters and fixture checkpoint hydration do not establish whole-node startup, n
 hard-crash durability.
 
 Shutdown's barrier covers delivery of persisted Shutdown to current subscribers, event flush, open
-snapshot drain, and backing-store flush. It does not own every detached task; process exit can
-cancel unowned work. Node deadline is 60 seconds (30-second fanout plus flush margin); swarm/Docker
-wait 65 before SIGKILL. Detached daemon launch confirms its control socket; dropping a launcher must
-not kill the daemon. Supervisors must exceed the node deadline, not merely equal it.
+snapshot drain, and backing-store flush. The node rechecks pipeline health after the flushes so a
+failure during signal-initiated shutdown still produces an unsuccessful exit. Process exit can
+cancel detached work outside the barrier. The node deadline is 60 seconds; swarm/Docker wait 65
+before SIGKILL. Detached daemon launch confirms its control socket; dropping a launcher must not
+kill the daemon. Supervisors must exceed the node deadline.
 
 Chain gateway fatal errors after startup trigger unsuccessful exit **after durability shutdown**.
 Head-read heartbeats under `<data>/ingestion/` fail health at >120 seconds age or no head/cursor

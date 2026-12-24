@@ -1,16 +1,16 @@
 {
-  "c6": "0x05fe73e6b0d3e5d3e768b3cdeb8f6330ac3860bf5a318aedf0cb9a88c2478e28",
-  "c7": "0x0034ab0e266bb74a73bf3a8bba1e4e6459bd373e21212496fd7a215e90aae165",
+  "c6": "0x026aa50df748860e76c259e6011f224e36ed42318fbe5b3e9e307d0e8a55c3eb",
+  "c7": "0x14b88ad193a904ea5164ccdae33d81e79a7ab895b662f5429c533402c649b27c",
   "committee": "medium",
-  "cryptoConfigId": "0x0cc4c2a54f461f5aeebdbef45541c3bcd2d4b7c18a7551a72f19e8a36b38fe57",
+  "cryptoConfigId": "0xa09a593c73c2b61d3847f6c1371b4095114adc3b0257e0a1f4c4e700418d9985",
   "dkg": {
     "c5": "0x281f20f0755a50bb38c0c8ccbb48ea5760d0cc806594c5a5a59a453af147a115",
-    "tree": "0x0fdbf914d6b1d04ef236bb1910c8c5dbbd29a998ac7f15a205465dfbeff4aeac"
+    "tree": "0x02f5c33aab532c8570ed9ec6e71e59e011234a788ada6c2316b5d1af2de4d158"
   },
   "profile": "sync-x3-secure-8192",
   "provenance": {
     "bb": "6.0.0",
     "nargo": "1.0.0-rc.3",
-    "sourceSha256": "7b8f45dc0cd21a0b6d0fb38a96d1ba5fd0a272217452f05b60d62f7cd54eb48a"
+    "sourceSha256": "4bd62cbae815bb1f15dea98bd27e5bd2f09c796f6f8e72ef11d1366811816717"
   }
 }

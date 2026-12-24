@@ -25,6 +25,35 @@ static BB_WORK_JOB_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const PROCESS_OUTPUT_LIMIT: usize = 4 * 1024;
 
+enum VerifyKey<'a> {
+    Installed(CircuitVariant, &'a str),
+    PinnedC6(&'a [u8]),
+}
+
+impl VerifyKey<'_> {
+    fn rejected_proof(&self, version: &str, code: Option<i32>, stderr: &str, stdout: &str) -> bool {
+        if matches!(self, Self::PinnedC6(_)) {
+            if version != "6.0.0" || code != Some(1) {
+                return false;
+            }
+            // bb 6 field_conversion.hpp can stop before the usual verdict. Only accept
+            // the decoder's final reason, with the exact key checked against the pin.
+            let last = stderr.trim_end().lines().next_back().map(str::trim_start);
+            if matches!(
+                last,
+                Some(
+                    "Deserialized point is not on the curve"
+                        | "Reason : Conversion error here usually implies some bad proof serde or parsing"
+                        | "Reason : Non-canonical field element: value >= fq::modulus"
+                )
+            ) {
+                return !invalid_vk_size(stderr, stdout);
+            }
+        }
+        verifier_reported_invalid_proof(stderr, stdout)
+    }
+}
+
 struct JobDirGuard(PathBuf);
 
 impl Drop for JobDirGuard {
@@ -81,14 +110,17 @@ fn bounded_tail<R: io::Read + io::Seek>(output: &mut R, len: u64) -> io::Result<
     Ok(format!("... truncated {skipped} byte(s)\n{value}"))
 }
 
+// bb 6 prefixes a malformed local key with the same failure text as a rejected proof.
+fn invalid_vk_size(stderr: &str, stdout: &str) -> bool {
+    [stderr, stdout]
+        .iter()
+        .any(|s| s.contains("invalid VK size"))
+}
+
 /// `bb prove` verifies the proof it wrote and says so on stderr when that check fails. A Chonk
 /// run reports "Failed to verify the generated proof!" in place of the UltraHonk message.
 fn verifier_reported_invalid_proof(stderr: &str, stdout: &str) -> bool {
-    // bb 6 prefixes a malformed local key with the same failure text as a rejected proof.
-    if [stderr, stdout]
-        .iter()
-        .any(|s| s.contains("invalid VK size"))
-    {
+    if invalid_vk_size(stderr, stdout) {
         return false;
     }
     [stderr, stdout].into_iter().any(|stream| {
@@ -171,6 +203,7 @@ fn next_bb_work_subdir(prefix: &str) -> String {
 #[derive(Clone)]
 pub struct ZkProver {
     bb_binary: PathBuf,
+    required_bb_version: String,
     circuits_dir: PathBuf,
     work_dir: PathBuf,
     slow_low_memory: bool,
@@ -184,6 +217,7 @@ impl ZkProver {
     pub fn new(backend: &ZkBackend) -> Self {
         Self {
             bb_binary: backend.bb_binary.clone(),
+            required_bb_version: backend.config.required_bb_version.clone(),
             circuits_dir: backend.circuits_dir.clone(),
             work_dir: backend.work_dir.clone(),
             slow_low_memory: false,
@@ -219,6 +253,10 @@ impl ZkProver {
 
     pub fn bb_binary(&self) -> &PathBuf {
         &self.bb_binary
+    }
+
+    pub(crate) fn required_bb_version(&self) -> &str {
+        &self.required_bb_version
     }
 
     pub fn generate_proof(
@@ -508,15 +546,29 @@ impl ZkProver {
         artifacts_dir: &str,
     ) -> Result<bool, ZkError> {
         self.verify_proof_impl(
-            proof.circuit,
-            &proof.data,
-            &proof.public_signals,
-            proof.circuit.dir_path(),
+            proof,
             e3_id,
             party_id,
-            variant,
+            VerifyKey::Installed(variant, artifacts_dir),
             variant.verifier_target(),
-            artifacts_dir,
+        )
+    }
+
+    /// Use the exact bytes authenticated against the synchronized C6 pin. Reopening the
+    /// installed key here would make a key decoding failure indistinguishable from a bad proof.
+    pub(crate) fn verify_pinned_c6(
+        &self,
+        proof: &Proof,
+        e3_id: &str,
+        party_id: u64,
+        key: &[u8],
+    ) -> Result<bool, ZkError> {
+        self.verify_proof_impl(
+            proof,
+            e3_id,
+            party_id,
+            VerifyKey::PinnedC6(key),
+            CircuitVariant::Recursive.verifier_target(),
         )
     }
 
@@ -532,15 +584,11 @@ impl ZkProver {
         artifacts_dir: &str,
     ) -> Result<bool, ZkError> {
         self.verify_proof_impl(
-            proof.circuit,
-            &proof.data,
-            &proof.public_signals,
-            proof.circuit.dir_path(),
+            proof,
             e3_id,
             0,
-            CircuitVariant::Default,
+            VerifyKey::Installed(CircuitVariant::Default, artifacts_dir),
             "noir-rollup-no-zk",
-            artifacts_dir,
         )
     }
 
@@ -561,32 +609,42 @@ impl ZkProver {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn verify_proof_impl(
         &self,
-        circuit: CircuitName,
-        proof_data: &[u8],
-        public_signals: &[u8],
-        dir_path: String,
+        proof: &Proof,
         e3_id: &str,
         party_id: u64,
-        variant: CircuitVariant,
+        key: VerifyKey<'_>,
         verifier_target: &str,
-        artifacts_dir: &str,
     ) -> Result<bool, ZkError> {
         if !self.bb_binary.exists() {
             return Err(ZkError::BbNotInstalled);
         }
 
-        let vk_path = self
-            .circuits_dir(variant, artifacts_dir)
-            .join(&dir_path)
-            .join(format!("{}.vk", circuit.as_str()));
-        if !vk_path.exists() {
-            return Err(ZkError::CircuitNotFound(format!(
-                "VK not found: {}",
-                vk_path.display()
-            )));
+        let circuit = proof.circuit;
+        let job_dir = self.work_dir.join(e3_id).join(next_bb_work_subdir(&format!(
+            "verify_party_{party_id}_{}",
+            circuit.as_str()
+        )));
+        let vk_path = match key {
+            VerifyKey::Installed(variant, dir) => {
+                let path = self
+                    .circuits_dir(variant, dir)
+                    .join(circuit.dir_path())
+                    .join(format!("{}.vk", circuit.as_str()));
+                if !path.exists() {
+                    return Err(ZkError::CircuitNotFound(format!(
+                        "VK not found: {}",
+                        path.display()
+                    )));
+                }
+                path
+            }
+            VerifyKey::PinnedC6(_) => job_dir.join("c6.vk"),
+        };
+        let _job_dir_guard = prepare_job_dir(&job_dir)?;
+        if let VerifyKey::PinnedC6(bytes) = key {
+            fs::write(&vk_path, bytes)?;
         }
 
         debug!(
@@ -596,19 +654,14 @@ impl ZkProver {
             vk_path.display()
         );
 
-        let job_dir = self.work_dir.join(e3_id).join(next_bb_work_subdir(&format!(
-            "verify_party_{party_id}_{}",
-            circuit.as_str()
-        )));
         let out_dir = job_dir.join("out");
-        let _job_dir_guard = prepare_job_dir(&job_dir)?;
         fs::create_dir_all(&out_dir)?;
 
         let proof_path = job_dir.join("proof");
         let public_inputs_path = out_dir.join("public_inputs");
 
-        fs::write(&proof_path, proof_data)?;
-        fs::write(&public_inputs_path, public_signals)?;
+        fs::write(&proof_path, &proof.data[..])?;
+        fs::write(&public_inputs_path, &proof.public_signals[..])?;
 
         let public_inputs_s = public_inputs_path.to_string_lossy();
         let proof_s = proof_path.to_string_lossy();
@@ -639,7 +692,12 @@ impl ZkProver {
         if !output.status.success() {
             let stderr = bounded_process_output(&output.stderr);
             let stdout = bounded_process_output(&output.stdout);
-            if !verifier_reported_invalid_proof(&stderr, &stdout) {
+            if !key.rejected_proof(
+                &self.required_bb_version,
+                output.status.code(),
+                &stderr,
+                &stdout,
+            ) {
                 return Err(ZkError::VerifyFailed(format!(
                     "bb verification process failed without an invalid-proof result:\n\
                      stderr: {stderr}\nstdout: {stdout}"
@@ -740,6 +798,37 @@ mod tests {
         assert!(!job_dir.join("partial-proof").exists());
         drop(guard);
         assert!(!job_dir.exists());
+    }
+
+    #[test]
+    fn synchronized_c6_decoding_requires_a_checked_key_and_normal_verifier_exit() {
+        let installed = VerifyKey::Installed(CircuitVariant::Recursive, "insecure-64");
+        let pinned = VerifyKey::PinnedC6(&[]);
+        for diagnostic in [
+            "  Reason : Conversion error here usually implies some bad proof serde or parsing\n",
+            "  Reason : Non-canonical field element: value >= fq::modulus\n\n",
+            "Deserialized point is not on the curve\n",
+        ] {
+            assert!(
+                pinned.rejected_proof("6.0.0", Some(1), diagnostic, ""),
+                "{diagnostic}"
+            );
+            assert!(!installed.rejected_proof("6.0.0", Some(1), diagnostic, ""));
+            assert!(!pinned.rejected_proof("unknown", Some(1), diagnostic, ""));
+            assert!(!pinned.rejected_proof("6.0.0", None, diagnostic, ""));
+            assert!(!pinned.rejected_proof("6.0.0", Some(2), diagnostic, ""));
+            assert!(!pinned.rejected_proof("6.0.0", Some(1), diagnostic, "invalid VK size"));
+            let interrupted = format!("{diagnostic}failed to read temporary file");
+            assert!(!pinned.rejected_proof("6.0.0", Some(1), &interrupted, ""));
+        }
+        assert!(!pinned.rejected_proof("6.0.0", Some(1), "  Reason : Conversion error", ""));
+        assert!(!pinned.rejected_proof("6.0.0", Some(1), "std::bad_alloc", ""));
+        assert!(!pinned.rejected_proof(
+            "6.0.0",
+            Some(1),
+            "Proof verification failed: invalid VK size",
+            ""
+        ));
     }
 
     #[test]

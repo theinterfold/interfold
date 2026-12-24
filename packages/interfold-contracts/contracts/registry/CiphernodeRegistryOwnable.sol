@@ -29,6 +29,12 @@ import {
     ISynchronizedDkgPublication
 } from "../interfaces/ISynchronizedDkgPublication.sol";
 import { DkgPublicationLib } from "../lib/DkgPublicationLib.sol";
+import {
+    ISynchronizedDecryption
+} from "../interfaces/ISynchronizedDecryption.sol";
+import {
+    SynchronizedDecryptionLib
+} from "../lib/SynchronizedDecryptionLib.sol";
 
 /**
  * @title CiphernodeRegistryOwnable
@@ -39,6 +45,7 @@ import { DkgPublicationLib } from "../lib/DkgPublicationLib.sol";
 contract CiphernodeRegistryOwnable is
     ICiphernodeRegistry,
     ISynchronizedDkgPublication,
+    ISynchronizedDecryption,
     Ownable2StepUpgradeable
 {
     using InternalLazyIMT for LazyIMTData;
@@ -224,6 +231,7 @@ contract CiphernodeRegistryOwnable is
     // Append-only authority storage. SS anchors above retain their exact layout and semantics.
     mapping(uint256 e3Id => ISynchronizedDkgPublication.Authority authority)
         private _synchronizedDkgAuthorities;
+    mapping(uint256 e3Id => SynchronizedDecryptionLib.State) private _attempts;
 
     ////////////////////////////////////////////////////////////
     //                                                        //
@@ -396,6 +404,29 @@ contract CiphernodeRegistryOwnable is
         );
     }
 
+    /// @inheritdoc ISynchronizedDecryption
+    function advanceDecryptionAttempt(
+        uint256 e3Id,
+        bytes calldata certificate
+    ) external {
+        DkgPublicationLib.advanceDecryptionAttempt(
+            _attempts[e3Id],
+            _synchronizedDkgAuthorities[e3Id],
+            committees[e3Id],
+            _interfoldFor(e3Id),
+            e3Id,
+            certificate
+        );
+    }
+
+    /// @inheritdoc ISynchronizedDecryption
+    function isAuthorizedDecryptionSet(
+        uint256 e3Id,
+        uint64 mask
+    ) external view returns (bool) {
+        return _attempts[e3Id].authorized[mask];
+    }
+
     /// @inheritdoc ISynchronizedDkgPublication
     function publishSynchronizedCommittee(
         uint256 e3Id,
@@ -415,11 +446,7 @@ contract CiphernodeRegistryOwnable is
     function getSynchronizedDkgAuthority(
         uint256 e3Id
     ) external view returns (ISynchronizedDkgPublication.Authority memory) {
-        return
-            DkgPublicationLib.getSynchronized(
-                _synchronizedDkgAuthorities,
-                e3Id
-            );
+        return _synchronizedDkgAuthorities[e3Id];
     }
 
     /// @inheritdoc ICiphernodeRegistry
@@ -718,22 +745,7 @@ contract CiphernodeRegistryOwnable is
             return false;
         }
 
-        RegistrySortitionLib.sortTopNodes(c);
-
-        c.stage = ICiphernodeRegistry.CommitteeStage.Finalized;
-        c.activeCount = c.topNodes.length;
-
-        uint256 len = c.topNodes.length;
-        uint256[] memory scores = new uint256[](len);
-        for (uint256 i = 0; i < len; ++i) {
-            address node = c.topNodes[i];
-            c.memberStatus[node] = ICiphernodeRegistry.MemberStatus.Active;
-            scores[i] = c.scoreOf[node];
-        }
-
-        _interfoldFor(e3Id).onCommitteeFinalized(e3Id);
-        emit SortitionCommitteeFinalized(e3Id, c.topNodes, scores);
-        emit CommitteeActivationChanged(e3Id, true);
+        RegistrySortitionLib.activateCommittee(c, _interfoldFor(e3Id), e3Id);
         return true;
     }
 
@@ -1294,10 +1306,11 @@ contract CiphernodeRegistryOwnable is
         return
             interfaceId == type(ICiphernodeRegistry).interfaceId ||
             interfaceId == type(ISynchronizedDkgPublication).interfaceId ||
+            interfaceId == type(ISynchronizedDecryption).interfaceId ||
             interfaceId == type(IERC165).interfaceId;
     }
 
     /// @dev Reserved storage slots for future upgrades.
     // solhint-disable-next-line var-name-mixedcase
-    uint256[43] private __gap;
+    uint256[42] private __gap;
 }

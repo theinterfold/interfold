@@ -187,7 +187,7 @@ test('profile metadata retains independently calculated protocol/DKG/committee-b
             committee.n,
             committee.t,
             committee.h,
-            id(profile.statementVersion),
+            id(configuration.statementVersion ?? profile.statementVersion),
           ],
         ),
       )

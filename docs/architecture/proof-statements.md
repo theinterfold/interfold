@@ -123,24 +123,41 @@ group, the circuit bounds the three digits and the high quotient and enforces
 canonical division. Directed outputs accumulate before one bounded reduction per coefficient.
 
 The [archived pre-x3 proofs](../../circuits/qualification/README.md) instead used `ctx`/`eval` with
-native coefficient rows and one squeezed field per coefficient. This changes each owner's mask and
-the C6 VK, while preserving the public ABI. The disabled `sync-x3-secure-8192` and
-`sync-x3-insecure-64` definitions select x3 by the request's full configuration ID. The decryption
-wrapper selects both the C6 and C7 pins by that ID. C6 binds the ID in its compiled statement; C7
-does not use it and can share a VK across configuration IDs. Archived proofs keep their original
-suite and pins; retired profiles cannot generate new shares. Activation requires review of the
-mapping bias across all outputs and queries: for a full group, `m = q³`, `r = p mod m`, and the
-distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed field. For the three secure threshold
-moduli in order, this is about 2^-79.20, 2^-79.63 and 2^-79.45. At degree 8192 each limb uses 2730
-full groups and a two-digit tail (`m = q²`). Summing the distances over all three limbs gives a
-mapping-bias bound of about 2^-66.42 per directed key evaluation. The `S = T+1` designated owners
-use `S(S-1)` distinct directed keys: 2, 20, 90 and 506 for Minimum through Medium. The corresponding
-per-request bounds are about 2^-65.4, 2^-62.1, 2^-59.9 and 2^-57.4. These are bounds on the digit
-mapping under uniform squeezes, not security estimates for the entire PRF. They assume **one
-ciphertext and one designated set per DKG key**, including across restart or takeover. Replaying a
-saved contribution for the same ciphertext and designated owners is not a new query. Changing the
-decryptor set is a new query, as is changing the ciphertext; either requires a separate bound.
-Cancellation of final shares cannot establish individual-mask parity.
+native coefficient rows and one squeezed field per coefficient. Switching to x3 changes each owner's
+mask and the C6 VK. Only the fixed-set sizes retain the original public ABI. The disabled
+`sync-x3-secure-8192` and `sync-x3-insecure-64` definitions select x3 by the request's full
+configuration ID. The decryption wrapper selects both the C6 and C7 pins by that ID. C6 binds the ID
+in its compiled statement; C7 does not use it and can share a VK across configuration IDs. Archived
+proofs keep their original suite and pins; retired profiles cannot generate new shares. Activation
+requires review of the mapping bias across all outputs and queries: for a full group, `m = q³`,
+`r = p mod m`, and the distance from uniform is `r(m-r)/(p*m)` for a uniform squeezed field. For the
+three secure threshold moduli in order, this is about 2^-79.20, 2^-79.63 and 2^-79.45. At degree
+8192 each limb uses 2730 full groups and a two-digit tail (`m = q²`). Summing the distances over all
+three limbs gives a mapping-bias bound of about 2^-66.42 per directed key evaluation. The `S = T+1`
+designated owners use `S(S-1)` distinct directed keys: 2, 20, 90 and 506 for Minimum through Medium.
+The corresponding per-request bounds are about 2^-65.4, 2^-62.1, 2^-59.9 and 2^-57.4. These are
+bounds on the digit mapping under uniform squeezes, not security estimates for the entire PRF. They
+assume **one ciphertext and one designated set per DKG key**, including across restart or takeover.
+Replaying a saved contribution for the same ciphertext and designated owners is not a new query.
+Changing the decryptor set is a new query, as is changing the ciphertext; either requires a separate
+bound. Cancellation of final shares cannot establish individual-mask parity.
+
+For [owner replacement](threshold-decryption.md#replacing-designated-owners), count **every**
+authorized set, even if no valid proof reaches the chain. An owner that withholds its bundle can
+combine its own share with the other releases and privately finish that attempt. The
+[smudging review](https://github.com/theinterfold/interfold/issues/2462#issuecomment-7293015073)
+allows `k` attempts with independent noise per owner per attempt and one draw per slot. For the
+reviewed secure additive setting (at most 100,000 inputs), its bound is `k · 2^-45`; the five and
+twelve attempt caps give about 42.7 and 41.4 bits respectively. Reconstruction uses the noise of one
+complete set only. No extra ciphertext or repeated set is covered.
+
+Separately, the sorted set changes the x3 context. Count a directed key once per distinct set using
+it, including overlapping rosters. At the caps, Small uses at most `5 × 10 × 9 = 450` directed
+evaluations and Medium `12 × 23 × 22 = 6072`. Under the same uniform-squeeze assumption, the sum of
+the per-evaluation digit-mapping bounds is at most about `450 · 2^-66.42` and `6072 · 2^-66.42`,
+respectively. These are conditional accounting limits. They do not establish the PRF assumption for
+adaptive set selection, fresh directed keys across DKGs, or agreement across forks. The
+multi-attempt x3 argument and finality model still require independent review.
 
 Full-field quotient hints must reconstruct an integer in `[0, p-1]`, not just the same scalar-field
 value. At the maximal quotient, the remainder must also be at most `(p-1) % q`; ordinary quotient
@@ -149,9 +166,10 @@ retain accumulator and final-quotient bounds. Neither optimization changes the P
 
 This PRF context does not authenticate the Interfold E3 or DKG key provenance. For secure Minimum
 the request and signed registry authority bind the configuration, committee and both proof graphs.
-The Micro and Small experiments check five and ten C6 proofs respectively, their C7 rows and the
-EVM-target outer against a locally generated key. Each Small row still opens all 14 dealer IDs; only
-the first ten decrypt. Both child pins are checked against separately built keys. This does not bind
+The [offline graphs](../../circuits/experiments/sync-prf-x3/README.md#offline-small-graph) check
+five, ten and 23 C6 proofs for Micro, Small and Medium respectively, their C7 rows and the
+EVM-target outer against a locally generated key. Each Small row still opens all 14 dealer IDs; ten
+decrypt. Both child pins are checked against separately built keys. The offline checks do not bind
 the graph to a signed key publication or a mined request, or qualify repeated decryption.
 
 The disabled
@@ -164,11 +182,21 @@ widths are for degree 64 only. One bounded integer per coefficient supplies the 
 every CRT limb. Its bound comes from the profile's native noise calculator; this does not prove how
 or when the host sampled it.
 
-The draft public fields are
+The fixed-set public fields are
 `(setup[2], owner, roster[H], E3 decryption domain[2], aggregate SK, key bundle, ciphertext)`
 followed by `(d commitment, c0 component commitment)`. The new `d` anchor covers **all** native
 ascending coefficients, not the SS prefix. The c0 anchor is the component hash already inside the
 ciphertext commitment, in centered descending order.
+
+For Small and Medium x3, `interfold-bfv-v5-sync-prf-commitment-x3-masked-v2` inserts one public
+`designated_mask` after the ciphertext commitment and before the two outputs. This also applies to
+attempt zero. Bits at positions H and above must be zero and exactly T+1 bits must be set. C6
+selects owners in increasing roster position, checks membership and derives the one-based
+coordinates from the selected **party IDs**. C7 requires that mask and those owners in order in its
+full C6 rows. The recursive proof binds these wider rows. The wrapper matches every selected SK and
+key bundle to its H position and accepts only the implicit prefix or a registry-authorized mask for
+this E3. Permanent removal makes the mask unique in the confirmed history; the attempt number is
+explicit in signatures and local allocation bindings, and implicit in the proof via that mask.
 
 The synchronized
 [Minimum C7](../../circuits/bin/synchronized/threshold/decrypted_shares_aggregation/src/main.nr)

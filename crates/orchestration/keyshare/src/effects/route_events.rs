@@ -29,6 +29,32 @@ impl Handler<InterfoldEvent> for ThresholdKeyshare {
                 }
                 return;
             }
+            if let InterfoldEventData::EvmLogObserved(ref log) = msg {
+                if self.effects_enabled
+                    && ec.source() == e3_events::EventSource::Evm
+                    && log.event_name == "SynchronizedDecryptionAttemptAuthorized"
+                {
+                    if let Some((number, cause)) = log
+                        .e3_id
+                        .as_ref()
+                        .and_then(|id| self.canonical_keys.live_synchronized_attempt(id))
+                    {
+                        if cause == ec {
+                            self.live_attempt = Some(number);
+                        }
+                    }
+                    if let Err(error) = self.drive_contribution(ctx) {
+                        self.bus.err(EType::Decryption, error);
+                    }
+                    return;
+                }
+            }
+            if matches!(msg, InterfoldEventData::SynchronizedDecryptionMessage(_)) {
+                if let Err(error) = self.drive_contribution(ctx) {
+                    self.bus.err(EType::Decryption, error);
+                }
+                return;
+            }
             if matches!(msg, InterfoldEventData::DecryptionShareProofSigned(_)) {
                 return;
             }

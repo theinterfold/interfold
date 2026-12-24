@@ -159,6 +159,11 @@ impl CiphernodeHandle {
                 .shutdown()
                 .await
                 .context("failed to drain snapshots or flush the data store")?;
+            // A shutdown signal can win the CLI's select before a pending projection fails.
+            // Finish the durability barriers before reporting that failure.
+            if let Some(reason) = self.persistence_health.borrow().as_ref() {
+                anyhow::bail!("fatal event pipeline failure: {reason}");
+            }
             Ok(())
         })
         .await
@@ -168,6 +173,53 @@ impl CiphernodeHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[actix::test]
+    async fn shutdown_reports_pipeline_failure_during_drain() -> Result<()> {
+        use actix::{Actor, Handler};
+
+        struct FailDuringDrain(BusHandle);
+        impl Actor for FailDuringDrain {
+            type Context = actix::Context<Self>;
+        }
+        impl Handler<InterfoldEvent> for FailDuringDrain {
+            type Result = ();
+            fn handle(&mut self, _: InterfoldEvent, _: &mut Self::Context) {
+                assert!(self.0.is_shutting_down());
+                self.0.fail_event_pipeline("projection drain failed");
+            }
+        }
+
+        let system = e3_event_system::EventSystem::new().with_fresh_bus();
+        let bus = system.handle()?.enable("shutdown-health");
+        bus.subscribe_projection(
+            FailDuringDrain(bus.clone()).start().recipient(),
+            Default::default(),
+        )
+        .await?;
+        let node = CiphernodeHandle {
+            address: String::new(),
+            store: system.store()?,
+            bus,
+            history: None,
+            peer_id: PeerId::random(),
+            net_interface: NetInterfaceKind::Libp2p,
+            network_status: NetworkStatus::default(),
+            eventstore: system.eventstore_reader()?,
+            aggregate_ids: vec![],
+            persistence_health: system.failure_receiver(),
+            gateway_failures: vec![],
+        };
+        let health = node.persistence_health();
+        assert!(health.borrow().is_none());
+        let result = node.shutdown(e3_events::NODE_SHUTDOWN_DEADLINE).await;
+        assert_eq!(health.borrow().as_deref(), Some("projection drain failed"));
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("projection drain failed"));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn shutdown_deadline_is_enforced() {

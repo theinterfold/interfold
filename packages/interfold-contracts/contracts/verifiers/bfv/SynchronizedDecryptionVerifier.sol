@@ -5,6 +5,10 @@ import { IDecryptionVerifier } from "../../interfaces/IDecryptionVerifier.sol";
 import { ICircuitVerifier } from "../../interfaces/ICircuitVerifier.sol";
 import { ICiphernodeRegistry } from "../../interfaces/ICiphernodeRegistry.sol";
 import {
+    ISynchronizedDecryption,
+    ISynchronizedAttemptTiming
+} from "../../interfaces/ISynchronizedDecryption.sol";
+import {
     ISynchronizedDkgPublication
 } from "../../interfaces/ISynchronizedDkgPublication.sol";
 import { BfvProtocol } from "../../lib/BfvProtocol.sol";
@@ -23,7 +27,7 @@ contract SynchronizedDecryptionVerifier is IDecryptionVerifier {
         21888242871839275222246405745257275088548364400416034343698204186575808495617;
     uint256 private immutable H;
     uint256 public immutable override threshold;
-    // setup[2], owner, roster[H], domain[2], SK, bundle, ct, d, c0.
+    // setup[2], owner, roster[H], domain[2], SK, bundle, ct, [mask], d, c0.
     uint256 private immutable ROW;
     uint256 private immutable MESSAGE;
 
@@ -44,7 +48,7 @@ contract SynchronizedDecryptionVerifier is IDecryptionVerifier {
         (, uint32 h, uint32 t) = BfvProtocol.synchronizedDimensions(configId);
         H = h;
         threshold = t;
-        ROW = 10 + H;
+        ROW = (h > t + 1 ? 11 : 10) + H;
         MESSAGE = 2 + (threshold + 1) * ROW;
         CIRCUIT_VERIFIER = ICircuitVerifier(honk);
         REGISTRY = ISynchronizedDkgPublication(registry);
@@ -87,8 +91,45 @@ contract SynchronizedDecryptionVerifier is IDecryptionVerifier {
             ICiphernodeRegistry(address(REGISTRY)).getCommitteeHash(e3Id) !=
             committeeHash
         ) revert DomainBindingMismatch();
-        for (uint256 i; i <= threshold; ++i) {
-            uint256 p = 2 + i * ROW;
+        checkRows(e3Id, decryptionDomain, ciphertextCommitment, a, fields);
+        bytes memory plaintext = new bytes(BfvProtocol.PLAINTEXT_BYTE_LEN);
+        for (uint256 i; i < BfvProtocol.MESSAGE_COEFFS_COUNT; ++i) {
+            uint256 coeff = uint256(fields[MESSAGE + i]);
+            if (coeff > type(uint64).max)
+                revert MessageCoefficientOutOfRange(MESSAGE + i);
+            for (uint256 j; j < BfvProtocol.MESSAGE_COEFF_BYTE_LEN; ++j) {
+                plaintext[i * BfvProtocol.MESSAGE_COEFF_BYTE_LEN + j] = bytes1(
+                    uint8(coeff >> (8 * j))
+                );
+            }
+        }
+        if (keccak256(plaintext) != plaintextOutputHash)
+            revert PlaintextHashMismatch();
+        if (!CIRCUIT_VERIFIER.verify(raw, fields)) revert InvalidProof();
+        return true;
+    }
+
+    function checkRows(
+        uint256 e3Id,
+        bytes32 decryptionDomain,
+        bytes32 ciphertextCommitment,
+        ISynchronizedDkgPublication.Authority memory a,
+        bytes32[] memory fields
+    ) private view {
+        uint256 prefix = (1 << (threshold + 1)) - 1;
+        bool masked = H > threshold + 1;
+        uint256 mask = masked ? uint256(fields[10 + H]) : prefix;
+        if (
+            mask >> H != 0 ||
+            (mask != prefix &&
+                !ISynchronizedDecryption(address(REGISTRY))
+                    .isAuthorizedDecryptionSet(e3Id, uint64(mask)))
+        ) revert InvalidSynchronizedAuthority();
+        uint256 p = 2;
+        for (uint256 i; i < H; ++i) {
+            if (mask & (1 << i) == 0) continue;
+            if (p >= MESSAGE || (masked && uint256(fields[p + 8 + H]) != mask))
+                revert InvalidSynchronizedAuthority();
             if (
                 fields[p] != CommitteeHashLib.hi(a.setupBinding) ||
                 fields[p + 1] != CommitteeHashLib.lo(a.setupBinding) ||
@@ -106,21 +147,53 @@ contract SynchronizedDecryptionVerifier is IDecryptionVerifier {
             }
             if (fields[p + 7 + H] != ciphertextCommitment)
                 revert CiphertextCommitmentMismatch();
+            p += ROW;
         }
-        bytes memory plaintext = new bytes(BfvProtocol.PLAINTEXT_BYTE_LEN);
-        for (uint256 i; i < BfvProtocol.MESSAGE_COEFFS_COUNT; ++i) {
-            uint256 coeff = uint256(fields[MESSAGE + i]);
-            if (coeff > type(uint64).max)
-                revert MessageCoefficientOutOfRange(MESSAGE + i);
-            for (uint256 j; j < BfvProtocol.MESSAGE_COEFF_BYTE_LEN; ++j) {
-                plaintext[i * BfvProtocol.MESSAGE_COEFF_BYTE_LEN + j] = bytes1(
-                    uint8(coeff >> (8 * j))
-                );
-            }
-        }
-        if (keccak256(plaintext) != plaintextOutputHash)
-            revert PlaintextHashMismatch();
-        if (!CIRCUIT_VERIFIER.verify(raw, fields)) revert InvalidProof();
-        return true;
+        if (p != MESSAGE) revert InvalidSynchronizedAuthority();
+    }
+}
+
+/// @dev Explicit qualification budgets; the controller's existing E3 deadline is unchanged.
+contract SynchronizedFailoverVerifier is
+    SynchronizedDecryptionVerifier,
+    ISynchronizedAttemptTiming
+{
+    uint64 private immutable COMMIT;
+    uint64 private immutable PROVE;
+    uint64 private immutable TTL;
+    uint64 private immutable STAGGER;
+    uint64 private immutable RESERVE;
+
+    constructor(
+        address honk,
+        address registry,
+        bytes32 configId,
+        uint64 commitmentWindow,
+        uint64 proofWindow,
+        uint64 readyTtl,
+        uint64 proposerStagger,
+        uint64 completionReserve
+    ) SynchronizedDecryptionVerifier(honk, registry, configId) {
+        (, uint32 h, uint32 t) = BfvProtocol.synchronizedDimensions(configId);
+        if (
+            h <= t + 1 ||
+            commitmentWindow == 0 ||
+            proofWindow == 0 ||
+            readyTtl == 0 ||
+            completionReserve == 0
+        ) revert InvalidConfiguration();
+        COMMIT = commitmentWindow;
+        PROVE = proofWindow;
+        TTL = readyTtl;
+        STAGGER = proposerStagger;
+        RESERVE = completionReserve;
+    }
+
+    function attemptTiming()
+        external
+        view
+        returns (uint64, uint64, uint64, uint64, uint64)
+    {
+        return (COMMIT, PROVE, TTL, STAGGER, RESERVE);
     }
 }

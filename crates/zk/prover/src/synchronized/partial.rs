@@ -4,7 +4,7 @@
 
 use super::provenance::prove;
 use crate::ZkProver;
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use e3_crypto::{Cipher, SensitiveBytes};
 use e3_events::Proof;
 use e3_request::canonical_key::SynchronizedDecryptionPlan;
@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 pub struct PreparedPartial {
     owner: u32,
     share: ArcBytes,
-    witness: serde_json::Value,
+    witness: Option<serde_json::Value>,
     config: Configs,
 }
 
@@ -44,12 +44,37 @@ impl PreparedPartial {
         noise: &[BigInt],
         cipher: &Cipher,
     ) -> Result<Self> {
+        Self::open(
+            plan,
+            owner,
+            bytes,
+            sk_poly_sum,
+            outgoing,
+            incoming,
+            noise,
+            cipher,
+            None,
+            true,
+        )
+    }
+
+    /// Re-proving uses the stored opening and the original allocation. Never generate a
+    /// replacement polynomial on a redrive.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open(
+        plan: &SynchronizedDecryptionPlan,
+        owner: u32,
+        bytes: &ArcBytes,
+        sk_poly_sum: &SensitiveBytes,
+        outgoing: &SealedPrfKeys,
+        incoming: &SealedPrfKeys,
+        noise: &[BigInt],
+        cipher: &Cipher,
+        saved: Option<&ArcBytes>,
+        prepare_witness: bool,
+    ) -> Result<Self> {
         plan.check_ciphertext(bytes)?;
-        let row = plan
-            .designated()
-            .binary_search(&owner)
-            .ok()
-            .context("not a designated owner")?;
+        let row = plan.designated_position(owner)?;
         let config = Configs::for_profile(plan.profile(), plan.committee())?;
         let setup = plan.setup_binding();
         let authority = plan.authority();
@@ -66,19 +91,6 @@ impl PreparedPartial {
             &config.threshold,
         )?);
         let ct = Ciphertext::from_bytes(bytes, &config.threshold)?;
-        let native = weighted_share(
-            config.profile,
-            config.committee,
-            owner,
-            &authority.party_ids,
-            plan.designated(),
-            &outgoing,
-            &incoming,
-            &sk,
-            &ct,
-            noise,
-        )?;
-        let (share, coordinate, set) = native.into_parts();
         let field = |b: &[u8; 32]| BigInt::from_bytes_be(Sign::Plus, b);
         let opening = Opening {
             setup,
@@ -92,7 +104,36 @@ impl PreparedPartial {
             incoming: &incoming,
             sk: &sk,
         };
-        let witness = opening.prepare(&config, &ct, noise, (&share, coordinate, &set))?;
+        if !prepare_witness {
+            opening.check_setup(&config)?;
+        }
+        let (share, coordinate, set) = if let Some(saved) = saved {
+            (
+                e3_trbfv::helpers::try_poly_pb_from_bytes(saved, &config.threshold)?,
+                owner as usize + 1,
+                plan.designated()
+                    .iter()
+                    .map(|&id| id as usize + 1)
+                    .collect(),
+            )
+        } else {
+            weighted_share(
+                config.profile,
+                config.committee,
+                owner,
+                &authority.party_ids,
+                plan.designated(),
+                &outgoing,
+                &incoming,
+                &sk,
+                &ct,
+                noise,
+            )?
+            .into_parts()
+        };
+        let witness = prepare_witness
+            .then(|| opening.prepare(&config, &ct, noise, (&share, coordinate, &set)))
+            .transpose()?;
         Ok(Self {
             owner,
             share: ArcBytes::from_bytes(&share.to_bytes()),
@@ -125,7 +166,8 @@ impl PreparedPartial {
                 prover,
                 &self.config,
                 role,
-                self.witness,
+                self.witness
+                    .ok_or_else(|| anyhow::anyhow!("C6 witness preparation deferred"))?,
                 job,
                 CircuitVariant::Recursive,
                 None,

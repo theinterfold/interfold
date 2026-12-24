@@ -12,7 +12,7 @@ use benchmark::{CheckedPlaintext, Timings};
 use e3_aggregator::synchronized_plaintext::FixedSetPlaintext;
 use e3_event_system::EventSystem;
 use e3_events::{AggregateConfig, AggregateId, CiphertextOutputPublished, SynchronizedDkgContext};
-use e3_request::canonical_key::SynchronizedDkgSelection;
+use e3_request::canonical_key::{AttemptDelivery, SynchronizedDkgSelection};
 use e3_zk_prover::synchronized::fixed_set::verify_saved_result;
 use std::{
     collections::HashMap,
@@ -377,29 +377,76 @@ async fn decrypt_sum(
     let bus = journal.handle()?.enable("x3-plaintext");
     let mut bundles = Vec::new();
     let opening_start = Instant::now();
-    for &owner in plan.designated() {
+    let masked = plan.designated_mask().is_some();
+    let delivery = if masked {
+        // This fixture shares a projection. Deliver each signed header to it and independently
+        // journal the same messages for the plaintext collector's own verification.
+        let mut delivery = AttemptDelivery::default();
+        for &owner in plan.designated() {
+            let node = &nodes[owner as usize];
+            let header = node.bus.wait_for(EventType::SynchronizedDecryptionMessage);
+            node.actor.send(opening.clone()).await?;
+            node.actor.send(DriveDefinition).await??;
+            let event = actix::clock::timeout(C6_WAIT, header).await??;
+            let InterfoldEventData::SynchronizedDecryptionMessage(message) = event.into_data()
+            else {
+                anyhow::bail!("missing commitment for owner {owner}");
+            };
+            ensure!(message.bundle.is_none() && message.vote.party_id == owner);
+            delivery.observe(&plan, &message)?;
+            let received = bus.wait_for(EventType::SynchronizedDecryptionMessage);
+            bus.publish_from_remote(message, 850 + u128::from(owner), None, EventSource::Net)?;
+            keys.note_synchronized_candidate(id, received.await?.seq());
+        }
+        ensure!(delivery.commitments_complete(&plan));
+        timings.record("Collect signed share commitments", opening_start.elapsed());
+        Some(delivery)
+    } else {
+        None
+    };
+    let ty = if masked {
+        EventType::SynchronizedDecryptionMessage
+    } else {
+        EventType::DecryptionshareCreated
+    };
+    // The last header can wake every owner immediately. Subscribe before releasing it.
+    let releases: Vec<_> = plan
+        .designated()
+        .iter()
+        .map(|&owner| nodes[owner as usize].bus.wait_for(ty))
+        .collect();
+    if let Some(delivery) = delivery {
+        keys.record_synchronized_delivery(&plan, delivery);
+    }
+    for (&owner, signed) in plan.designated().iter().zip(releases) {
         let node = &nodes[owner as usize];
-        let signed = node.bus.wait_for(EventType::DecryptionshareCreated);
-        node.actor.send(opening.clone()).await?;
-        node.actor.send(DriveDefinition).await??;
+        if !masked {
+            node.actor.send(opening.clone()).await?;
+            node.actor.send(DriveDefinition).await??;
+        }
         let event = actix::clock::timeout(C6_WAIT, signed)
             .await
             .with_context(|| format!("owner {owner} emitted no C6 within {C6_WAIT:?}"))?
             .with_context(|| format!("waiting for owner {owner} C6"))?;
-        let InterfoldEventData::DecryptionshareCreated(bundle) = event.into_data() else {
-            anyhow::bail!("missing C6 for owner {owner}");
+        let bundle = match event.get_data() {
+            InterfoldEventData::DecryptionshareCreated(bundle) if !masked => bundle,
+            InterfoldEventData::SynchronizedDecryptionMessage(message) if masked => {
+                plan.authenticate_vote(message)?;
+                message.bundle.as_deref().context("missing committed C6")?
+            }
+            _ => anyhow::bail!("missing C6 for owner {owner}"),
         };
         ensure!(bundle.e3_id == *id && bundle.party_id == u64::from(owner));
-        let received = bus.wait_for(EventType::DecryptionshareCreated);
+        bundles.push(bundle.clone());
+        let received = bus.wait_for(ty);
         bus.publish_from_remote(
-            bundle.clone(),
+            event.into_data(),
             900 + u128::from(owner),
             None,
             EventSource::Net,
         )?;
         let received = actix::clock::timeout(Duration::from_secs(30), received).await??;
         keys.note_synchronized_candidate(id, received.seq());
-        bundles.push(bundle);
     }
     let aggregation_start = Instant::now();
     timings.record(

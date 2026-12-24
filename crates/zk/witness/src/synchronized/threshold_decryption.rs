@@ -36,35 +36,11 @@ pub struct Opening<'a> {
 }
 
 impl Opening<'_> {
-    pub fn prepare(
-        &self,
-        config: &Configs,
-        ciphertext: &Ciphertext,
-        noise: &[BigInt],
-        // Metadata from upstream DecryptionShare::into_parts, in one-based coordinates.
-        (d, native_owner, coordinates): (&Poly<PowerBasis>, usize, &[usize]),
-    ) -> Result<Value, WitnessError> {
-        super::require_x3(config)?;
-        dealers(config, self.roster)?;
-        let values = config.committee.values();
-        let designated = &self.roster[..=values.threshold];
-        if !designated.contains(&self.owner)
-            || native_owner != self.owner as usize + 1
-            || coordinates
-                .iter()
-                .copied()
-                .ne(designated.iter().map(|id| *id as usize + 1))
-        {
-            return Err(invalid(
-                "partial is not from the fixed designated owner/set",
-            ));
-        }
-        let [ct0, ct1] = components(config, ciphertext)?;
-        let sk = zeroize::Zeroizing::new(native_rows(config, self.sk)?);
-        let share = zeroize::Zeroizing::new(native_rows(config, d)?);
-        let moduli = config.threshold.moduli();
+    /// Check the restored secret and pairwise keys before committing to a native share.
+    /// This does not construct a C6 witness.
+    pub fn check_setup(&self, config: &Configs) -> Result<(), WitnessError> {
         if &compute_aggregated_shares_commitment(
-            &fhe_poly_to_crt_centered(self.sk, moduli)?,
+            &fhe_poly_to_crt_centered(self.sk, config.threshold.moduli())?,
             config.aggregate_bit,
         ) != self.expected_sk
             || &commitments::key_bundle(
@@ -81,6 +57,41 @@ impl Opening<'_> {
                 "C6 opening does not match published SK and key bundle",
             ));
         }
+        Ok(())
+    }
+
+    pub fn prepare(
+        &self,
+        config: &Configs,
+        ciphertext: &Ciphertext,
+        noise: &[BigInt],
+        // Metadata from upstream DecryptionShare::into_parts, in one-based coordinates.
+        (d, native_owner, coordinates): (&Poly<PowerBasis>, usize, &[usize]),
+    ) -> Result<Value, WitnessError> {
+        super::require_x3(config)?;
+        dealers(config, self.roster)?;
+        let values = config.committee.values();
+        let mut mask = 0u64;
+        for (i, &id) in self.roster.iter().enumerate() {
+            if coordinates.binary_search(&(id as usize + 1)).is_ok() {
+                mask |= 1 << i;
+            }
+        }
+        let masked = config.profile.supports_replacement(config.committee);
+        if coordinates.len() != values.threshold + 1
+            || coordinates.windows(2).any(|p| p[0] >= p[1])
+            || mask.count_ones() as usize != coordinates.len()
+            || (!masked && mask != (1 << coordinates.len()) - 1)
+            || !coordinates.contains(&native_owner)
+            || native_owner != self.owner as usize + 1
+        {
+            return Err(invalid("invalid synchronized designated owner/set"));
+        }
+        let [ct0, ct1] = components(config, ciphertext)?;
+        let sk = zeroize::Zeroizing::new(native_rows(config, self.sk)?);
+        let share = zeroize::Zeroizing::new(native_rows(config, d)?);
+        self.check_setup(config)?;
+        let moduli = config.threshold.moduli();
         if &compute_ciphertext_commitment(
             &fhe_poly_to_crt_centered(&ct0, moduli)?,
             &fhe_poly_to_crt_centered(&ct1, moduli)?,
@@ -105,6 +116,9 @@ impl Opening<'_> {
             "expected_ct": self.expected_ct.to_string(), "outgoing": self.outgoing, "incoming": self.incoming,
             "sk": sk.as_slice(), "ct": [native_rows(config,&ct0)?, native_rows(config,&ct1)?], "d": share.as_slice(),
         });
+        if masked {
+            result["designated_mask"] = json!(mask);
+        }
         if config.profile.threshold_preset() == e3_fhe_params::BfvPreset::SecureThreshold8192 {
             let c1 = fhe_poly_to_crt_centered(&ct1, moduli)?;
             let secret = fhe_poly_to_crt_centered(self.sk, moduli)?;

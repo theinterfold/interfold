@@ -14,7 +14,7 @@ impl NetSyncManager {
         &mut self,
         event: InterfoldEvent,
     ) {
-        self.remember(event, DKG_REANNOUNCE_BASE, DKG_REANNOUNCE_CAP);
+        self.remember(event, DKG_REANNOUNCE_BASE, DKG_REANNOUNCE_CAP, false);
     }
 
     /// Keep re-sending this node's decryption share until the E3 ends. The aggregator ignores
@@ -23,10 +23,17 @@ impl NetSyncManager {
         &mut self,
         event: InterfoldEvent,
     ) {
-        self.remember(event, SHARE_REANNOUNCE_BASE, SHARE_REANNOUNCE_CAP);
+        self.remember(event, SHARE_REANNOUNCE_BASE, SHARE_REANNOUNCE_CAP, false);
     }
 
-    fn remember(&mut self, event: InterfoldEvent, base: Duration, cap: Duration) {
+    pub(in crate::actors::net_sync_manager) fn repair_decryption_message(
+        &mut self,
+        event: InterfoldEvent,
+    ) {
+        self.remember(event, SHARE_REANNOUNCE_BASE, SHARE_REANNOUNCE_CAP, true);
+    }
+
+    fn remember(&mut self, event: InterfoldEvent, base: Duration, cap: Duration, repair: bool) {
         if !EventTranslationService::gossips(&event) {
             return;
         }
@@ -41,7 +48,30 @@ impl NetSyncManager {
             debug!(e3_id = %key.e3_id(), "Not re-sending a message of an ended E3");
             return;
         }
-        self.schedule_reannouncement(key, event, base, cap, Instant::now());
+        let now = Instant::now();
+        if let Some(existing) = self
+            .announcements
+            .get_mut(&key)
+            .filter(|existing| existing.event.event_id() == event.event_id())
+        {
+            // A collector saw a signed disagreement. Expedite the next delivery without
+            // extending its lifetime or resetting backoff for ordinary duplicates.
+            if repair {
+                existing.next_due = now;
+            }
+            return;
+        }
+        self.announcements.insert(
+            key,
+            Reannouncement {
+                event,
+                base,
+                cap,
+                sent: 0,
+                next_due: if repair { now } else { now + base },
+                expires: now + REANNOUNCE_LIFETIME,
+            },
+        );
     }
 
     /// Whether the phase of `key` is over because its E3 ended.
@@ -52,34 +82,6 @@ impl NetSyncManager {
     /// Local replay has finished, so re-sends may start.
     pub(in crate::actors::net_sync_manager) fn finish_local_replay(&mut self) {
         self.replay_finished = true;
-    }
-
-    fn schedule_reannouncement(
-        &mut self,
-        key: AnnouncementKey,
-        event: InterfoldEvent,
-        base: Duration,
-        cap: Duration,
-        now: Instant,
-    ) {
-        if self
-            .announcements
-            .get(&key)
-            .is_some_and(|existing| existing.event.event_id() == event.event_id())
-        {
-            return;
-        }
-        self.announcements.insert(
-            key,
-            Reannouncement {
-                event,
-                base,
-                cap,
-                sent: 0,
-                next_due: now + base,
-                expires: now + REANNOUNCE_LIFETIME,
-            },
-        );
     }
 
     pub(in crate::actors::net_sync_manager) fn forget_dkg_coordination(&mut self, e3_id: &E3id) {

@@ -69,18 +69,33 @@ describe("Synchronized DKG registry authority", function () {
   }
 
   const micro = x3Pins("micro");
+  const small = x3Pins("insecure-64-small");
+  const medium = x3Pins("insecure-64-medium");
+  const attemptTiming = [30, 60, 120, 1, 120] as const;
   async function setupProfile(config: string, seedNodeCount?: number) {
-    const { n, h } =
-      config === micro.cryptoConfigId ? COMMITTEES.micro : COMMITTEES.minimum;
+    const size =
+      config === micro.cryptoConfigId
+        ? "micro"
+        : config === small.cryptoConfigId
+          ? "small"
+          : config === medium.cryptoConfigId
+            ? "medium"
+            : "minimum";
+    const { n, h, t } = COMMITTEES[size];
     const legacy = config === secure.cryptoConfigId ? secureDkg : insecureDkg;
     const dkg =
-      config === micro.cryptoConfigId
-        ? micro.dkg
-        : { tree: legacy.setupTreeHash, c5: legacy.c5KeyHash };
+      size === "minimum"
+        ? { tree: legacy.setupTreeHash, c5: legacy.c5KeyHash }
+        : { micro, small, medium }[size].dkg;
     const circuit = await ethers.deployContract("MockCircuitVerifier");
     await circuit.setReturnValue(true);
+    const lifecycle = await ethers.deployContract("InterfoldLifecycle");
     const controller = await ethers.deployContract(
-      "SynchronizedDkgControllerHarness",
+      "SynchronizedDecryptionControllerHarness",
+      [],
+      {
+        libraries: { InterfoldLifecycle: await lifecycle.getAddress() },
+      },
     );
     const libraries: Record<string, string> = {};
     for (const name of [
@@ -112,7 +127,12 @@ describe("Synchronized DKG registry authority", function () {
         h,
       ],
     );
-    const signers = (await ethers.getSigners())
+    const available = await ethers.getSigners();
+    const signers = (
+      available.length >= n
+        ? available
+        : Array.from({ length: n }, () => ethers.Wallet.createRandom())
+    )
       .slice(0, n)
       .sort((a, b) =>
         a.address.toLowerCase().localeCompare(b.address.toLowerCase()),
@@ -134,7 +154,9 @@ describe("Synchronized DKG registry authority", function () {
     ).wait();
     const { chainId } = await ethers.provider.getNetwork();
     const binding = await wrapper.setupBinding(e3Id, nodes);
-    const ids = Array.from({ length: h }, (_, row) => 2 * row);
+    const ids = Array.from({ length: h }, (_, row) =>
+      h > t + 1 ? row + 1 : 2 * row,
+    );
     const dealerBatch = field(71);
     const pkCommitment = field(70);
     const thresholdPkCommits = ids.map((_, row) => field(20 + row));
@@ -259,6 +281,248 @@ describe("Synchronized DKG registry authority", function () {
     );
   }
 
+  for (const size of ["small", "medium"] as const) {
+    it(`authorizes at most H-T ${size} sets and accepts a late historical result exactly once`, async function () {
+      this.timeout(60_000);
+      const { h, t } = COMMITTEES[size];
+      const pins = { small, medium }[size];
+      const f = await setupProfile(pins.cryptoConfigId);
+      const { registry, controller, e3Id, ids, chainId } = f;
+      const verifyingContract = await registry.getAddress();
+      await registry.publishSynchronizedCommittee(e3Id, await publication(f));
+      const dec = await ethers.deployContract("SynchronizedFailoverVerifier", [
+        await f.circuit.getAddress(),
+        verifyingContract,
+        f.config,
+        ...attemptTiming,
+      ]);
+      const content = field(80);
+      const ct = field(81);
+      await controller.seedCiphertext(
+        e3Id,
+        content,
+        ct,
+        await dec.getAddress(),
+      );
+      let start = BigInt(await networkHelpers.time.latest());
+      const scope = ethers.keccak256(
+        coder.encode(Array(5).fill("bytes32"), [
+          f.binding,
+          f.dealerBatch,
+          ethers.keccak256(coder.encode(["uint256[]"], [ids])),
+          content,
+          ct,
+        ]),
+      );
+      const bit = (i: number) => 1n << BigInt(i);
+      const prefix = bit(t + 1) - 1n;
+      const committeeHash = await registry.getCommitteeHash(e3Id);
+      const domain = BigInt(
+        ethers.keccak256(
+          coder.encode(
+            ["uint256", "address", "uint256", "bytes32", "bytes32", "bytes32"],
+            [
+              chainId,
+              await controller.getAddress(),
+              e3Id,
+              committeeHash,
+              content,
+              f.pkCommitment,
+            ],
+          ),
+        ),
+      );
+      const output = new Uint8Array(CIRCUIT_DIMENSIONS.plaintextByteLen);
+      output[0] = 37;
+      const result = (mask: bigint) =>
+        coder.encode(
+          ["bytes", "bytes32[]"],
+          [
+            "0x01",
+            [
+              pins.c6,
+              pins.c7,
+              ...ids.flatMap((id, i) =>
+                mask & bit(i)
+                  ? [
+                      ...f.fields.slice(2, 4),
+                      field(id),
+                      ...ids.map(field),
+                      field(domain >> 128n),
+                      field(domain & (bit(128) - 1n)),
+                      f.skAggCommits[i],
+                      f.keyBundleCommits[i],
+                      ct,
+                      field(mask),
+                      field(82 + i),
+                      field(83),
+                    ]
+                  : [],
+              ),
+              field(37),
+              ...Array(CIRCUIT_DIMENSIONS.messageCoeffsCount - 1).fill(
+                field(0),
+              ),
+            ],
+          ],
+        );
+      const publish = (mask: bigint) =>
+        controller.publishPlaintextOutput(e3Id, output, result(mask));
+      await expect(publish(prefix << 1n)).to.be.revertedWithCustomError(
+        dec,
+        "InvalidSynchronizedAuthority",
+      );
+      for (let k = 0; k < h - t; ++k) {
+        const parent = prefix << BigInt(k);
+        const next = parent << 1n;
+        const phase = k % 2;
+        const expiry = start + 115n;
+        const signReady = (validUntil: bigint) =>
+          Promise.all(
+            ids.slice(k + 1, k + t + 2).map((partyId) =>
+              f.signers[partyId]!.signTypedData(
+                {
+                  name: "InterfoldSynchronizedDecryption",
+                  version: "1",
+                  chainId,
+                  verifyingContract,
+                },
+                {
+                  DecryptionReady: [
+                    { name: "e3Id", type: "uint256" },
+                    { name: "scope", type: "bytes32" },
+                    { name: "parentAttempt", type: "uint32" },
+                    { name: "designatedMask", type: "uint64" },
+                    { name: "phase", type: "uint8" },
+                    { name: "removedMask", type: "uint64" },
+                    { name: "validUntil", type: "uint64" },
+                    { name: "partyId", type: "uint256" },
+                  ],
+                },
+                {
+                  e3Id,
+                  scope,
+                  parentAttempt: k,
+                  designatedMask: parent,
+                  phase,
+                  removedMask: bit(k),
+                  validUntil,
+                  partyId,
+                },
+              ),
+            ),
+          );
+        const signed = await signReady(expiry);
+        const certificate = (
+          designated = next,
+          removed = bit(k),
+          signatures = signed,
+          validUntil = expiry,
+          stage = phase,
+        ) =>
+          coder.encode(
+            ["tuple(uint32,uint64,uint64,uint8,uint64,bytes[])"],
+            [[k, removed, designated, stage, validUntil, signatures]],
+          );
+        const advance = (...args: Parameters<typeof certificate>) =>
+          registry.advanceDecryptionAttempt.staticCall(
+            e3Id,
+            certificate(...args),
+          );
+        if (k === h - t - 1) {
+          await expect(advance()).to.be.revertedWithCustomError(
+            registry,
+            "InvalidDecryptionAttempt",
+          );
+          break;
+        }
+        const cutoff = start + (phase ? 90n : 30n);
+        await networkHelpers.time.increaseTo(cutoff);
+        await expect(advance()).to.be.revertedWithCustomError(
+          registry,
+          "InvalidDecryptionAttempt",
+        );
+        // A reverted estimate need not mine a block. Check signatures strictly after cutoff.
+        await networkHelpers.time.increaseTo(cutoff + 1n);
+        if (k === 0) {
+          for (const invalid of [
+            () => advance(parent),
+            () => advance(next, 0n),
+            () => advance(next, bit(h)),
+            () => advance(next, bit(k), signed.slice(1)),
+            () => advance(next, bit(k), signed, start + 1n),
+            () => advance(next, bit(k), signed, expiry, 2),
+          ])
+            await expect(invalid()).to.be.revertedWithCustomError(
+              registry,
+              "InvalidDecryptionAttempt",
+            );
+          await expect(
+            advance(next, bit(k), signed.toReversed()),
+          ).to.be.revertedWithCustomError(registry, "InvalidDecryptionReady");
+          await expect(
+            advance(next, bit(k), signed, expiry - 1n),
+          ).to.be.revertedWithCustomError(registry, "InvalidDecryptionReady");
+          const checkpoint = await networkHelpers.takeSnapshot();
+          await controller.setDecryptionDeadline(e3Id, 3599n);
+          await expect(advance()).to.be.revertedWithCustomError(
+            registry,
+            "InvalidDecryptionAttempt",
+          );
+          await checkpoint.restore();
+          for (const malformed of ["0x01", "0x" + "00".repeat(65)]) {
+            await expect(
+              advance(next, bit(k), [malformed, ...signed.slice(1)]),
+            ).to.be.revertedWithCustomError(registry, "InvalidDecryptionReady");
+          }
+          await networkHelpers.time.increaseTo(expiry);
+          await expect(advance()).to.be.revertedWithCustomError(
+            registry,
+            "InvalidDecryptionAttempt",
+          );
+          const { decryptionDeadline } = await controller.getDeadlines(e3Id);
+          const last = decryptionDeadline - 30n - 60n - 120n;
+          await networkHelpers.time.increaseTo(last - 1n);
+          await advance(next, bit(k), await signReady(last), last);
+          await expect(
+            advance(next, bit(k), await signReady(last + 1n), last + 1n),
+          ).to.be.revertedWithCustomError(registry, "InvalidDecryptionAttempt");
+          await checkpoint.restore();
+
+          // Signing before expulsion does not entitle a spare to join the successor.
+          await registry.exclude(e3Id, f.nodes[ids[t + 1]!]!);
+          await expect(advance()).to.be.revertedWithCustomError(
+            registry,
+            "InvalidDecryptionReady",
+          );
+          await checkpoint.restore();
+          // A missing parent can be expelled without changing any roster positions.
+          await registry.exclude(e3Id, f.nodes[ids[0]!]!);
+        } else {
+          await expect(
+            advance((next ^ bit(k + 1)) | 1n),
+          ).to.be.revertedWithCustomError(registry, "InvalidDecryptionAttempt");
+        }
+        await expect(
+          registry.advanceDecryptionAttempt(e3Id, certificate()),
+        ).to.emit(registry, "SynchronizedDecryptionAttemptAuthorized");
+        start = BigInt(await networkHelpers.time.latest());
+        expect(await registry.isAuthorizedDecryptionSet(e3Id, next)).to.equal(
+          true,
+        );
+        await expect(advance()).to.be.revertedWithCustomError(
+          registry,
+          "StaleDecryptionAttempt",
+        );
+      }
+      await publish(prefix << 1n);
+      expect((await controller.getE3(e3Id)).plaintextOutput).to.equal(
+        ethers.hexlify(output),
+      );
+      await expect(publish(prefix)).to.be.revertedWithoutReason(ethers);
+    });
+  }
+
   it("checks decryption authority before consulting the circuit verifier", async () => {
     const f = await networkHelpers.loadFixture(setup);
     await f.registry.publishSynchronizedCommittee(f.e3Id, await publication(f));
@@ -347,10 +611,16 @@ describe("Synchronized DKG registry authority", function () {
         wrapper.deploy(circuit, controller, cfg.configId, tree, c5, n, h);
       const dkg = await deploy(local.dkg.tree, local.dkg.c5);
       expect(await dkg.CRYPTO_CONFIG_ID()).to.equal(cfg.configId);
-      const dec = await ethers.deployContract(
-        "SynchronizedDecryptionVerifier",
-        [circuit, registry, cfg.configId],
-      );
+      const args = [circuit, registry, cfg.configId] as const;
+      const dec =
+        h > t + 1
+          ? await ethers.deployContract("SynchronizedFailoverVerifier", [
+              ...args,
+              ...attemptTiming,
+            ])
+          : await ethers.deployContract("SynchronizedDecryptionVerifier", [
+              ...args,
+            ]);
       expect(await dec.C6_KEY_HASH()).to.equal(local.c6);
       expect(await dec.C7_KEY_HASH()).to.equal(local.c7);
       const pkAddress = await dkg.getAddress();
@@ -362,7 +632,8 @@ describe("Synchronized DKG registry authority", function () {
         decAddress,
       );
       const rows = Array<string>(
-        (t + 1) * (10 + h) + CIRCUIT_DIMENSIONS.messageCoeffsCount,
+        (t + 1) * ((h > t + 1 ? 11 : 10) + h) +
+          CIRCUIT_DIMENSIONS.messageCoeffsCount,
       ).fill(ethers.ZeroHash);
       const verify = (c6: string, c7: string) =>
         dec.verify(
@@ -457,8 +728,8 @@ describe("Synchronized DKG registry authority", function () {
       ],
     );
     const decryption = await ethers.deployContract(
-      "SynchronizedDecryptionVerifier",
-      [honk, await ciphernodeRegistry.getAddress(), configId],
+      "SynchronizedFailoverVerifier",
+      [honk, await ciphernodeRegistry.getAddress(), configId, ...attemptTiming],
     );
     expect(await decryption.C6_KEY_HASH()).to.equal(securePins.c6);
     expect(await decryption.C7_KEY_HASH()).to.equal(securePins.c7);

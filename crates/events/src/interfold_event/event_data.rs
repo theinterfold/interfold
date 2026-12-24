@@ -177,6 +177,9 @@ interfold_event_data!(
     LbfvCommitmentConsistencyViolation,
     LbfvShareVerificationDispatched,
     LbfvShareVerificationComplete,
+    SynchronizedDecryptionMessage,
+    SynchronizedAdvanceReady,
+    SynchronizedDecryptionRelay,
 );
 
 impl fmt::Display for EventType {
@@ -217,6 +220,7 @@ impl InterfoldEventData {
                 | InterfoldEventData::DkgCoordination(_)
                 | InterfoldEventData::SynchronizedDkgProofPublished(_)
                 | InterfoldEventData::SynchronizedDkgConsentPublished(_)
+                | InterfoldEventData::SynchronizedDecryptionMessage(_)
                 | InterfoldEventData::DKGRecursiveAggregationComplete(_)
                 | InterfoldEventData::KeyshareCreated(_)
                 | InterfoldEventData::PublicKeyAggregated(_)
@@ -326,6 +330,13 @@ impl InterfoldEventData {
             }
             InterfoldEventData::SynchronizedDkgPublicationReady(ref data) => {
                 Some(data.e3_id.clone())
+            }
+            InterfoldEventData::SynchronizedDecryptionMessage(data) => {
+                Some(data.vote.e3_id.clone())
+            }
+            InterfoldEventData::SynchronizedAdvanceReady(data) => Some(data.e3_id.clone()),
+            InterfoldEventData::SynchronizedDecryptionRelay(data) => {
+                Some(data.0.vote.e3_id.clone())
             }
             InterfoldEventData::CommitteePublicKeyChunkPublished(ref data) => {
                 Some(data.e3_id.clone())

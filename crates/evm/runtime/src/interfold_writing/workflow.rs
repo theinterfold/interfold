@@ -30,12 +30,14 @@ pub(crate) fn plaintext_has_canonical_domain(
             return Some(false);
         }
         let (ct, _) = keys.synchronized_opening(&intent.e3_id)?;
-        let plan =
-            match keys.synchronized_decryption_definition(&intent.e3_id, key.params_profile, &[ct])
-            {
-                Ok(plan) => plan?,
-                Err(_) => return Some(false),
-            };
+        let plan = match keys.synchronized_decryption_definition(
+            &intent.e3_id,
+            key.params_profile,
+            std::slice::from_ref(&ct),
+        ) {
+            Ok(plan) => plan?,
+            Err(_) => return Some(false),
+        };
         let ([proof], [bytes]) = (
             intent.decryption_aggregator_proofs.as_slice(),
             intent.decrypted_output.as_slice(),
@@ -67,6 +69,14 @@ pub(crate) fn plaintext_has_canonical_domain(
         let Ok((rows, message)) =
             e3_zk_config::synchronized::public_signals::PublicSignals::decode_c7(&cfg, public)
         else {
+            return Some(false);
+        };
+        let Ok(Some(plan)) = keys.synchronized_plan_for_mask(
+            &intent.e3_id,
+            key.params_profile,
+            &ct,
+            rows[0].designated_mask(),
+        ) else {
             return Some(false);
         };
         return Some(

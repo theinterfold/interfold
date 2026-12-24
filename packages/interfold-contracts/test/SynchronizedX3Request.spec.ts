@@ -105,6 +105,72 @@ describe("Secure x3 request definitions below admission", function () {
     });
   }
 
+  for (const size of ["small", "medium"] as const) {
+    it(`requires ${size} attempt timing at route installation and request binding`, async () => {
+      const lifecycle = await ethers.deployContract("InterfoldLifecycle");
+      const route = await ethers.deployContract(
+        "SynchronizedTimedRouteHarness",
+        [],
+        {
+          libraries: { InterfoldLifecycle: await lifecycle.getAddress() },
+        },
+      );
+      const controller = await route.getAddress();
+      const errors = await ethers.getContractAt("IInterfold", controller);
+      const circuit = await ethers.deployContract("MockCircuitVerifier");
+      const registry = await circuit.getAddress();
+      const { cryptoConfigId: id, dkg } = pinsFor(size);
+      const { n, h } = COMMITTEES[size];
+      const pk = await ethers.deployContract(
+        "SynchronizedDkgPublicationVerifier",
+        [registry, controller, id, dkg.tree, dkg.c5, n, h],
+      );
+      const untimed = await ethers.deployContract(
+        "SynchronizedDecryptionVerifier",
+        [registry, registry, id],
+      );
+      const timed = await ethers.deployContract(
+        "SynchronizedFailoverVerifier",
+        [registry, registry, id, 30, 60, 120, 0, 120],
+      );
+      const dec = await timed.getAddress();
+      const bind = () =>
+        route.bind.staticCall(BFV_ENCRYPTION_SCHEME_ID, id, registry);
+      await route.setPk(id, await pk.getAddress());
+      await expect(
+        route.setDecryption(id, await untimed.getAddress(), registry),
+      ).to.be.revertedWithCustomError(errors, "UnsupportedCryptoConfig");
+      await route.setDecryption(id, dec, registry);
+      expect(await bind()).to.deep.equal([await pk.getAddress(), dec]);
+      // One successor must still be possible after the initial proof cutoff.
+      // Leave distinct seconds for READY, submission and exclusive expiry.
+      await route.setDecryptionWindow(2 * (30 + 60) + 120 + 2);
+      await expect(bind()).to.be.revertedWithCustomError(
+        errors,
+        "UnsupportedCryptoConfig",
+      );
+      await route.setDecryptionWindow(2 * (30 + 60) + 120 + 3);
+      expect(await bind()).to.deep.equal([await pk.getAddress(), dec]);
+      const tooShort = await ethers.deployContract(
+        "SynchronizedFailoverVerifier",
+        [registry, registry, id, 30, 60, 1, 0, 120],
+      );
+      await expect(
+        route.setDecryption(id, await tooShort.getAddress(), registry),
+      ).to.be.revertedWithCustomError(errors, "UnsupportedCryptoConfig");
+
+      // Simulate a route installed before the timing requirement, with matching keys.
+      await ethers.provider.send("hardhat_setCode", [
+        dec,
+        await ethers.provider.getCode(await untimed.getAddress()),
+      ]);
+      await expect(bind()).to.be.revertedWithCustomError(
+        errors,
+        "UnsupportedCryptoConfig",
+      );
+    });
+  }
+
   it("quotes the committee fee but rejects an inactive x3 ID at request admission", async function () {
     const { interfold, request } = await deployInterfoldSystem({
       committeeThresholds: sizes.map((size) => {
@@ -251,6 +317,7 @@ describe("Secure x3 request definitions below admission", function () {
         [honk, await registry.getAddress(), cryptoConfigId],
       );
       expect(await dec.threshold()).to.equal(t);
+      const mask = h > t + 1 ? [field(2 ** (t + 1) - 1)] : [];
       const rows = ids
         .slice(0, t + 1)
         .flatMap((owner, i) => [
@@ -263,6 +330,7 @@ describe("Secure x3 request definitions below admission", function () {
           sk[i]!,
           bundles[i]!,
           field(7),
+          ...mask,
           field(8),
           field(9),
         ]);
@@ -295,7 +363,15 @@ describe("Secure x3 request definitions below admission", function () {
       await expect(
         verify(fields.with(1, other.c7)),
       ).to.be.revertedWithCustomError(dec, "VkHashMismatch");
-      const lastRow = 2 + t * (10 + h);
+      const lastRow = 2 + t * (10 + h + mask.length);
+      if (mask.length) {
+        await expect(
+          verify(fields.with(lastRow + h + 8, field(2 ** (t + 2) - 2))),
+        ).to.be.revertedWithCustomError(dec, "InvalidSynchronizedAuthority");
+        await expect(
+          verify(fields.filter((_, i) => i !== lastRow + h + 8)),
+        ).to.be.revertedWithCustomError(dec, "InvalidPublicInputsLength");
+      }
       await expect(
         verify(fields.with(lastRow + 2, field(ids[0]!))),
       ).to.be.revertedWithCustomError(dec, "DkgAnchorMismatch");

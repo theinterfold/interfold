@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::hash::Hash;
 use std::marker::PhantomData;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -43,10 +44,15 @@ const DEFAULT_DEDUP_CAPACITY: usize = 250_000;
 /// replay fails closed instead of hanging startup forever.
 const FANOUT_ACCEPT_TIMEOUT: Duration = Duration::from_secs(30);
 
+// Only the prefix before snapshot admission can safely be left for journal replay.
+// Share one grace period across that queue, reserving time for shutdown handlers and flushes.
+const PROJECTION_DRAIN_GRACE: Duration = Duration::from_secs(5);
+type Drain = tokio::sync::watch::Receiver<Option<tokio::time::Instant>>;
+
 /// Maximum time for actor shutdown, event flushing, and store flushing.
 ///
-/// A blocked subscriber can consume the complete fanout timeout. The remaining time lets the
-/// persistence barriers finish before the process exits.
+/// The deadline covers queued work too. Multiple slow acknowledgements can exhaust it even
+/// when each individual stage succeeds. The caller must report a failed drain in that case.
 pub const NODE_SHUTDOWN_DEADLINE: Duration =
     Duration::from_secs(FANOUT_ACCEPT_TIMEOUT.as_secs() + 30);
 const _: () = assert!(
@@ -116,13 +122,8 @@ where
 pub struct EventBus<E: Event> {
     config: EventBusConfig,
     ids: ExactDedup<E::Id>,
-    pre_fanout: Vec<PreFanout<E>>,
+    pre_fanout: Vec<SubscribePreFanout<E>>,
     listeners: HashMap<String, Vec<Recipient<E>>>,
-}
-
-struct PreFanout<E: Event> {
-    listener: Recipient<E>,
-    failure_signal: Option<tokio::sync::watch::Sender<Option<String>>>,
 }
 
 impl<E: Event> Actor for EventBus<E> {
@@ -190,16 +191,67 @@ impl<E: Event> EventBus<E> {
         listeners
     }
 
-    fn pre_fanout_recipients(&self) -> Vec<Recipient<E>> {
-        self.pre_fanout
-            .iter()
-            .map(|subscriber| subscriber.listener.clone())
-            .collect()
+    // Opening a snapshot batch also records the replay cursor. Validate first so a rejected
+    // fact and any queued events behind it stay replayable, including on other aggregates.
+    fn admit(&self, event: E) -> impl std::future::Future<Output = anyhow::Result<E>> + 'static {
+        let event_type = event.event_type();
+        let shutdown = event_type == EventType::Shutdown.as_str();
+        let mut projections = Vec::new();
+        let mut rejections = Vec::new();
+        let mut drain = None;
+        let mut observers = Vec::new();
+        for subscriber in &self.pre_fanout {
+            // Shutdown opens no batch. Notify all infrastructure listeners together so a
+            // recorded rejection can't block the drain or cost it a second timeout.
+            if let Some(reason) = subscriber.rejection.as_ref().filter(|_| !shutdown) {
+                projections.push(subscriber.listener.clone());
+                rejections.push(reason.clone());
+                if drain.is_none() {
+                    drain = subscriber.drain.clone();
+                }
+            } else {
+                observers.push(subscriber.listener.clone());
+            }
+        }
+        async move {
+            let label = format!("{event_type} pre-fanout");
+            if !projections.is_empty() {
+                if let Some(reason) = rejections.iter().find_map(|r| r.get()) {
+                    anyhow::bail!("{reason}");
+                }
+                let admission = fanout(event.clone(), label.clone(), projections);
+                if let Some(mut drain) = drain {
+                    let remaining = async {
+                        let start = *drain.wait_for(Option::is_some).await?;
+                        tokio::time::sleep_until(start.unwrap() + PROJECTION_DRAIN_GRACE).await;
+                        anyhow::bail!(
+                            "projection drain expired before snapshot admission; replay required"
+                        )
+                    };
+                    tokio::select! {
+                        biased;
+                        result = remaining => return result,
+                        result = admission => result?,
+                    }
+                } else {
+                    admission.await?;
+                }
+                // A unit mailbox response alone does not imply acceptance.
+                if let Some(reason) = rejections.iter().find_map(|r| r.get()) {
+                    anyhow::bail!("{reason}");
+                }
+            }
+            fanout(event.clone(), label, observers).await?;
+            Ok(event)
+        }
     }
 
     fn record_pre_fanout_failure(&self, error: &anyhow::Error) {
         let reason = format!("EventBus pre-fanout failed: {error:#}");
         for subscriber in &self.pre_fanout {
+            if let Some(rejection) = &subscriber.rejection {
+                let _ = rejection.set(reason.clone());
+            }
             if let Some(signal) = &subscriber.failure_signal {
                 record_failure(signal, reason.clone());
             }
@@ -230,44 +282,35 @@ impl<E: Event> EventBus<E> {
     /// Fans `event` out to pre-fanout recipients and then to subscribers, one event at a time.
     /// The receipt is settled when the fanout ends, whatever its outcome.
     fn dispatch(&mut self, event: E, receipt: EventReceipt, ctx: &mut Context<Self>) {
-        let admission_label = format!("{} pre-fanout", event.event_type());
-        let pre_fanout = self.pre_fanout_recipients();
-
-        // Admit the event to infrastructure before deduplication and domain delivery. Snapshot
-        // admission must observe every durable sequence, including replay, source-bus, and
-        // forked-bus events that do not pass through this node's Sequencer.
+        // Snapshot admission precedes deduplication even for source and forked buses.
         ctx.wait(
-            async move {
-                fanout(event.clone(), admission_label, pre_fanout)
-                    .await
-                    .map(|()| event)
-            }
-            .into_actor(self)
-            .map(|result, actor, _| match result {
-                Ok(event) => actor
-                    .prepare_fanout(&event)
-                    .map(|(event_type, listeners)| (event, event_type, listeners)),
-                Err(error) => {
-                    actor.record_pre_fanout_failure(&error);
-                    tracing::error!(%error, "EventBus pre-fanout did not complete");
-                    None
-                }
-            })
-            .then(|prepared, actor, _| {
-                async move {
-                    let Some((event, event_type, listeners)) = prepared else {
-                        return Ok(());
-                    };
-                    fanout(event, event_type, listeners).await
-                }
-                .into_actor(actor)
-            })
-            .map(move |result, _, _| {
-                receipt.settle();
-                if let Err(error) = result {
-                    tracing::error!(%error, "EventBus fanout did not complete");
-                }
-            }),
+            self.admit(event)
+                .into_actor(self)
+                .map(|result, actor, _| match result {
+                    Ok(event) => actor
+                        .prepare_fanout(&event)
+                        .map(|(event_type, listeners)| (event, event_type, listeners)),
+                    Err(error) => {
+                        actor.record_pre_fanout_failure(&error);
+                        tracing::error!(%error, "EventBus pre-fanout did not complete");
+                        None
+                    }
+                })
+                .then(|prepared, actor, _| {
+                    async move {
+                        let Some((event, event_type, listeners)) = prepared else {
+                            return Ok(());
+                        };
+                        fanout(event, event_type, listeners).await
+                    }
+                    .into_actor(actor)
+                })
+                .map(move |result, _, _| {
+                    receipt.settle();
+                    if let Err(error) = result {
+                        tracing::error!(%error, "EventBus fanout did not complete");
+                    }
+                }),
         );
     }
 }
@@ -342,35 +385,28 @@ impl<E: Event> Handler<EventBusFanout<E>> for EventBus<E> {
     type Result = AtomicResponse<Self, anyhow::Result<()>>;
 
     fn handle(&mut self, msg: EventBusFanout<E>, _: &mut Context<Self>) -> Self::Result {
-        let event = msg.0;
-        let admission_label = format!("{} pre-fanout", event.event_type());
-        let pre_fanout = self.pre_fanout_recipients();
         AtomicResponse::new(Box::pin(
-            async move {
-                fanout(event.clone(), admission_label, pre_fanout)
-                    .await
-                    .map(|()| event)
-            }
-            .into_actor(self)
-            .map(|result, actor, _| {
-                if let Err(error) = &result {
-                    actor.record_pre_fanout_failure(error);
-                }
-                result.map(|event| {
-                    actor
-                        .prepare_fanout(&event)
-                        .map(|(event_type, listeners)| (event, event_type, listeners))
+            self.admit(msg.0)
+                .into_actor(self)
+                .map(|result, actor, _| {
+                    if let Err(error) = &result {
+                        actor.record_pre_fanout_failure(error);
+                    }
+                    result.map(|event| {
+                        actor
+                            .prepare_fanout(&event)
+                            .map(|(event_type, listeners)| (event, event_type, listeners))
+                    })
                 })
-            })
-            .then(|prepared, actor, _| {
-                async move {
-                    let Some((event, event_type, listeners)) = prepared? else {
-                        return Ok(());
-                    };
-                    fanout(event, event_type, listeners).await
-                }
-                .into_actor(actor)
-            }),
+                .then(|prepared, actor, _| {
+                    async move {
+                        let Some((event, event_type, listeners)) = prepared? else {
+                            return Ok(());
+                        };
+                        fanout(event, event_type, listeners).await
+                    }
+                    .into_actor(actor)
+                }),
         ))
     }
 }
@@ -398,6 +434,8 @@ pub struct Subscribe<E: Event> {
 pub struct SubscribePreFanout<E: Event> {
     listener: Recipient<E>,
     failure_signal: Option<tokio::sync::watch::Sender<Option<String>>>,
+    rejection: Option<Arc<OnceLock<String>>>,
+    drain: Option<Drain>,
 }
 
 #[derive(Message)]
@@ -421,7 +459,21 @@ impl<E: Event> SubscribePreFanout<E> {
         Self {
             listener,
             failure_signal: None,
+            rejection: None,
+            drain: None,
         }
+    }
+
+    /// Run before snapshot admission. A fatal projection error blocks this occurrence and all
+    /// later delivery except Shutdown. Set the reason before acknowledging the offending event.
+    pub fn with_rejection(mut self, reason: Arc<OnceLock<String>>) -> Self {
+        self.rejection = Some(reason);
+        self
+    }
+
+    pub(crate) fn with_drain(mut self, drain: Drain) -> Self {
+        self.drain = Some(drain);
+        self
     }
 
     pub fn with_failure_signal(
@@ -462,10 +514,7 @@ impl<E: Event> Handler<SubscribePreFanout<E>> for EventBus<E> {
             .iter()
             .any(|subscriber| subscriber.listener.eq(&msg.listener))
         {
-            self.pre_fanout.push(PreFanout {
-                listener: msg.listener,
-                failure_signal: msg.failure_signal,
-            });
+            self.pre_fanout.push(msg);
         }
     }
 }
@@ -790,6 +839,127 @@ mod tests {
         fn handle(&mut self, event: CollidingEvent, _: &mut Self::Context) {
             let _ = self.0.send(event.id.0);
         }
+    }
+
+    struct DelayedSubscriber(Duration);
+
+    impl Actor for DelayedSubscriber {
+        type Context = Context<Self>;
+    }
+
+    impl Handler<CollidingEvent> for DelayedSubscriber {
+        type Result = ResponseFuture<()>;
+
+        fn handle(&mut self, _: CollidingEvent, _: &mut Self::Context) -> Self::Result {
+            Box::pin(tokio::time::sleep(self.0))
+        }
+    }
+
+    fn delayed(seconds: u64) -> Recipient<CollidingEvent> {
+        DelayedSubscriber(Duration::from_secs(seconds))
+            .start()
+            .recipient()
+    }
+
+    #[actix::test]
+    async fn pre_fanout_stages_have_separate_timeouts_live_and_on_replay() -> anyhow::Result<()> {
+        tokio::time::pause();
+        let bus = EventBus::with_dedup_capacity(EventBusConfig::default(), 4).start();
+        let history = EventBus::history(&bus);
+        let rejection = Arc::new(OnceLock::new());
+        let (failure, health) = tokio::sync::watch::channel(None);
+        bus.send(SubscribePreFanout::new(delayed(20)).with_rejection(rejection.clone()))
+            .await?;
+        bus.send(SubscribePreFanout::new(delayed(15)).with_failure_signal(failure))
+            .await?;
+
+        let start = tokio::time::Instant::now();
+        bus.send(CollidingEvent::new(1)).await?;
+        bus.send(EventBusBarrier).await?;
+        assert!(health.borrow().is_none(), "{:?}", *health.borrow());
+        assert!(start.elapsed() >= Duration::from_secs(35));
+
+        let start = tokio::time::Instant::now();
+        bus.send(EventBusFanout(CollidingEvent::new(2))).await??;
+        assert!(start.elapsed() >= Duration::from_secs(35));
+
+        // Shutdown opens no snapshot batch and must still fit a single admission window.
+        rejection.set("broken history".into()).unwrap();
+        let start = tokio::time::Instant::now();
+        bus.send(CollidingEvent::shutdown(3)).await?;
+        bus.send(EventBusBarrier).await?;
+        assert!(start.elapsed() < FANOUT_ACCEPT_TIMEOUT);
+        assert!(health.borrow().is_none(), "{:?}", *health.borrow());
+        let events = history.send(GetEvents::new()).await?;
+        assert_eq!(
+            events.iter().map(|event| event.id.0).collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        Ok(())
+    }
+
+    #[actix::test]
+    async fn shutdown_leaves_a_slow_projection_and_its_queue_for_replay() -> anyhow::Result<()> {
+        tokio::time::pause();
+        let bus = EventBus::with_dedup_capacity(EventBusConfig::default(), 4).start();
+        let history = EventBus::history(&bus);
+        let (failure, health) = tokio::sync::watch::channel(None);
+        let (signal, drain) = tokio::sync::watch::channel(None);
+        let (observations, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        bus.send(
+            SubscribePreFanout::new(delayed(24))
+                .with_rejection(Arc::default())
+                .with_drain(drain),
+        )
+        .await?;
+        bus.send(SubscribePreFanout::new(
+            NotifyingSubscriber(observations).start().recipient(),
+        ))
+        .await?;
+        bus.send(SubscribePreFanout::new(delayed(24)).with_failure_signal(failure))
+            .await?;
+        bus.send(Subscribe::new(EventType::All, delayed(24)))
+            .await?;
+        bus.send(CollidingEvent::new(1)).await?;
+        let start = tokio::time::Instant::now();
+        signal.send(Some(start))?;
+        bus.send(CollidingEvent::new(2)).await?;
+        bus.send(CollidingEvent::shutdown(3)).await?;
+        bus.send(EventBusBarrier).await?;
+        assert!(start.elapsed() < NODE_SHUTDOWN_DEADLINE);
+        assert!(health
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.contains("replay required")));
+        assert_eq!(observed.try_recv()?, 3);
+        assert!(observed.try_recv().is_err());
+        let seen = history.send(GetEvents::new()).await?;
+        assert_eq!(seen.iter().map(|event| event.id.0).collect::<Vec<_>>(), [3]);
+        Ok(())
+    }
+
+    #[actix::test]
+    async fn either_pre_fanout_stage_can_time_out_and_fail_replay() -> anyhow::Result<()> {
+        tokio::time::pause();
+        for (projection, observer) in [(31, 0), (0, 31)] {
+            let bus = EventBus::with_dedup_capacity(EventBusConfig::default(), 4).start();
+            let history = EventBus::history(&bus);
+            let (failure, health) = tokio::sync::watch::channel(None);
+            bus.send(SubscribePreFanout::new(delayed(projection)).with_rejection(Arc::default()))
+                .await?;
+            bus.send(SubscribePreFanout::new(delayed(observer)).with_failure_signal(failure))
+                .await?;
+
+            let start = tokio::time::Instant::now();
+            assert!(bus
+                .send(EventBusFanout(CollidingEvent::new(1)))
+                .await?
+                .is_err());
+            assert_eq!(start.elapsed().as_secs(), FANOUT_ACCEPT_TIMEOUT.as_secs());
+            assert!(health.borrow().is_some());
+            assert!(history.send(GetEvents::new()).await?.is_empty());
+        }
+        Ok(())
     }
 
     #[actix::test]

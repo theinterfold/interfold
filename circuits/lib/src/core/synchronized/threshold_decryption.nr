@@ -59,6 +59,25 @@ pub fn designated<let R: u32, let S: u32>(owner: u32, roster: [u32; R]) -> ([u32
     (ids, slot)
 }
 
+// Bits index the confirmed H roster, never the full committee or Shamir coordinates.
+pub fn positions<let H: u32, let S: u32>(mask: u64) -> [u32; S] {
+    std::static_assert((S > 0) & (S <= H) & (H < 64), "Invalid roster dimensions");
+    assert((mask >> (H as u64)) == 0, "Mask outside roster");
+    let mut result = [0; S];
+    let mut count: u32 = 0;
+    for i in 0..H {
+        let selected = ((mask >> (i as u64)) & 1) == 1;
+        for j in 0..S {
+            if selected & (count == j) {
+                result[j] = i;
+            }
+        }
+        count += selected as u32;
+    }
+    assert(count == S, "Wrong designated count");
+    result
+}
+
 fn c0_commitment<let N: u32, let L: u32, let BIT: u32>(
     rows: [[u64; N]; L],
     qis: [Field; L],
@@ -76,6 +95,7 @@ fn open<let N: u32, let L: u32, let H: u32, let T: u32, let N_PARTIES: u32, let 
     expected_sk: Field,
     expected_bundle: Field,
     expected_ct: Field,
+    designated_mask: u64,
     outgoing: [[u8; 32]; N_PARTIES],
     incoming: [[u8; 32]; H],
     sk: [[u64; N]; L],
@@ -102,11 +122,14 @@ fn open<let N: u32, let L: u32, let H: u32, let T: u32, let N_PARTIES: u32, let 
             == expected_bundle,
         "Wrong synchronized key bundle opening",
     );
-    let (ids, slot) = designated::<H, T + 1>(owner, roster);
+    let selected = positions::<H, T + 1>(designated_mask);
+    let (ids, slot) = designated::<T + 1, T + 1>(owner, selected.map(|i| roster[i]));
     let mut plus = [[0; 32]; T];
     let mut minus = [[0; 32]; T];
     for i in 0..T {
-        let row = if i < slot { i } else { i + 1 };
+        let peer = if i < slot { i } else { i + 1 };
+        // Avoid introducing a dynamic lookup in the fixed Minimum and Micro keys.
+        let row = if H == T + 1 { peer } else { selected[peer] };
         plus[i] = outgoing[roster[row]];
         minus[i] = incoming[row];
     }
@@ -147,6 +170,7 @@ pub fn direct_share<let N: u32, let L: u32, let H: u32, let T: u32, let N_PARTIE
     expected_sk: Field,
     expected_bundle: Field,
     expected_ct: Field,
+    designated_mask: u64,
     outgoing: [[u8; 32]; N_PARTIES],
     incoming: [[u8; 32]; H],
     sk: [[u64; N]; L],
@@ -164,6 +188,7 @@ pub fn direct_share<let N: u32, let L: u32, let H: u32, let T: u32, let N_PARTIE
         expected_sk,
         expected_bundle,
         expected_ct,
+        designated_mask,
         outgoing,
         incoming,
         sk,
@@ -211,6 +236,7 @@ pub fn secure_share<let N: u32, let L: u32, let H: u32, let T: u32, let N_PARTIE
     expected_sk: Field,
     expected_bundle: Field,
     expected_ct: Field,
+    designated_mask: u64,
     outgoing: [[u8; 32]; N_PARTIES],
     incoming: [[u8; 32]; H],
     sk: [[u64; N]; L],
@@ -229,6 +255,7 @@ pub fn secure_share<let N: u32, let L: u32, let H: u32, let T: u32, let N_PARTIE
         expected_sk,
         expected_bundle,
         expected_ct,
+        designated_mask,
         outgoing,
         incoming,
         sk,
@@ -299,4 +326,29 @@ fn lowest_designated_coordinates_ignore_later_h_rows() {
 #[test(should_fail_with = "Owner outside designated set")]
 fn non_designated_h_member_cannot_decrypt() {
     let _ = designated::<4, 3>(6, [0, 2, 4, 6]);
+}
+
+#[test]
+fn replacement_uses_roster_positions_in_order() {
+    let roster = [0, 2, 4, 6];
+    let selected = positions::<4, 3>(13);
+    assert(selected == [0, 2, 3]);
+    let (ids, slot) = designated::<3, 3>(6, selected.map(|i| roster[i]));
+    assert(ids == [1, 5, 7]);
+    assert(slot == 2);
+}
+
+#[test(should_fail_with = "Mask outside roster")]
+fn reject_high_mask_bits() {
+    let _ = positions::<4, 3>(23);
+}
+
+#[test(should_fail_with = "Wrong designated count")]
+fn reject_excess_owners() {
+    let _ = positions::<4, 3>(15);
+}
+
+#[test(should_fail_with = "Wrong designated count")]
+fn reject_insufficient_owners() {
+    let _ = positions::<4, 3>(3);
 }

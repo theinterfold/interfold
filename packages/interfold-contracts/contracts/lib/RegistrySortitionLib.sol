@@ -398,9 +398,11 @@ library RegistrySortitionLib {
             );
     }
 
-    /// @notice Sorts selected nodes into the canonical address order.
-    function sortTopNodes(
-        ICiphernodeRegistry.Committee storage committee
+    /// @notice Activate the selected nodes in canonical address order.
+    function activateCommittee(
+        ICiphernodeRegistry.Committee storage committee,
+        IInterfold controller,
+        uint256 e3Id
     ) external {
         uint256 length = committee.topNodes.length;
         for (uint256 i = 0; i < length; ++i) {
@@ -413,6 +415,23 @@ library RegistrySortitionLib {
                 }
             }
         }
+        committee.stage = ICiphernodeRegistry.CommitteeStage.Finalized;
+        committee.activeCount = length;
+        uint256[] memory scores = new uint256[](length);
+        for (uint256 i = 0; i < length; ++i) {
+            address node = committee.topNodes[i];
+            committee.memberStatus[node] = ICiphernodeRegistry
+                .MemberStatus
+                .Active;
+            scores[i] = committee.scoreOf[node];
+        }
+        controller.onCommitteeFinalized(e3Id);
+        emit ICiphernodeRegistry.SortitionCommitteeFinalized(
+            e3Id,
+            committee.topNodes,
+            scores
+        );
+        emit ICiphernodeRegistry.CommitteeActivationChanged(e3Id, true);
     }
 
     /// @notice Returns active nodes and their frozen sortition scores.

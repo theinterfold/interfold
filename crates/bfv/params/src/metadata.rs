@@ -75,6 +75,8 @@ pub struct BfvProfileMetadata {
 #[serde(rename_all = "camelCase")]
 pub struct BfvProfileConfigurationMetadata {
     pub committee: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub statement_version: Option<&'static str>,
     pub crypto_config_id: String,
     pub artifacts_dir: String,
     pub admission_enabled: bool,
@@ -92,12 +94,15 @@ impl BfvProfileMetadata {
             }
             configurations.push(BfvProfileConfigurationMetadata {
                 committee: committee.as_str(),
+                statement_version: profile
+                    .supports_replacement(committee)
+                    .then(|| profile.statement_for(committee)),
                 crypto_config_id: bfv_profile_crypto_config_id(
                     profile.protocol(),
                     &threshold_bytes,
                     &dkg_bytes,
                     committee,
-                    profile.statement_version(),
+                    profile.statement_for(committee),
                 )
                 .to_string(),
                 artifacts_dir: profile.artifacts_dir_for_committee(committee)?,

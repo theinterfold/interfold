@@ -63,10 +63,10 @@ library BfvProtocol {
         0x3d0ef7f9d79ddec7b1f88c5d501c0ffd0947f2687c509da9ca9ca6cc1332a971;
 
     bytes32 internal constant SYNC_X3_SECURE_8192_SMALL_CONFIG_ID =
-        0xc835ca94333a5a6ccee677940e640c0ae85d4250f2849e553164ee554a4faca6;
+        0xf9d3b977ffb6590f2c66c96fba14cdd3e668e351b16367c93479b1562537d42d;
 
     bytes32 internal constant SYNC_X3_SECURE_8192_MEDIUM_CONFIG_ID =
-        0x0cc4c2a54f461f5aeebdbef45541c3bcd2d4b7c18a7551a72f19e8a36b38fe57;
+        0xa09a593c73c2b61d3847f6c1371b4095114adc3b0257e0a1f4c4e700418d9985;
 
     bytes32 internal constant SYNC_X3_INSECURE_64_MINIMUM_CONFIG_ID =
         0xbd301718e2bc48594c7d731e6b6410de4039ed88477743e16828a445b3a9c09b;
@@ -75,10 +75,10 @@ library BfvProtocol {
         0xe9e946c950c3de1eb3975c1364aef740b4c464ab0ba0f27e54f9758f61c052b4;
 
     bytes32 internal constant SYNC_X3_INSECURE_64_SMALL_CONFIG_ID =
-        0x487afbf4c1d43c49223d48a7e87ac5662c1e78a185136c53a83ec42947cbcf96;
+        0xe46e4195c4194e76b100989a928bc578c4616d7d220683d966c5bcefb873e202;
 
     bytes32 internal constant SYNC_X3_INSECURE_64_MEDIUM_CONFIG_ID =
-        0xda39e51e124dc1a82156609107c6655ddb8bc847c30054a2ab18a2666d56bf89;
+        0xb01b72e944f563643a501d438fff78911834b44700588de1c92572189fd16bd7;
 
     bytes32 internal constant SS_INSECURE_LBFV_MINIMUM_CONFIG_ID =
         0x7545e5c0d047c06db4efd5343f81f3f994d924561bbddc1b8f09fa3f06ddb429;
@@ -183,12 +183,12 @@ library BfvProtocol {
             );
         if (id == SYNC_X3_SECURE_8192_SMALL_CONFIG_ID)
             return (
-                0x02d2c52853804eba37002ca32df937e2dd9fc3539571016b9d5e4710f948fd21,
+                0x01435d7e8a1086363b0843f7b04bb77ec72d4e133459afd1125f6c021cc32055,
                 0x278a97248a55fb9e7b79c98255c6082bb3fa989c6dad65163e20cc89f12dc230
             );
         if (id == SYNC_X3_SECURE_8192_MEDIUM_CONFIG_ID)
             return (
-                0x0fdbf914d6b1d04ef236bb1910c8c5dbbd29a998ac7f15a205465dfbeff4aeac,
+                0x02f5c33aab532c8570ed9ec6e71e59e011234a788ada6c2316b5d1af2de4d158,
                 0x281f20f0755a50bb38c0c8ccbb48ea5760d0cc806594c5a5a59a453af147a115
             );
         return _rehearsalDkgKeys(id);
@@ -214,12 +214,12 @@ library BfvProtocol {
             );
         if (id == SYNC_X3_INSECURE_64_SMALL_CONFIG_ID)
             return (
-                0x1e9fdae3e8c8cd574f85874e39638d0ccdff78119b3242c9a0cf3c09543bd53e,
+                0x06fc09637ca48505c9536d6799fa204088a9c725b2579511878c2d7c2f3cf27b,
                 0x2a1cc527e977397fa9b3723e1bec742555a90eb84d0ee3bfd92d9b3080f50326
             );
         if (id == SYNC_X3_INSECURE_64_MEDIUM_CONFIG_ID)
             return (
-                0x138b414b657ac25ca079f624bd4e658084769eed6ff5b8605ae9e2e91afcb601,
+                0x10995aab7a5eefeaeca0a82c0b16f7284ddce5ac7dd5ba5f13424143be08272e,
                 0x21ac75169754ebf56c1f2f0ffe5619605462b941d119f87ad21523e4cea4d82c
             );
         return (bytes32(0), bytes32(0));
@@ -245,13 +245,13 @@ library BfvProtocol {
             );
         if (id == SYNC_X3_SECURE_8192_SMALL_CONFIG_ID)
             return (
-                0x2c5c637ca79ded2db5c7433df82a48e422150841317fbfdc4de3783a38bd6ec9,
-                0x214f700ac37cd3bab791adb92c645cc1e3f812e2175531f75bdc583711733b41
+                0x267629154aa85c0bd0e6270098534e491938b7a065d3a3bc029fe8bc08e1ad1c,
+                0x2c56512eef4a8e635efd7d16da30da0f970f60993a1fdc7be1209af286ed631b
             );
         if (id == SYNC_X3_SECURE_8192_MEDIUM_CONFIG_ID)
             return (
-                0x05fe73e6b0d3e5d3e768b3cdeb8f6330ac3860bf5a318aedf0cb9a88c2478e28,
-                0x0034ab0e266bb74a73bf3a8bba1e4e6459bd373e21212496fd7a215e90aae165
+                0x026aa50df748860e76c259e6011f224e36ed42318fbe5b3e9e307d0e8a55c3eb,
+                0x14b88ad193a904ea5164ccdae33d81e79a7ab895b662f5429c533402c649b27c
             );
         return _rehearsalChildKeys(id);
     }
@@ -276,13 +276,13 @@ library BfvProtocol {
             );
         if (id == SYNC_X3_INSECURE_64_SMALL_CONFIG_ID)
             return (
-                0x1b9bd3774a23b481002f95f096dca9ff581a498c6ad133ab0e13aab3de15f38d,
-                0x1bca46337efdbf8f91d746008bbea987d15c77f763f239cec57c37a9a6029583
+                0x0dd869c053f2713f00c71191c60f42711518a850698cae02e780d1c63ebca982,
+                0x23c27604c2713c79f7f4ede6c374de7b6bbbc522d4924ca743ae1f996234afc8
             );
         if (id == SYNC_X3_INSECURE_64_MEDIUM_CONFIG_ID)
             return (
-                0x0e25c659bb0d4cd411c8ee762ecbeae8a544d40d0488082cd182b3f86d7e7cc6,
-                0x300206bbee5f6301740da118887983bdb65e22f83762f62bda7b89583b09422f
+                0x1fe9e5891c529f2fbedc868b179acf95477b32f89c5f5c2281fee81fe9156b95,
+                0x190cfda7bd5ba433ced9eba9a7f64bb82a1eb561dcc337f2353d156433924197
             );
         return (bytes32(0), bytes32(0));
     }

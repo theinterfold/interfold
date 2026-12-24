@@ -7,6 +7,7 @@ use e3_task_pool::{scoped_task_group, TaskPool, TaskTimeouts};
 use e3_zk_prover::{synchronized::partial::PreparedPartial, ZkProver};
 
 pub enum LocalContribution {
+    Commitment,
     ReadyToSign { share: ArcBytes, proof: Proof },
     Signed(DecryptionshareCreated),
 }
@@ -42,11 +43,43 @@ impl ContributionWorker {
     ) -> Result<LocalContribution> {
         let current = {
             let (keys, plan, ct) = (keys.clone(), store.plan.clone(), ciphertext.clone());
-            move || plan.check_current(&keys, &ct)
+            move || plan.check_authorized(&keys, &ct)
         };
         current()?;
         let group = scoped_task_group(&self.task_scope, store.plan.e3_id());
         let (allocation, parent) = store.allocation(None).await?;
+        let saved = match store.resume().await? {
+            ContributionProgress::Reserved(_) => None,
+            ContributionProgress::AwaitingCommitment => return Ok(LocalContribution::Commitment),
+            ContributionProgress::Generated { share, .. } => Some(share),
+            ContributionProgress::Signed(bundle) => Some(bundle.decryption_share[0].clone()),
+        };
+        let masked = store.plan.designated_mask().is_some();
+        let can_prove = || -> Result<bool> {
+            if !masked {
+                return Ok(true);
+            }
+            let Some(share) = &saved else {
+                return Ok(false);
+            };
+            let Some(delivery) = keys.synchronized_delivery(&store.plan) else {
+                return Ok(false);
+            };
+            if !delivery.commitments_complete(&store.plan) {
+                return Ok(false);
+            }
+            let cfg = Configs::for_profile(store.plan.profile(), store.plan.committee())?;
+            ensure!(
+                delivery.committed(store.plan.designated_position(store.owner)?)
+                    == Some(fixed_set::share_commitment(&cfg, share)?),
+                "own signed commitment differs from allocation"
+            );
+            Ok(true)
+        };
+        let proving = can_prove()?;
+        if saved.is_some() && !proving {
+            return Ok(LocalContribution::Commitment);
+        }
         let prepare = {
             let (plan, owner, ct) = (store.plan.clone(), store.owner, ciphertext.clone());
             let (sk, outgoing, incoming) = (
@@ -57,7 +90,7 @@ impl ContributionWorker {
             let (cipher, current) = (store.cipher.clone(), current.clone());
             move || {
                 current()?;
-                PreparedPartial::prepare(
+                PreparedPartial::open(
                     &plan,
                     owner,
                     &ct,
@@ -66,6 +99,8 @@ impl ContributionWorker {
                     &incoming,
                     &allocation.coefficients()?,
                     &cipher,
+                    saved.as_ref(),
+                    proving,
                 )
             }
         };
@@ -90,6 +125,9 @@ impl ContributionWorker {
             "native allocation changed"
         );
         store.record_generated_at(&share, parent).await?;
+        if !proving {
+            return Ok(LocalContribution::Commitment);
+        }
         // Reopen the flushed chain. A competing writer can only have recorded the same share.
         let cached = match store.resume().await? {
             ContributionProgress::Generated { share: saved, .. } if saved == share => None,

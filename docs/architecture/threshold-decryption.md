@@ -76,33 +76,32 @@ one-based Shamir coordinates `party_id + 1`; zero, duplicate, unordered, and out
 coordinates fail. The wrapper subtracts one to locate registry slots. C7 proves every plaintext
 coefficient, including claimed zeros.
 
-Unlike SS, an unavailable designated member can prevent synchronized reconstruction even when other
-roster members are online. A replacement set would require new matching shares and the separate
-protocol in [#2462](https://github.com/theinterfold/interfold/issues/2462).
+## Synchronized decryption
 
-The initial synchronized runtime fixes `S` to the lowest T+1 canonical IDs of the **confirmed
-H-roster** for one ciphertext, before producing any shares. Aggregator failover retains `S`. This is
-the rule in the
-[synchronized C6 and final verifier](proof-statements.md#synchronized-prf-and-experimental-c6). The
-C6 witness contains private openings and noise; it is not a log, transport payload or recovery
-record. Its range checks do not prove sampling freshness. For both disabled x3 profiles, the request
-selects `CommitmentX3` at share production, import and reconstruction. A serialized polynomial alone
-identifies neither the PRF nor its ciphertext. Its signed C6, the request's child VK and the
-confirmed ciphertext and setup bind it to that request.
+The initial set `S` contains the lowest T+1 canonical IDs of the **confirmed H-roster** for one
+ciphertext. Minimum and Micro have exactly T+1 members in H. A missing owner can therefore force a
+timeout. Small and Medium have spares under the [replacement policy](#replacing-designated-owners).
+Changing the aggregator alone never changes a set. The
+[synchronized C6 and final verifier](proof-statements.md#synchronized-prf-and-experimental-c6) bind
+each share to its ordered set. The C6 witness contains private openings and noise; it is not a log,
+transport payload or recovery record. Its range checks do not prove sampling freshness. For both
+disabled x3 profiles, the request selects `CommitmentX3` at share production, import and
+reconstruction. A serialized polynomial alone identifies neither the PRF nor its ciphertext. Its
+signed C6, the request's child VK and the confirmed ciphertext and setup bind it to that request.
 
 The signing-context/selection check also applies to legacy synchronized Minimum. Whichever arrives
 second must match the first one's profile and committee. On C6 preparation the serialized ciphertext
 must match the confirmed publication's Keccak even when the plan is already cached. Valid legacy
 records keep their encoding; a conflicting context or ciphertext is rejected on replay.
 
-**Fixed-set runtime policy (#2460, pending independent review).** For synchronized Minimum the node
-can derive a read-only C6 plan from confirmed `CiphertextReady`, the confirmed registry setup, and
-the ciphertext publication (inline or DA reference). A local DA result can supply bytes but cannot
-set either their Keccak hash or the published SAFE commitment. Check both and decode one
-two-component level-zero ciphertext before allocating private work. The node checks the signer at
-the designated committee ID; the coordinator, arrival order, and retry correlation are not inputs to
-this choice. A second position or different publication is not a retry. Terminal history retires the
-plan even if key authority remains for hydration.
+**Shared runtime policy (#2460, pending independent review).** The node can derive a read-only C6
+plan from confirmed `CiphertextReady`, the confirmed registry setup, and the ciphertext publication
+(inline or DA reference). A local DA result can supply bytes but cannot set either their Keccak hash
+or the published SAFE commitment. Check both and decode one two-component level-zero ciphertext
+before allocating private work. The node checks the signer at the designated committee ID; the
+coordinator, arrival order, and retry correlation are not inputs to this choice. A second position
+or different publication is not a retry. Terminal history retires the plan even if key authority
+remains for hydration.
 
 Only the designated keyshare that receives the first matching opening live with effects enabled may
 make its initial allocation. If it misses that delivery, replay cannot grant it a second chance. If
@@ -112,13 +111,13 @@ failure retries those same bytes; a visible but unflushed insert is flushed agai
 actor with no saved allocation fails closed in either window. This can cost the request a designated
 share even when other parties are online. Projection replay restores the bytes and their original
 cause, not permission to substitute an owner or draw fresh noise. Reservation, proving and release
-use the latest block timestamp and the same inclusive chain deadline. The private Minimum worker
-consumes only a **previously flushed** allocation. It uses the saved summed SK and C4 directed keys
-to derive the native weighted share, checks the C4 openings, and flushes the exact share before
-proving it. On retry it compares bytes before proving or reusing a signed proof. Both paths verify
-C6 against the profile-specific VK, the confirmed row and the full native polynomial. Native work
-and proving use the shared node/E3 task group; retirement is checked again before signing and
-release. Keyshare flushes the signed bundle before broadcast.
+use the latest block timestamp and the same inclusive chain deadline. The private worker consumes
+only a **previously flushed** allocation. It uses the saved summed SK and C4 directed keys to derive
+the native weighted share, checks the C4 openings, and flushes the exact share before proving it. On
+retry it compares bytes before proving or reusing a signed proof. Both paths verify C6 against the
+profile-specific VK, the confirmed row and the full native polynomial. Native work and proving use
+the shared node/E3 task group; retirement is checked again before signing and release. Keyshare
+flushes the signed bundle before broadcast.
 
 Each collector checks the C6 body, signer, public row and full share before pinning its journal
 sequence. A standby signals readiness only after all designated rows are durable. After the chain
@@ -147,6 +146,115 @@ production request admission or gossip delivery. The
 mined results. The [x3 actor run](../../crates/zk/benchmarks/README.md#secure-micro-x3-actors) ends
 at local `PlaintextAggregated`. The fixed-set and one-use policies await protocol review under
 [#2461](https://github.com/theinterfold/interfold/issues/2461).
+
+### Replacing designated owners
+
+[The #2462 design](https://github.com/theinterfold/interfold/issues/2462#issuecomment-7619292696)
+applies only to disabled Small and Medium x3 requests. Use one confirmed DKG, one ciphertext at
+index zero and one chain-ordered sequence. Bit `i` refers to position `i` in the H-roster, even when
+the corresponding committee ID is different. Attempt zero uses the implicit prefix. Only the
+confirmed registry log can extend the sequence; a READY certificate, transaction receipt or
+head-state read grants no authority. The projection reconstructs every predecessor from the journal
+and checks numbering, masks, eligibility and activation times. A gap or conflict in a tracked
+request stops the live pipeline and retires the previous authorization. Registry logs for an
+unsupported request skipped by the reader confer no authority. If a supported synchronized request
+arrives after its first advance, the projection rejects that history before admitting the request.
+Starting at attempt zero would lose the confirmed successor.
+
+1. **Commit.** A designated owner must receive the latest authorization live with effects enabled
+   (the opening for attempt zero). It reserves and flushes independent noise once per attempt,
+   checks its restored secret and directed keys against C4, then flushes the exact share and signed
+   commitment. All three checkpoints are encrypted. Only the commitment is broadcast. The signature
+   binds chain, registry, E3, setup, dealer batch, ordered H, both ciphertext hashes, index,
+   attempt, mask, owner and the full C6 share commitment. Replay can resume a saved allocation; it
+   cannot start an absent one.
+2. **Prove.** Only after all T+1 authenticated commitments are locally available may the owner
+   prepare the C6 witness and prove. The release includes the original signed commitment, the share
+   and the signed C6. The collector verifies the opening and proof before counting the row. A bundle
+   arriving first carries its own header. On restart or takeover, retransmit saved bytes. A bad
+   signature cannot disqualify an owner. Two conflicting authenticated commitments retain both
+   headers for repair and disqualify the slot before completion. A conflict observed after
+   completion cannot unpin the batch. Equivocation penalties require separate contract work; missing
+   delivery alone carries no penalty.
+3. **Reconcile.** With incomplete commitments, remove only missing or conflicting committers after
+   the commitment cutoff. With complete commitments, wait through the additional proof window and
+   remove only owners missing valid bundles. Unchecked contributions or inconclusive local
+   verification defer voting. The collector checks the local C6 verification key against the request
+   pin and passes those same bytes to bb. This lets it reject a proof decoding error without
+   confusing it with a local key error. Missing artifacts, unknown backend pins and process failures
+   still retry. Once the opening is known, rejected vote signatures and repeats of retained votes or
+   verified rows cannot extend the range awaiting verification. Scan new READY votes for repairs and
+   certificates without delaying a decision on which contributions are missing. A new proof for a
+   known commitment still needs checking until the slot verifies. A completed scan wakes waiting
+   owners to recheck READY and C6 against current authority. Peers answer disagreement with the
+   original authenticated headers or verified bundles, including after pinning a result. On restart,
+   only pinned rows from other attempts are reverified for repair. They cannot change the winner.
+   Late delivery can shrink the missing set or switch the local phase. Convergence requires delivery
+   and enough time to check outstanding contributions. A sustained backlog of distinct proof
+   candidates can defer voting until the deadline. Bounding that work while allowing corrections
+   remains open for distributed qualification.
+4. **Advance.** All T+1 successor owners must sign the same parent attempt and mask, scope, phase,
+   removal mask and expiry. READY omits the successor mask so another agreeing spare can fill a
+   vacancy. Prefer parent signers, then spares, and encode signatures in H order. Proposers stagger
+   by eligible rank. A collector keeps two votes per signer, phase and missing count so that
+   narrowing a mask does not displace a still-matching vote. While the collector or the writer's
+   chain head catches up, the writer rechecks expiry and settlement with capped exponential backoff.
+   A head before the signing interval or proposer stagger can justify waiting only while the same
+   evidence still selects the certificate at its last usable second. Only the actual head can
+   authorize submission. Waiting shares one READY lifetime and does not consume transport retries.
+   Each observed head limits the remaining vote lifetime from the start of the head read, even when
+   the subsequent deadline read fails. A stalled head or transport retry cannot extend it. The
+   writer rechecks both the budget and the collector's certificate before gas estimation and again
+   after the nonce lookup, before reserving a nonce. Gas estimation can see an earlier block and
+   return `InvalidDecryptionAttempt`; the writer retries with the same budget and full preflight.
+   One frozen lifetime bounds the entire operation, including RPC and receipt waits. A transaction
+   already broadcast can still expire before inclusion. Losing its receipt does not free the nonce.
+   The registry checks active membership and signatures; it cannot observe who received a message.
+   The first valid transaction consumes the parent. Removals are nonempty, drawn from the parent and
+   permanent. Each transition rules out every earlier set, bounding the **total** at H − T: five for
+   Small and twelve for Medium. Expelled nodes cannot authorize or join a successor. Original H, DKG
+   keys and setup anchors remain fixed.
+5. **Finish.** A previous set can still finish from its flushed allocations. Each collector pins the
+   first complete verified set it observes and the journal positions of its rows. Collectors can
+   pick different authorized sets; each reconstruction uses just one. The first accepted plaintext
+   ends the E3. Exhaustion, too few eligible signers or too little time for a complete successor
+   leaves the original deadline and `DecryptionTimeout` path intact.
+
+The request's frozen decryption deadline minus its frozen window starts attempt zero. Successors
+start at registry activation. The qualification verifier supplies immutable phase budgets, READY
+lifetime, proposer stagger and a reserve for reconstruction and publication. Expiry is exclusive;
+the registry requires room for both windows and the reserve even at expiry. Request binding must
+allow one complete successor after the first proof timeout. Both that margin and the READY lifetime
+must allow distinct seconds for signing, inclusion and exclusive expiry. These arithmetic minima do
+not account for block times, finality or transport. No production timeout changes follow from a
+local run. A silent member costs no C6s in an incomplete commitment phase, but withholding after
+commitment can still consume up to 50 Small or 276 Medium proof slots.
+
+When sizing the commitment window, allow for an owner still proving the previous set. A successor
+can be confirmed while that proof is running. The owner finishes the proof before starting its new
+contribution and can miss the cutoff. Measure this overlap together with confirmation time, journal
+catch-up and the delay until actors next check for work. A persistent local verification error can
+defer READY until the overall deadline; it does not establish that the sender supplied a bad proof.
+
+The
+[Small Anvil cases](../../crates/orchestration/keyshare/src/tests/synchronized/recovery/decryption.rs)
+exercise commitment and proof timeouts below admission. The actors share a projection and receive
+decoded receipts from a local chain. Separate Small and Medium collector journals exercise selective
+delivery, repair and late parent completion. Run these four long cases separately from Minimum with
+`BENCHMARK_MODE=sync-x3-insecure-64 pnpm rust:test:sync-dkg:failover` after
+[fixture preparation](../../crates/orchestration/keyshare/README.md#tests). Neither fixture
+establishes distributed delivery, confirmation depth or production timing. Those checks belong to
+[#2621](https://github.com/theinterfold/interfold/issues/2621).
+
+The [review assumptions](proof-statements.md#synchronized-prf-and-experimental-c6) require a single
+finalized history. A local per-attempt lock rejects a different branch at the same slot, but two
+size-10 subsets of 14 can intersect in only six nodes, and two size-23 subsets of 34 in only twelve.
+Under up to T corruptions the intersection need not contain an honest signer. A deep reorg crossing
+a released attempt requires halting and reconciling the recorded releases; do not reset the store or
+authorize a fresh draw. Finality and corruption assumptions still need independent review before
+activation. See [compatibility and rollback](upgrades.md#synchronized-owner-replacement).
+
+## SS verification and publication
 
 C7 admission binds the exact selected C6 commitments, ordered party IDs, ciphertext index, and
 plaintext. A C7 result replayed before `EffectsEnabled` is held in memory and used only if it binds

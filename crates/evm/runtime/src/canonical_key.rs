@@ -13,11 +13,12 @@ use e3_data_availability::public_key::MAX_PUBLIC_KEY_BYTES;
 use e3_events::{
     prelude::*, AggregateId, BusHandle, CommitteePublished, CorrelationId, E3Requested, E3id,
     EventSource, EventStoreQueryBy, EventStoreQueryResponse, InterfoldEvent, InterfoldEventData,
-    PublicKeyAggregated, SeqAgg, SubscribePreFanout,
+    PublicKeyAggregated, SeqAgg,
 };
 use e3_request::canonical_key::{CanonicalDkgAnchors, CanonicalPublicKey, CanonicalPublicKeys};
 use e3_utils::{actix::channel, ArcBytes};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use crate::{actors::data_availability::KeyAssembly, ICiphernodeRegistry};
 
@@ -30,6 +31,7 @@ type Candidate = (E3id, String, [u8; 32]);
 
 pub struct CanonicalKeyProjection {
     bus: Option<BusHandle>,
+    rejection: Arc<OnceLock<String>>,
     keys: CanonicalPublicKeys,
     interfold_addresses: HashMap<u64, Address>,
     requests: HashMap<E3id, E3Requested>,
@@ -42,12 +44,14 @@ pub struct CanonicalKeyProjection {
     synchronized_authorities:
         HashMap<E3id, crate::contracts::ISynchronizedDkgPublication::Authority>,
     synchronized_proofs: HashMap<E3id, SynchronizedPublicationObservation>,
+    attempts_before_request: HashSet<E3id>,
 }
 
 impl CanonicalKeyProjection {
     pub fn new(keys: CanonicalPublicKeys, interfold_addresses: HashMap<u64, Address>) -> Self {
         Self {
             bus: None,
+            rejection: Arc::default(),
             keys,
             interfold_addresses,
             requests: HashMap::new(),
@@ -59,6 +63,7 @@ impl CanonicalKeyProjection {
             early_shares: EarlyShares::default(),
             synchronized_authorities: HashMap::new(),
             synchronized_proofs: HashMap::new(),
+            attempts_before_request: HashSet::new(),
         }
     }
 
@@ -108,10 +113,9 @@ impl CanonicalKeyProjection {
 
     pub async fn attach(mut self, bus: &BusHandle) -> Result<()> {
         self.bus = Some(bus.clone());
-        bus.event_bus()
-            .send(SubscribePreFanout::new(self.start().recipient()))
-            .await?;
-        Ok(())
+        let rejection = self.rejection.clone();
+        bus.subscribe_projection(self.start().recipient(), rejection)
+            .await
     }
 
     /// Terminal chain observations remain authoritative when snapshot cursors skip their replay.
@@ -150,6 +154,9 @@ impl CanonicalKeyProjection {
         event: &InterfoldEvent,
         io: &mut Option<early_shares::SpillIo>,
     ) -> Result<()> {
+        if self.rejection.get().is_some() {
+            return Ok(());
+        }
         // Only the configured chain ingestion pipeline can establish authority. Its EVM events
         // have already passed the chain's confirmation policy and watched-contract filter.
         let chain_fact = event.source() == EventSource::Evm && event.block().is_some();
@@ -180,6 +187,7 @@ impl CanonicalKeyProjection {
             self.assemblies.retain(|candidate, _| candidate.0 != id);
             self.synchronized_authorities.remove(&id);
             self.synchronized_proofs.remove(&id);
+            self.attempts_before_request.remove(&id);
             self.closed
                 .entry(id)
                 .and_modify(|confirmed| *confirmed |= chain_fact)
@@ -193,15 +201,30 @@ impl CanonicalKeyProjection {
             return Ok(());
         }
         match event.get_data() {
-            InterfoldEventData::DecryptionshareCreated(share) => {
-                let id = &share.e3_id;
+            InterfoldEventData::CommitteeMemberExpelled(data)
+                if chain_fact && self.synchronized_request(&data.e3_id) =>
+            {
+                self.keys
+                    .remember_synchronized_expulsion(&data.e3_id, data.node);
+            }
+            InterfoldEventData::DecryptionshareCreated(e3_events::DecryptionshareCreated {
+                e3_id: id,
+                ..
+            })
+            | InterfoldEventData::SynchronizedDecryptionMessage(
+                e3_events::SynchronizedDecryptionMessage {
+                    vote: e3_events::DecryptionVote { e3_id: id, .. },
+                    ..
+                },
+            ) => {
                 if event.aggregate_id() != AggregateId::from_chain_id(Some(id.chain_id())) {
                     return Ok(());
                 }
                 if self.synchronized_request(id)
                     || (!self.requests.contains_key(id) && self.hydrating_contexts.contains(id))
                 {
-                    self.keys.note_synchronized_candidate(id, event.seq());
+                    self.keys
+                        .note_synchronized_message(id, event.seq(), event.get_data());
                 } else if !self.requests.contains_key(id)
                     && self.interfold_addresses.contains_key(&id.chain_id())
                 {
@@ -267,6 +290,12 @@ impl CanonicalKeyProjection {
                     .contains_key(&request.e3_id.chain_id())
                     && (request.params_profile.admission_enabled() || dormant_setup)
                 {
+                    if dormant_setup && self.attempts_before_request.contains(&request.e3_id) {
+                        return self.reject_attempt_history(
+                            Some(&request.e3_id),
+                            anyhow::anyhow!("confirmed decryption attempt preceded its request"),
+                        );
+                    }
                     if let Some(previous) = self.requests.get(&request.e3_id) {
                         if dormant_setup
                             || previous.params_profile.protocol()
@@ -316,6 +345,15 @@ impl CanonicalKeyProjection {
                             },
                         )?;
                     }
+                }
+            }
+            InterfoldEventData::EvmLogObserved(log)
+                if chain_fact
+                    && log.contract == "CiphernodeRegistry"
+                    && log.event_name == "SynchronizedDecryptionAttemptAuthorized" =>
+            {
+                if let Err(error) = self.record_synchronized_attempt(event, log) {
+                    return self.reject_attempt_history(log.e3_id.as_ref(), error);
                 }
             }
             InterfoldEventData::EvmLogObserved(log)
@@ -461,6 +499,60 @@ impl CanonicalKeyProjection {
         self.requests.get(id).is_some_and(|r| {
             r.params_profile.protocol() == e3_fhe_params::BfvDecryptionProtocol::Synchronized
         })
+    }
+
+    fn reject_attempt_history(&self, id: Option<&E3id>, error: anyhow::Error) -> Result<()> {
+        // Fence the previous live authorization before snapshot admission or domain delivery.
+        if let Some(bus) = &self.bus {
+            if let Some(id) = id {
+                self.keys.retire_synchronized_output(id);
+            }
+            let reason = format!("canonical key projection: {error:#}");
+            let _ = self.rejection.set(reason.clone());
+            bus.fail_event_pipeline(reason);
+        }
+        Err(error)
+    }
+
+    fn record_synchronized_attempt(
+        &mut self,
+        event: &InterfoldEvent,
+        log: &e3_events::EvmLogObserved,
+    ) -> Result<()> {
+        use crate::contracts::ISynchronizedDkgPublication::SynchronizedDecryptionAttemptAuthorized;
+
+        if !self.interfold_addresses.contains_key(&log.chain_id) {
+            return Ok(());
+        }
+        let topics = log
+            .topics
+            .iter()
+            .map(|t| t.parse::<B256>())
+            .collect::<Result<Vec<_>, _>>()?;
+        let decoded = SynchronizedDecryptionAttemptAuthorized::decode_raw_log(topics, &log.data)?;
+        let id = E3id::new(decoded.e3Id.to_string(), log.chain_id);
+        ensure!(
+            log.e3_id.as_ref() == Some(&id)
+                && event.aggregate_id().to_chain_id() == Some(log.chain_id),
+            "attempt observation has inconsistent request identity"
+        );
+        // The reader skips unsupported requests but still journals registry logs. Remember
+        // only the ID: a later supported request cannot safely restart at attempt zero.
+        if !self.requests.contains_key(&id) {
+            self.attempts_before_request.insert(id);
+            return Ok(());
+        }
+        self.keys.remember_synchronized_attempt(
+            &id,
+            decoded.removedMask,
+            e3_request::canonical_key::DecryptionAttempt {
+                number: decoded.attempt,
+                designated: decoded.designatedMask,
+                eligible: decoded.eligibleMask,
+                activated_at: decoded.activatedAt,
+            },
+            self.bus.is_some().then_some(event.get_ctx()),
+        )
     }
 
     fn record_proof(

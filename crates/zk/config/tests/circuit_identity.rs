@@ -65,10 +65,10 @@ fn grouped_dealers_cover_their_committee_without_a_new_peer_role() {
         11 * medium.c3_group_rows().unwrap(),
         (Medium.values().n - 1) * medium.threshold.moduli().len()
     );
-    assert_eq!(medium.c6_public_fields(), 44);
+    assert_eq!(medium.c6_public_fields(), 45);
     assert_eq!(
         medium.public_inputs(CircuitName::DecryptionAggregator),
-        Some(1064)
+        Some(1087)
     );
     assert!(CircuitName::synchronized_dkg(Medium).contains(&group));
     assert!(group.source_path_for_committee(profile, Minimum).is_none());

@@ -377,6 +377,7 @@ pub struct CiphernodeRegistrySolWriter<P> {
     canonical_keys: CanonicalPublicKeys,
     synchronized_publication: ReplaySubmissionGate<E3id, SynchronizedDkgPublicationReady>,
     synchronized_settled: SettledKeys,
+    advancing: HashMap<(E3id, u32), e3_events::SynchronizedAdvanceReady>,
     ticket_submissions: ReplaySubmissionGate<E3id, TicketGenerated>,
     committee_finalizations: ReplaySubmissionGate<E3id, CommitteeFinalizeRequested>,
 }
@@ -424,6 +425,7 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
             canonical_keys,
             synchronized_publication: ReplaySubmissionGate::new(),
             synchronized_settled: SettledKeys::default(),
+            advancing: HashMap::new(),
             ticket_submissions,
             committee_finalizations: ReplaySubmissionGate::new(),
         };
@@ -478,6 +480,7 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
                 EventType::PublicKeyAggregated,
                 EventType::SynchronizedDkgPublicationReady,
                 EventType::LbfvPublicKeyAggregated,
+                EventType::SynchronizedAdvanceReady,
                 EventType::CommitteePublished,
                 EventType::CommitteeFinalizeRequested,
                 EventType::TicketGenerated,

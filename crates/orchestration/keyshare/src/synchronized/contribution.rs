@@ -9,7 +9,7 @@ use anyhow::{ensure, Context, Result};
 use e3_committee::CiphernodesCommitteeSize;
 use e3_crypto::{Cipher, SensitiveBytes};
 use e3_data::{DataStore, Repositories};
-use e3_events::DecryptionshareCreated;
+use e3_events::{DecryptionStatement, DecryptionshareCreated, SynchronizedDecryptionMessage};
 use e3_fhe_params::BfvProfile;
 use e3_request::canonical_key::SynchronizedDecryptionPlan;
 use e3_utils::ArcBytes;
@@ -35,7 +35,7 @@ struct PendingSeed {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct LiveReservation(Arc<Mutex<Option<PendingSeed>>>);
+pub(crate) struct LiveReservation(Arc<Mutex<std::collections::BTreeMap<u32, PendingSeed>>>);
 
 impl LiveReservation {
     pub(crate) async fn reserve_if_authorized(
@@ -44,16 +44,22 @@ impl LiveReservation {
         keys: &e3_request::canonical_key::CanonicalPublicKeys,
         observed: bool,
     ) -> Result<()> {
+        let attempt = store.plan.attempt().number;
         let seed = {
-            let mut pending = self.0.lock().expect("local reservation lock");
+            let mut reservations = self.0.lock().expect("local reservation lock");
+            let mut pending = reservations.get(&attempt);
             if pending.is_none()
                 && observed
                 && keys.take_first_reservation(&store.plan, store.owner)
             {
-                *pending = Some(PendingSeed {
-                    binding: store.binding,
-                    seed: new_seed(),
-                });
+                reservations.insert(
+                    attempt,
+                    PendingSeed {
+                        binding: store.binding,
+                        seed: new_seed(),
+                    },
+                );
+                pending = reservations.get(&attempt);
             }
             if let Some(proposal) = pending.as_ref() {
                 ensure!(
@@ -65,7 +71,10 @@ impl LiveReservation {
         };
         if let Some(seed) = seed {
             store.allocation(Some(&seed)).await?;
-            self.0.lock().expect("local reservation lock").take();
+            self.0
+                .lock()
+                .expect("local reservation lock")
+                .remove(&attempt);
         }
         Ok(())
     }
@@ -86,6 +95,8 @@ impl NoiseAllocation {
 
 pub enum ContributionProgress {
     Reserved(NoiseAllocation),
+    /// The masked share is durable, but its signed commitment still needs to be flushed.
+    AwaitingCommitment,
     Generated {
         noise: NoiseAllocation,
         share: ArcBytes,
@@ -105,6 +116,7 @@ pub struct ContributionStore {
 
 impl ContributionStore {
     const SCOPE: &'static str = "synchronized-contribution-v1";
+    const MASKED: &'static str = "synchronized-contribution-v2";
 
     pub(crate) async fn retire(repos: &Repositories, id: &e3_events::E3id) -> Result<()> {
         let store = repos
@@ -112,6 +124,15 @@ impl ContributionStore {
             .scope(Self::SCOPE);
         for slot in ["signed", "share", "allocation"] {
             store.scope(slot).remove_sync().await?;
+        }
+        let masked = repos
+            .threshold_keyshare_recovery_payloads(id)
+            .scope(Self::MASKED);
+        for key in masked
+            .keys_with_prefix(masked.scope("").scope_bytes().to_vec())
+            .await?
+        {
+            masked.base(key).remove_sync().await?;
         }
         Ok(())
     }
@@ -132,11 +153,14 @@ impl ContributionStore {
                 && plan.signer(owner)? == local_signer,
             "local setup or signer differs from designated request"
         );
-        // Do not scope by ciphertext, owner, set, or correlation: a conflict for this local E3
-        // must hit the same allocation, not create another namespace.
-        let store = repos
-            .threshold_keyshare_recovery_payloads(plan.e3_id())
-            .scope(Self::SCOPE);
+        // A fork changing the mask, ciphertext or owner at the same k hits the same lock.
+        let root = repos.threshold_keyshare_recovery_payloads(plan.e3_id());
+        let store = if plan.designated_mask().is_some() {
+            root.scope(Self::MASKED)
+                .scope(plan.attempt().number.to_string())
+        } else {
+            root.scope(Self::SCOPE)
+        };
         let binding = plan.local_contribution_binding_v1(owner)?;
         Ok(Self {
             store,
@@ -202,7 +226,7 @@ impl ContributionStore {
             value
         } else {
             let seed = proposed.context("missing noise allocation")?;
-            for slot in ["share", "signed"] {
+            for slot in ["share", "commitment", "signed"] {
                 ensure!(
                     self.store
                         .scope(slot)
@@ -237,17 +261,22 @@ impl ContributionStore {
     pub async fn resume(&self) -> Result<ContributionProgress> {
         let (noise, parent) = self.allocation(None).await?;
         let Some((share, parent)) = self.slot("share", parent, None).await? else {
-            ensure!(
-                self.store
-                    .scope("signed")
-                    .read_checked::<SensitiveBytes>()
-                    .await?
-                    .is_none(),
-                "signed contribution is missing its share"
-            );
+            for name in ["commitment", "signed"] {
+                ensure!(
+                    self.store
+                        .scope(name)
+                        .read_checked::<SensitiveBytes>()
+                        .await?
+                        .is_none(),
+                    "signed contribution is missing its share"
+                );
+            }
             return Ok(ContributionProgress::Reserved(noise));
         };
         let share = ArcBytes::from_bytes(&share);
+        let Some(parent) = self.bundle_parent(parent, &share).await? else {
+            return Ok(ContributionProgress::AwaitingCommitment);
+        };
         let Some((bytes, _)) = self.slot("signed", parent, None).await? else {
             return Ok(ContributionProgress::Generated { noise, share });
         };
@@ -288,13 +317,95 @@ impl ContributionStore {
         Ok(())
     }
 
+    pub(crate) async fn has_allocation(&self) -> Result<bool> {
+        Ok(self.slot("allocation", B256::ZERO, None).await?.is_some())
+    }
+
+    pub(crate) async fn signed_commitment(
+        &self,
+        signer: &alloy::signers::local::PrivateKeySigner,
+    ) -> Result<SynchronizedDecryptionMessage> {
+        let (_, parent) = self.allocation(None).await?;
+        let (bytes, parent) = self
+            .slot("share", parent, None)
+            .await?
+            .context("missing generated share")?;
+        let (message, _) = self
+            .commitment(parent, &ArcBytes::from_bytes(&bytes), Some(signer))
+            .await?
+            .context("missing signed commitment")?;
+        Ok(message)
+    }
+
+    // The v1 bundle binds the sealed share directly. In v2 it binds the exact signed
+    // commitment, which in turn binds that share.
+    async fn bundle_parent(&self, parent: B256, share: &ArcBytes) -> Result<Option<B256>> {
+        if self.plan.designated_mask().is_none() {
+            return Ok(Some(parent));
+        }
+        Ok(self
+            .commitment(parent, share, None)
+            .await?
+            .map(|(_, digest)| digest))
+    }
+
+    async fn commitment(
+        &self,
+        parent: B256,
+        share: &ArcBytes,
+        signer: Option<&alloy::signers::local::PrivateKeySigner>,
+    ) -> Result<Option<(SynchronizedDecryptionMessage, B256)>> {
+        let cfg = Configs::for_profile(self.plan.profile(), self.plan.committee())?;
+        let hash = fixed_set::share_commitment(&cfg, share)?;
+        let vote = self
+            .plan
+            .vote(self.owner, DecryptionStatement::Commitment(hash));
+        let (bytes, digest) = match self.slot("commitment", parent, None).await? {
+            Some(record) => record,
+            None => {
+                ensure!(
+                    self.store
+                        .scope("signed")
+                        .read_checked::<SensitiveBytes>()
+                        .await?
+                        .is_none(),
+                    "signed contribution is missing its commitment"
+                );
+                let Some(signer) = signer else {
+                    return Ok(None);
+                };
+                let message = vote.clone().sign(
+                    self.plan.authority().context.registry,
+                    self.plan.scope(),
+                    signer,
+                )?;
+                self.plan.authenticate_vote(&message)?;
+                self.slot("commitment", parent, Some(&bincode::serialize(&message)?))
+                    .await?
+                    .context("missing signed commitment")?
+            }
+        };
+        let message: SynchronizedDecryptionMessage = e3_utils::deserialize_exact(&bytes)?;
+        ensure!(
+            message.vote == vote && message.bundle.is_none(),
+            "saved commitment differs from share"
+        );
+        self.plan.authenticate_vote(&message)?;
+        Ok(Some((message, digest)))
+    }
+
     pub async fn record_signed(&self, bundle: &DecryptionshareCreated) -> Result<()> {
         let (_, parent) = self.allocation(None).await?;
         let (share, parent) = self
             .slot("share", parent, None)
             .await?
             .context("missing native share")?;
-        self.validate_bundle(bundle, &ArcBytes::from_bytes(&share))?;
+        let share = ArcBytes::from_bytes(&share);
+        let parent = self
+            .bundle_parent(parent, &share)
+            .await?
+            .context("missing signed commitment")?;
+        self.validate_bundle(bundle, &share)?;
         let bytes = bincode::serialize(bundle)?;
         let (saved, _) = self
             .slot("signed", parent, Some(&bytes))

@@ -56,6 +56,8 @@ pub struct BusHandle<S = Enabled> {
     #[derivative(Debug = "ignore", PartialEq = "ignore")]
     admission: Arc<EventAdmission>,
     #[derivative(Debug = "ignore", PartialEq = "ignore")]
+    drain: watch::Sender<Option<tokio::time::Instant>>,
+    #[derivative(Debug = "ignore", PartialEq = "ignore")]
     _state: PhantomData<S>,
 }
 
@@ -72,6 +74,7 @@ impl BusHandle<Disabled> {
             hlc,
             ctx: None,
             admission: Arc::new(EventAdmission::new()),
+            drain: watch::channel(None).0,
             _state: PhantomData,
         }
     }
@@ -93,6 +96,7 @@ impl BusHandle<Disabled> {
             hlc: self.hlc,
             ctx: None,
             admission: self.admission,
+            drain: self.drain,
             _state: PhantomData,
         }
     }
@@ -106,6 +110,7 @@ impl BusHandle<Disabled> {
             hlc: self.hlc,
             ctx: None,
             admission: self.admission,
+            drain: self.drain,
             _state: PhantomData,
         }
     }
@@ -116,6 +121,22 @@ impl BusHandle<Enabled> {
     /// Uses the same admission fence and node health signal as storage/fanout failures.
     pub fn fail_event_pipeline(&self, reason: impl Into<String>) {
         self.admission.fail(reason.into());
+    }
+
+    /// The bus may already be waiting for this projection when the shutdown fence closes.
+    pub async fn subscribe_projection(
+        &self,
+        listener: Recipient<InterfoldEvent>,
+        rejection: Arc<std::sync::OnceLock<String>>,
+    ) -> Result<()> {
+        self.event_bus
+            .send(
+                crate::SubscribePreFanout::new(listener)
+                    .with_rejection(rejection)
+                    .with_drain(self.drain.subscribe()),
+            )
+            .await?;
+        Ok(())
     }
 
     /// Return a HistoryCollector for examining events that have passed through on the events bus
@@ -223,15 +244,20 @@ impl BusHandle<Enabled> {
     /// Persist and broadcast `Shutdown`, waiting until every live EventBus
     /// subscriber has completed its shutdown handler.
     pub async fn publish_shutdown_and_wait(&self) -> Result<InterfoldEvent<Sequenced>> {
+        // Close before waiting on a mailbox that may itself be blocked on projection.
+        self.drain.send_if_modified(|start| {
+            if start.is_some() {
+                return false;
+            }
+            *start = Some(tokio::time::Instant::now());
+            true
+        });
+        self.admission.close_and_wait().await;
         let (recipient, response) = oneshot::<InterfoldEvent<Sequenced>>();
         self.event_bus
             .send(Subscribe::new(EventType::Shutdown, recipient.clone()))
             .await?;
 
-        // Refuse new work and wait until every publisher that entered before
-        // the fence has enqueued its event. Shutdown is therefore ordered after
-        // all admitted work and before every rejected late arrival.
-        self.admission.close_and_wait().await;
         let event = self.event_from(Shutdown, None)?;
         // Shutdown bypasses the window and failure checks: it must still be attempted.
         let receipt = EventReceipt::untracked();

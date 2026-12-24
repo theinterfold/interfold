@@ -308,6 +308,14 @@ impl CircuitName {
         profile: BfvProfile,
         committee: CiphernodesCommitteeSize,
     ) -> Option<String> {
+        if *self == Self::ThresholdShareDecryption && profile.supports_replacement(committee) {
+            return self.source_path(profile).map(|path| {
+                path.replace(
+                    "threshold/share_decryption",
+                    "threshold/masked_share_decryption",
+                )
+            });
+        }
         if profile.protocol() == BfvDecryptionProtocol::Synchronized
             && crate::synchronized::c3_group_recipients(committee).is_some()
             && matches!(self, Self::SynchronizedC3Group | Self::NodeFold)

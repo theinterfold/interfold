@@ -2,7 +2,7 @@
 
 //! Public contribution admission and reconstruction from exactly the admitted polynomial openings.
 use super::{
-    decryption::{prove_decryption, verify_decryption, ExpectedDecryption},
+    decryption::{prove_decryption, verify_decryption_for_set, ExpectedDecryption},
     provenance::prove,
 };
 use crate::ZkProver;
@@ -21,7 +21,6 @@ use e3_zk_config::{
 use e3_zk_witness::synchronized::plaintext_aggregation::{prepare, Contribution};
 use fhe::bfv::{Ciphertext, Encoding};
 use fhe_traits::{DeserializeParametrized, FheDecoder};
-use num_bigint::{BigInt, Sign};
 use std::{future::Future, pin::Pin, sync::Arc};
 
 type ChainTiming =
@@ -64,19 +63,25 @@ pub fn validate_row(
         plan.matches_c6(owner, &row),
         "C6 differs from confirmed row"
     );
+    ensure!(
+        row.decryption_share_commitment() == Some(share_commitment(&cfg, share)?),
+        "C6 differs from full polynomial"
+    );
+    Ok(())
+}
+
+pub fn share_commitment(cfg: &Configs, share: &ArcBytes) -> Result<[u8; 32]> {
     let poly = e3_trbfv::helpers::try_poly_pb_from_bytes(share, &cfg.threshold)?;
     let commitment = e3_zk_witness::compute_threshold_decryption_share_commitment(
         &CrtPolynomial::from_fhe_polynomial(&poly),
         cfg.share_bit,
         cfg.threshold.degree(),
     );
-    ensure!(
-        row.decryption_share_commitment()
-            .map(|f| BigInt::from_bytes_be(Sign::Plus, &f))
-            == Some(commitment),
-        "C6 differs from full polynomial"
-    );
-    Ok(())
+    let bytes = commitment.to_bytes_be().1;
+    ensure!(bytes.len() <= 32, "invalid C6 commitment");
+    let mut field = [0; 32];
+    field[32 - bytes.len()..].copy_from_slice(&bytes);
+    Ok(field)
 }
 
 pub fn authenticate(
@@ -102,6 +107,21 @@ pub fn authenticate(
     validate_row(plan, owner, &signed.payload.proof, share)
 }
 
+// The backend checks the executable against this same pin. A toolchain upgrade
+// needs a reviewed encoding before any peer's proof can be classified as malformed.
+fn recursive_proof_bytes(bb_version: &str) -> Result<usize> {
+    match bb_version {
+        "6.0.0" => Ok(458 * 32),
+        _ => anyhow::bail!("unknown recursive C6 proof encoding for bb {bb_version}"),
+    }
+}
+
+#[test]
+fn recursive_proof_format_requires_a_known_backend_pin() {
+    assert!(recursive_proof_bytes(&crate::ZkConfig::default().required_bb_version).is_ok());
+    assert!(recursive_proof_bytes("unrecognized").is_err());
+}
+
 /// A completed invalid verification frees the slot; backend errors leave the candidate retryable.
 pub fn verify_contribution(
     prover: &ZkProver,
@@ -109,23 +129,27 @@ pub fn verify_contribution(
     bundle: &DecryptionshareCreated,
     job: &str,
 ) -> Result<bool> {
-    if authenticate(plan, bundle).is_err() {
+    let [signed] = bundle.signed_decryption_proofs.as_slice() else {
+        return Ok(false);
+    };
+    let proof = &signed.payload.proof;
+    // bb 6's recursive UltraHonkZKProof is a fixed array of fields. Reject malformed
+    // encodings here: a backend abort would leave the journal waiting for a retry.
+    if proof.data.len() != recursive_proof_bytes(prover.required_bb_version())?
+        || !proof
+            .data
+            .chunks_exact(32)
+            .all(|field| PublicSignals::canonical_field(field.try_into().unwrap()))
+        || authenticate(plan, bundle).is_err()
+    {
         return Ok(false);
     }
-    super::decryption::child_key(
+    let key = super::decryption::child_key(
         prover,
         &Configs::for_profile(plan.profile(), plan.committee())?,
         CircuitName::ThresholdShareDecryption,
     )?;
-    let namespace = plan
-        .profile()
-        .artifacts_dir_for_committee(plan.committee())?;
-    Ok(prover.verify_proof(
-        &bundle.signed_decryption_proofs[0].payload.proof,
-        job,
-        bundle.party_id,
-        &namespace,
-    )?)
+    Ok(prover.verify_pinned_c6(proof, job, bundle.party_id, &key.verification_key_bytes)?)
 }
 
 pub fn verify_saved_result(
@@ -174,10 +198,11 @@ pub fn verify_saved_result(
         key_bundles: &a.key_bundle_commits,
         message: &message,
     };
-    verify_decryption(
+    verify_decryption_for_set(
         prover,
         &Configs::for_profile(plan.profile(), plan.committee())?,
         &expected,
+        plan.designated_mask(),
         proof,
         job,
     )
@@ -266,7 +291,7 @@ pub fn reconstruct(
         message,
     };
     ensure!(
-        verify_decryption(prover, &cfg, &expected, &outer, job)?,
+        verify_decryption_for_set(prover, &cfg, &expected, plan.designated_mask(), &outer, job)?,
         "final proof failed local verification"
     );
     Ok(PlaintextAggregated {
