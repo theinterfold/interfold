@@ -158,6 +158,7 @@ pub type DkgTimingReader = Arc<dyn Fn(E3id) -> DkgTimingFuture + Send + Sync>;
 /// Process-local bridge data rebuilt from the versioned keyshare recovery record.
 #[derive(Default)]
 struct PendingKeyshareWork {
+    delivery_waiting: bool,
     synchronized_result: Option<TypedEvent<e3_events::SynchronizedRecipientProofReady>>,
     synchronized_consent: Option<e3_events::SynchronizedDkgConsentPublished>,
     /// Replayed key-generation output waiting for encryption-key recovery.
@@ -216,6 +217,7 @@ pub struct ThresholdKeyshare {
     live_opening: bool,
     live_reservation: crate::synchronized::LiveReservation,
     contribution_running: Option<SpawnHandle>,
+    contribution_pending: bool,
     live_attempt: Option<u32>,
     contribution_delivered: std::collections::BTreeSet<u32>,
     missing_allocations: std::collections::BTreeSet<u32>,
@@ -309,6 +311,7 @@ impl ThresholdKeyshare {
             live_opening: false,
             live_reservation: Default::default(),
             contribution_running: None,
+            contribution_pending: false,
             live_attempt: None,
             contribution_delivered: Default::default(),
             missing_allocations: Default::default(),

@@ -300,6 +300,26 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
         proposer_stagger: 2,
         completion_reserve: 90,
     };
+    for invalid in [
+        FailoverTiming {
+            deadline: timing.opened_at + 180,
+            ..timing
+        },
+        FailoverTiming {
+            deadline: timing.opened_at + 252,
+            ..timing
+        },
+        FailoverTiming {
+            ready_ttl: 1,
+            ..timing
+        },
+        FailoverTiming {
+            commitment_window: u64::MAX,
+            ..timing
+        },
+    ] {
+        assert!(keys.configure_synchronized_failover(id, invalid).is_err());
+    }
     keys.configure_synchronized_failover(id, timing)?;
     let signers = small_signers();
     let sign = |party: u32, statement| {
@@ -330,6 +350,20 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     delivery.checked_through = 1;
     keys.note_synchronized_candidate(id, 1);
     keys.record_synchronized_delivery(&parent, delivery.clone());
+    let mut invalid = sign(parties[1], DecryptionStatement::Ready(ready))?;
+    invalid.signature = ArcBytes::from_bytes(&[]);
+    let rejected = InterfoldEvent::<Unsequenced>::new_with_timestamp(
+        invalid.into(),
+        None,
+        2,
+        None,
+        EventSource::Net,
+    )
+    .into_sequenced(2);
+    projection.observe(&rejected)?;
+    assert_eq!(keys.synchronized_candidates(id), Some((1, 1)));
+    assert!(keys.synchronized_failover(&parent).is_some());
+    assert!(keys.preflight_synchronized_failover(&parent)?.is_some());
     let rpc = Asserter::new();
     rpc.push_success(&"0x1");
     let (estimate, mut estimates) = tokio::sync::mpsc::unbounded_channel();
@@ -361,11 +395,37 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     parent.check_current(&keys, &bytes[0])?;
     // A late spare vote advances the journal during preflight. The certificate is
     // still live, so retry settlement even if keyshare never emits it a second time.
-    keys.note_synchronized_candidate(id, 2);
-    delivery.observe(
-        &parent,
-        &sign(parties[k + 1], DecryptionStatement::Ready(ready))?,
+    let spare = sign(parties[k + 1], DecryptionStatement::Ready(ready))?;
+    let peer = |message: e3_events::SynchronizedDecryptionMessage, seq| {
+        InterfoldEvent::<Unsequenced>::new_with_timestamp(
+            message.into(),
+            None,
+            u128::from(seq),
+            None,
+            EventSource::Net,
+        )
+        .into_sequenced(seq)
+    };
+    projection.observe(&peer(spare.clone(), 3))?;
+    assert_eq!(keys.synchronized_candidates(id), Some((1, 3)));
+    delivery.observe(&parent, &spare)?;
+    // A successor's owner can learn about it before our registry reader. Check
+    // the signature immediately, then rescan the row on confirmed authorization.
+    let mut next = parent.vote(parties[1], DecryptionStatement::Commitment([2; 32]));
+    next.attempt = 1;
+    next.designated = intent.designated;
+    let future = next.sign(
+        parent.authority().context.registry,
+        parent.scope(),
+        &signers[parties[1] as usize],
     )?;
+    let mut rejected = future.clone();
+    rejected.signature = ArcBytes::from_bytes(&[]);
+    projection.observe(&peer(rejected, 4))?;
+    assert_eq!(keys.synchronized_candidates(id), Some((1, 3)));
+    projection.observe(&peer(future, 5))?;
+    assert_eq!(keys.synchronized_candidates(id), Some((1, 5)));
+    assert!(keys.preflight_synchronized_failover(&parent).is_err());
     assert_eq!(
         delivery.certificate(&parent, timing, now, active, parties[1]),
         Some(intent.clone())
@@ -391,15 +451,30 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
         } else {
             preflight(ready.valid_until);
         }
-        assert!(
+        let late_scan = async {
+            if stalled {
+                // Verification finishes during transport backoff, after the last
+                // second has elapsed. The stalled chain head still reports one.
+                tokio::time::sleep(Duration::from_secs(4)).await;
+                let mut late = delivery.clone();
+                late.checked_through = 5;
+                keys.record_synchronized_delivery(&parent, late);
+            }
+        };
+        let ((), result) = tokio::join!(
+            late_scan,
             crate::CiphernodeRegistrySolWriter::advance_decryption_definition(
                 provider.clone(),
                 &keys,
                 &intent,
             )
-            .await?
-            .is_none()
         );
+        assert!(
+            estimates.try_recv().is_err(),
+            "submitted after the collector budget expired"
+        );
+        assert!(result?.is_none());
+        keys.record_synchronized_delivery(&parent, delivery.clone());
         // A two-second poll, the last second of lifetime, and at most one transport retry.
         assert_eq!(start.elapsed().as_secs(), if stalled { 5 } else { 3 });
     }
@@ -412,7 +487,7 @@ async fn advance_retries_a_transient_preflight_without_granting_authority() -> R
     }
     let catch_up = async {
         tokio::time::sleep(Duration::from_secs(18)).await;
-        delivery.checked_through = 2;
+        delivery.checked_through = 5;
         keys.record_synchronized_delivery(&parent, delivery);
     };
     // Once caught up, this same certificate must reach transaction estimation.
@@ -567,13 +642,14 @@ async fn synchronized_attempts_require_ordered_confirmed_history_and_live_alloca
     let replayed = current()?;
     assert_eq!(replayed.attempt().number, 1);
     assert!(!keys.take_first_reservation(&replayed, replayed.designated()[0]));
-    let system =
-        EventSystem::new()
-            .with_fresh_bus()
-            .with_aggregate_config(e3_events::AggregateConfig::new(HashMap::from([(
-                AggregateId::new(1),
-                std::time::Duration::ZERO,
-            )])));
+    let directory = tempfile::tempdir()?;
+    let system = EventSystem::persisted(directory.path().join("log"), directory.path().join("db"))
+        .with_fresh_bus()
+        .with_aggregate_config(e3_events::AggregateConfig::new(HashMap::from([(
+            AggregateId::new(1),
+            std::time::Duration::ZERO,
+        )])));
+    let store = system.store()?;
     let bus = system.handle()?.enable("attempts");
     projection.bus = Some(bus.clone());
     projection.observe(&confirmed)?;
@@ -595,6 +671,7 @@ async fn synchronized_attempts_require_ordered_confirmed_history_and_live_alloca
     // Recovery already refuses the same history.
     let mut failure = system.failure_receiver();
     projection.attach(&bus).await?;
+    let subscribers = bus.history();
     bus.publish_from_remote(advance(4), 6, Some(6), EventSource::Evm)?;
     actix::clock::timeout(std::time::Duration::from_secs(2), failure.changed()).await??;
     assert!(failure
@@ -605,6 +682,20 @@ async fn synchronized_attempts_require_ordered_confirmed_history_and_live_alloca
     assert!(live.check_authorized(&keys, &bytes[0]).is_err());
     assert!(!keys.take_first_reservation(&live, live.designated()[1]));
     bus.publish_shutdown_and_wait().await?;
+    system
+        .buffer()?
+        .send(e3_events::FlushPendingSnapshots)
+        .await??;
+    let cursor = store
+        .scope(e3_events::StoreKeys::aggregate_seq(AggregateId::new(1)))
+        .read::<u64>()
+        .await?;
+    assert_eq!(cursor, None);
+    let delivered = subscribers.send(e3_events::GetEvents::new()).await?;
+    assert!(!delivered.iter().any(
+        |e| matches!(e.get_data(), InterfoldEventData::EvmLogObserved(log)
+        if log.event_name == "SynchronizedDecryptionAttemptAuthorized")
+    ));
     Ok(())
 }
 

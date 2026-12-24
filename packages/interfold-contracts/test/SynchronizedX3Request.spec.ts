@@ -109,7 +109,7 @@ describe("Secure x3 request definitions below admission", function () {
     it(`requires ${size} attempt timing at route installation and request binding`, async () => {
       const lifecycle = await ethers.deployContract("InterfoldLifecycle");
       const route = await ethers.deployContract(
-        "SynchronizedRouteHarness",
+        "SynchronizedTimedRouteHarness",
         [],
         {
           libraries: { InterfoldLifecycle: await lifecycle.getAddress() },
@@ -142,6 +142,22 @@ describe("Secure x3 request definitions below admission", function () {
       ).to.be.revertedWithCustomError(errors, "UnsupportedCryptoConfig");
       await route.setDecryption(id, dec, registry);
       expect(await bind()).to.deep.equal([await pk.getAddress(), dec]);
+      // One successor must still be possible after the initial proof cutoff.
+      // Leave distinct seconds for READY, submission and exclusive expiry.
+      await route.setDecryptionWindow(2 * (30 + 60) + 120 + 2);
+      await expect(bind()).to.be.revertedWithCustomError(
+        errors,
+        "UnsupportedCryptoConfig",
+      );
+      await route.setDecryptionWindow(2 * (30 + 60) + 120 + 3);
+      expect(await bind()).to.deep.equal([await pk.getAddress(), dec]);
+      const tooShort = await ethers.deployContract(
+        "SynchronizedFailoverVerifier",
+        [registry, registry, id, 30, 60, 1, 0, 120],
+      );
+      await expect(
+        route.setDecryption(id, await tooShort.getAddress(), registry),
+      ).to.be.revertedWithCustomError(errors, "UnsupportedCryptoConfig");
 
       // Simulate a route installed before the timing requirement, with matching keys.
       await ethers.provider.send("hardhat_setCode", [

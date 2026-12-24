@@ -68,6 +68,52 @@ fn settle_publication_for_completed_request(
 }
 
 impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter<P> {
+    /// A READY certificate expires. Rebuild from revalidated journal evidence after replay;
+    /// never submit an old intent just because it survived a restart.
+    fn route_synchronized_advance(
+        &mut self,
+        intent: e3_events::SynchronizedAdvanceReady,
+        ctx: &mut actix::Context<Self>,
+    ) {
+        let key = (intent.e3_id.clone(), intent.parent);
+        if !self.effects_enabled
+            || self.bus.is_shutting_down()
+            || intent.e3_id.chain_id() != self.provider.chain_id()
+            || !self.canonical_keys.get(&intent.e3_id).is_some_and(|k| {
+                k.params_profile.admission_enabled()
+                    && k.params_profile.supports_replacement(k.committee_size)
+            })
+        {
+            return;
+        }
+        // The keyshare publishes each certificate once. Keep the latest one if new
+        // evidence or an expiry rollover overtakes an in-flight preflight.
+        if self.advancing.insert(key.clone(), intent.clone()).is_some() {
+            return;
+        }
+        let keys = self.canonical_keys.clone();
+        let provider = self.provider.clone();
+        ctx.spawn(
+            async move {
+                let result = Self::advance_decryption_definition(provider, &keys, &intent).await;
+                (intent, result)
+            }
+            .into_actor(self)
+            .map(move |(submitted, result), actor, ctx| {
+                let latest = actor.advancing.remove(&key);
+                if matches!(result, Ok(Some(_))) {
+                    return;
+                }
+                if let Err(error) = result {
+                    actor.bus.err(EType::Evm, error);
+                }
+                if let Some(next) = latest.filter(|intent| intent != &submitted) {
+                    actor.route_synchronized_advance(next, ctx);
+                }
+            }),
+        );
+    }
+
     /// Start this node's own key publication. The router admits only local results, and a local
     /// result exists only when this node computed the key as the active aggregator. A failover that
     /// demotes the node later does not stop the publication: the chain accepts the first valid one.

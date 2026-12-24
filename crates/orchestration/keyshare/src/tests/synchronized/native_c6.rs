@@ -79,7 +79,7 @@ async fn synchronized_small_only_designated_members_dispatch_a_contribution() ->
         pool: worker.pool,
         task_scope: worker.task_scope,
         prover: worker.prover,
-        timing: Arc::new(|_| Box::pin(async { Ok((100, 1)) })),
+        timing: Arc::new(|_| Box::pin(async { Ok((100, 12)) })),
     };
     let opening = keyshare_event(
         e3_events::CiphertextOutputPublished {
@@ -96,7 +96,7 @@ async fn synchronized_small_only_designated_members_dispatch_a_contribution() ->
     inputs
         .keys
         .remember_synchronized_opening(&id, &inputs.ciphertext, opening.get_ctx(), true)?;
-    for owner in [next_dealer, last_designated] {
+    for owner in [last_designated, next_dealer] {
         let (intent, sk) = local_setup_for(&setup, &dealers, owner)?;
         intent.confirmed_setup(setup.interfold, &inputs.keys, &cipher)?;
         let selected = &setup.selected[owner];
@@ -215,6 +215,48 @@ async fn synchronized_small_only_designated_members_dispatch_a_contribution() ->
                 .read_checked::<SensitiveBytes>()
                 .await?
                 .is_none());
+            use e3_events::DecryptionStatement;
+            use e3_request::canonical_key::{AttemptDelivery, FailoverTiming};
+            let plan = inputs
+                .keys
+                .synchronized_decryption_definition(&id, PROFILE, &inputs.ciphertext)?
+                .unwrap();
+            let timing = FailoverTiming {
+                opened_at: 1,
+                deadline: 100,
+                commitment_window: 10,
+                proof_window: 10,
+                ready_ttl: 30,
+                proposer_stagger: 1,
+                completion_reserve: 10,
+            };
+            inputs.keys.configure_synchronized_failover(&id, timing)?;
+            let mut delivery = AttemptDelivery::default();
+            for &party in &plan.designated()[..shape.threshold] {
+                let signed = plan
+                    .vote(party, DecryptionStatement::Commitment([1; 32]))
+                    .sign(
+                        plan.authority().context.registry,
+                        plan.scope(),
+                        &setup.signers[party as usize],
+                    )?;
+                delivery.observe(&plan, &signed)?;
+            }
+            // No subsequent peer event or timer drives this standby after the scan.
+            inputs.keys.note_synchronized_candidate(&id, 43);
+            node.send(DriveDefinition).await??;
+            assert!(inputs.keys.synchronized_failover(&plan).is_none());
+            delivery.checked_through = 43;
+            let expected = delivery
+                .ready(&plan, timing, 12, plan.attempt().eligible)
+                .unwrap();
+            inputs.keys.record_synchronized_delivery(&plan, delivery);
+            let msg = actix::clock::timeout(Duration::from_secs(10), notice).await??;
+            let InterfoldEventData::SynchronizedDecryptionMessage(message) = msg.into_data() else {
+                anyhow::bail!("missing READY")
+            };
+            plan.authenticate_vote(&message)?;
+            assert_eq!(message.vote.statement, DecryptionStatement::Ready(expected));
         }
         node.send(Die).await?;
     }

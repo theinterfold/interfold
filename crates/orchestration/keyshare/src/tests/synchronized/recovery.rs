@@ -1128,13 +1128,26 @@ async fn synchronized_disk_reopen_restores_actor_work_and_releases_rejected_slot
 #[actix::test]
 #[ignore = "requires pinned nargo/bb, solc 0.8.28, Anvil, pnpm and built contract artifacts; restored setup through DKG and plaintext publication"]
 async fn synchronized_disk_reopen_uses_real_proofs_and_restored_private_inputs() -> Result<()> {
-    real_recovery(COMMITTEE, false).await
+    real_recovery(COMMITTEE).await
 }
 
-pub(in super::super) async fn real_recovery(
-    committee: CiphernodesCommitteeSize,
-    proof_timeout: bool,
-) -> Result<()> {
+pub(in super::super) async fn real_recovery(committee: CiphernodesCommitteeSize) -> Result<()> {
+    run_recovery(committee, false).await
+}
+
+#[actix::test]
+#[ignore = "Small x3 DKG, replacement and plaintext on Anvil; requires nargo, bb, solc and built contracts"]
+async fn small_x3_failover_to_mined_plaintext() -> Result<()> {
+    real_recovery(CiphernodesCommitteeSize::Small).await
+}
+
+#[actix::test]
+#[ignore = "Small x3 Anvil: three silent owners and a fourth lost after commitment; requires nargo, bb, solc and built contracts"]
+async fn small_x3_proof_timeout_to_mined_plaintext() -> Result<()> {
+    run_recovery(CiphernodesCommitteeSize::Small, true).await
+}
+
+async fn run_recovery(committee: CiphernodesCommitteeSize, proof_timeout: bool) -> Result<()> {
     ensure!(
         committee == COMMITTEE || std::env::var_os("E3_SYNC_OTHER_PROFILE_EXPORT").is_none(),
         "archived pre-x3 publication controls require Minimum"

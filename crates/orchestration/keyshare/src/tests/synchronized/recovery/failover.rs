@@ -114,13 +114,12 @@ pub(super) async fn advance(
             );
             votes.push(message);
         }
+        let intent = members[0].bus.wait_for(EventType::SynchronizedAdvanceReady);
         for vote in votes {
             bus.publish_from_remote(vote, 40, None, EventSource::Net)?;
         }
         bus.flush_event_pipeline().await?;
         caught_up(keys, &parent).await?;
-        let intent = members[0].bus.wait_for(EventType::SynchronizedAdvanceReady);
-        members[0].actor.send(DriveDefinition).await??;
         let InterfoldEventData::SynchronizedAdvanceReady(intent) =
             actix::clock::timeout(Duration::from_secs(10), intent)
                 .await??

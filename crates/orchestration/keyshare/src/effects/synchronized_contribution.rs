@@ -75,10 +75,25 @@ impl ThresholdKeyshare {
             .clone()
             .context("missing synchronized worker")?;
         let signer = self.signer.clone();
-        if latest.designated_mask().is_some() && self.ready_running.is_none() {
-            self.drive_ready(ctx, latest, owner, &runtime)?;
+        if latest.designated_mask().is_some() {
+            if !self.pending.delivery_waiting {
+                self.pending.delivery_waiting = true;
+                let checked = keys.watch_synchronized_delivery(latest, owner);
+                ctx.spawn(checked.into_actor(self).map(|updated, actor, ctx| {
+                    actor.pending.delivery_waiting = false;
+                    if updated {
+                        if let Err(error) = actor.drive_contribution_definition(ctx) {
+                            tracing::warn!(%error, "synchronized contribution deferred after collector progress");
+                        }
+                    }
+                }));
+            }
+            if self.ready_running.is_none() {
+                self.drive_ready(ctx, latest, owner, &runtime)?;
+            }
         }
         if self.contribution_running.is_some() {
+            self.contribution_pending = true;
             return Ok(());
         }
         let newest = latest.attempt().number;
@@ -183,6 +198,7 @@ impl ThresholdKeyshare {
                 .into_actor(self)
                 .map(|result, actor, ctx| {
                     actor.contribution_running = None;
+                    let pending = std::mem::take(&mut actor.contribution_pending);
                     if actor.ended || !actor.effects_enabled || actor.bus.is_shutting_down() {
                         return;
                     }
@@ -192,13 +208,16 @@ impl ThresholdKeyshare {
                             actor.missing_allocations.insert(plan.attempt().number);
                             // The live cause or another attempt may have arrived during I/O.
                             // Also give older saved allocations a chance to finish.
-                            return actor.drive_contribution(ctx);
+                            return actor.drive_contribution_definition(ctx);
                         };
                         actor.bus.publish(publication, ec)?;
                         if released {
                             actor.contribution_delivered.insert(plan.attempt().number);
                         } else {
                             actor.commitments_sent.insert(plan.attempt().number);
+                        }
+                        if pending {
+                            return actor.drive_contribution_definition(ctx);
                         }
                         Ok(())
                     });

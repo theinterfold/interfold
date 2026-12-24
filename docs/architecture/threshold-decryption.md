@@ -177,7 +177,9 @@ unsupported request skipped by the reader confer no authority.
 3. **Reconcile.** With incomplete commitments, remove only missing or conflicting committers after
    the commitment cutoff. With complete commitments, wait through the additional proof window and
    remove only owners missing valid bundles. A lagging journal or inconclusive local verification
-   defers voting. Peers answer disagreement with the original authenticated headers or verified
+   defers voting. Once the opening is known, rejected vote signatures cannot extend the range
+   awaiting verification. A completed scan wakes waiting owners to recheck READY and C6 against
+   current authority. Peers answer disagreement with the original authenticated headers or verified
    bundles, including after pinning a result. On restart, only pinned rows from other attempts are
    reverified for repair. They cannot change the winner. Late delivery can shrink the missing set or
    switch the local phase. Convergence depends on eventual delivery within the remaining window.
@@ -202,9 +204,12 @@ unsupported request skipped by the reader confer no authority.
 The request's frozen decryption deadline minus its frozen window starts attempt zero. Successors
 start at registry activation. The qualification verifier supplies immutable phase budgets, READY
 lifetime, proposer stagger and a reserve for reconstruction and publication. Expiry is exclusive;
-the registry requires room for both windows and the reserve even at expiry. No production timeout
-changes follow from a local run. A silent member costs no C6s in an incomplete commitment phase, but
-withholding after commitment can still consume up to 50 Small or 276 Medium proof slots.
+the registry requires room for both windows and the reserve even at expiry. Request binding must
+allow one complete successor after the first proof timeout. Both that margin and the READY lifetime
+must allow distinct seconds for signing, inclusion and exclusive expiry. These arithmetic minima do
+not account for block times, finality or transport. No production timeout changes follow from a
+local run. A silent member costs no C6s in an incomplete commitment phase, but withholding after
+commitment can still consume up to 50 Small or 276 Medium proof slots.
 
 When sizing the commitment window, allow for an owner still proving the previous set. A successor
 can be confirmed while that proof is running. The owner finishes the proof before starting its new

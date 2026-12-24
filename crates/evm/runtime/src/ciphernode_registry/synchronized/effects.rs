@@ -18,17 +18,23 @@ struct CollectorWait {
 }
 
 impl CollectorWait {
-    fn next_delay(&mut self, ttl: Duration) -> Duration {
+    fn observe_head(&mut self, ttl: Duration) {
         // A newer head can shorten the wait. A stalled head or RPC retry cannot extend it.
-        let elapsed = self.start.elapsed();
-        self.budget = self.budget.min(elapsed.saturating_add(ttl));
+        self.budget = self.budget.min(self.start.elapsed().saturating_add(ttl));
+    }
+
+    fn remaining(&self) -> Duration {
+        self.budget.saturating_sub(self.start.elapsed())
+    }
+
+    fn next_delay(&mut self) -> Duration {
         self.polls = self.polls.saturating_add(1);
         backoff_delay(
             Duration::from_millis(RPC_RETRY_FIRST_DELAY_MS),
             self.polls,
             COLLECTOR_POLL_CAP,
         )
-        .min(self.budget.saturating_sub(elapsed))
+        .min(self.remaining())
     }
 }
 
@@ -123,6 +129,10 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
             if now >= expires || plan.check_current(keys, &ct).is_err() {
                 return Ok(None);
             }
+            collector_wait
+                .lock()
+                .expect("collector wait lock")
+                .observe_head(Duration::from_secs(expires - now));
             match keys.preflight_synchronized_failover(&plan) {
                 Ok(None) => return Ok(None),
                 Ok(Some((delivery, timing, active))) => {
@@ -140,7 +150,7 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
                     let delay = collector_wait
                         .lock()
                         .expect("collector wait lock")
-                        .next_delay(Duration::from_secs(expires - now));
+                        .next_delay();
                     if delay.is_zero() {
                         return Ok(None);
                     }
@@ -148,6 +158,15 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
                     tokio::time::sleep(delay).await;
                 }
             }
+        }
+        // Verification may have finished during transport backoff, after expiry.
+        if collector_wait
+            .lock()
+            .expect("collector wait lock")
+            .remaining()
+            .is_zero()
+        {
+            return Ok(None);
         }
         let certificate = ISynchronizedDkgPublication::Certificate {
             parent: intent.parent,

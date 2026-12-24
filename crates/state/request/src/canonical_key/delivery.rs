@@ -10,6 +10,11 @@ use e3_events::{
 use e3_zk_config::synchronized::public_signals::PublicSignals;
 use std::collections::BTreeMap;
 
+/// Local wake-up only. The recipient must reread the current plan and evidence.
+#[derive(actix::Message)]
+#[rtype(result = "()")]
+pub(super) struct DeliveryChecked;
+
 /// Qualification supplies the E3's frozen window and explicit, measured phase budgets in seconds.
 /// There are no production defaults until distributed qualification has established them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -343,9 +348,15 @@ impl CanonicalPublicKeys {
         ensure!(
             timing.commitment_window > 0
                 && timing.proof_window > 0
-                && timing.ready_ttl > 0
+                && timing.ready_ttl >= 3
                 && timing.completion_reserve > 0
-                && timing.deadline > timing.opened_at,
+                && timing
+                    .opened_at
+                    .checked_add(timing.commitment_window)
+                    .and_then(|at| at.checked_add(timing.proof_window))
+                    .and_then(|at| at.checked_add(3))
+                    .zip(timing.last_advance())
+                    .is_some_and(|(earliest_expiry, last)| earliest_expiry <= last),
             "invalid decryption attempt budgets"
         );
         let mut state = self.0.write().expect("canonical key lock");
@@ -386,11 +397,14 @@ impl CanonicalPublicKeys {
             .cloned()
     }
 
-    pub fn record_synchronized_delivery(
+    /// Register before reading evidence so a scan racing this drive cannot be missed.
+    /// One waiter per local owner, discarded with the publication on retirement.
+    pub fn watch_synchronized_delivery(
         &self,
         plan: &SynchronizedDecryptionPlan,
-        evidence: AttemptDelivery,
-    ) {
+        owner: u32,
+    ) -> impl std::future::Future<Output = bool> + 'static {
+        let (waiter, checked) = e3_utils::actix::channel::oneshot();
         if let Some(p) = self
             .0
             .write()
@@ -398,7 +412,34 @@ impl CanonicalPublicKeys {
             .synchronized_outputs
             .get_mut(plan.e3_id())
         {
+            p.waiting.insert(owner, waiter);
+        }
+        async move { checked.await.is_ok() }
+    }
+
+    pub fn record_synchronized_delivery(
+        &self,
+        plan: &SynchronizedDecryptionPlan,
+        evidence: AttemptDelivery,
+    ) {
+        let waiting = {
+            let mut keys = self.0.write().expect("canonical key lock");
+            let Some(p) = keys.synchronized_outputs.get_mut(plan.e3_id()) else {
+                return;
+            };
             p.delivery.insert(plan.attempt().number, evidence);
+            // The collector publishes all authorized attempts in order.
+            if p.attempts.len() != plan.attempt().number as usize {
+                return;
+            }
+            std::mem::take(&mut p.waiting)
+        };
+        for waiter in waiting.into_values() {
+            // Each registration has its own one-shot mailbox. A busy owner can
+            // observe the last header without another scan or retransmission.
+            if let Err(error) = waiter.try_send(DeliveryChecked) {
+                tracing::warn!(%error, "synchronized delivery waiter unavailable");
+            }
         }
     }
 

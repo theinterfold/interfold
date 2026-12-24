@@ -7,19 +7,64 @@ use e3_events::{EventContext, Sequenced};
 
 #[derive(Default, Clone, Debug)]
 pub(super) struct Publication {
-    pub(super) ready: bool,
-    pub(super) output: Option<(B256, [u8; 32])>,
+    ready: bool,
+    output: Option<(B256, [u8; 32])>,
     bytes: Option<(ArcBytes, EventContext<Sequenced>)>,
     observed_live: bool,
     reservations: std::collections::BTreeSet<(u32, u32)>,
     pub(super) attempts: Vec<DecryptionAttempt>,
-    pub(super) live_attempt: Option<(u32, EventContext<Sequenced>)>,
+    live_attempt: Option<(u32, EventContext<Sequenced>)>,
     pub(super) delivery: HashMap<u32, AttemptDelivery>,
+    pub(super) waiting: HashMap<u32, actix::Recipient<delivery::DeliveryChecked>>,
     pub(super) expelled: std::collections::HashSet<Address>,
     pub(super) timing: Option<FailoverTiming>,
     pub(super) candidates: Option<(u64, u64)>,
     // Only populated after opening the exact confirmed bytes. Retiring the publication drops it.
     plan: Arc<std::sync::OnceLock<SynchronizedDecryptionPlan>>,
+}
+
+/// The confirmed registry log is the only source of new decryption attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct DecryptionAttempt {
+    pub number: u32,
+    pub designated: u64,
+    pub eligible: u64,
+    /// Attempt zero starts at the frozen deadline minus the frozen decryption window.
+    pub activated_at: u64,
+}
+
+impl DecryptionAttempt {
+    pub fn initial(size: CiphernodesCommitteeSize) -> Self {
+        let shape = size.values();
+        Self {
+            number: 0,
+            designated: (1 << (shape.threshold + 1)) - 1,
+            eligible: (1 << shape.h) - 1,
+            activated_at: 0,
+        }
+    }
+
+    pub fn validate_successor(
+        self,
+        size: CiphernodesCommitteeSize,
+        removed: u64,
+        next: Self,
+    ) -> Result<()> {
+        let shape = size.values();
+        ensure!(
+            next.number == self.number + 1
+                && (next.number as usize) < shape.h - shape.threshold
+                && next.activated_at > 0
+                && next.activated_at >= self.activated_at
+                && removed != 0
+                && removed & !self.designated == 0
+                && next.eligible == self.eligible & !removed
+                && next.designated & !next.eligible == 0
+                && next.designated.count_ones() as usize == shape.threshold + 1,
+            "invalid synchronized decryption transition"
+        );
+        Ok(())
+    }
 }
 
 /// Read-only C6 definition derived from confirmed facts. Never deserialize a plan
@@ -217,6 +262,43 @@ mod binding_tests {
     use super::*;
     use alloy::signers::local::PrivateKeySigner;
     use e3_events::{DecryptionStatement, DeliveryPhase, SynchronizedDecryptionMessage};
+
+    #[test]
+    fn every_advance_excludes_an_owner_forever_and_consumes_one_attempt() {
+        for size in CiphernodesCommitteeSize::ALL {
+            let shape = size.values();
+            let mut parent = DecryptionAttempt::initial(size);
+            let mut seen = std::collections::BTreeSet::from([parent.designated]);
+            for k in 1..=shape.h - shape.threshold {
+                let removed = 1 << (k - 1);
+                let next = DecryptionAttempt {
+                    number: k as u32,
+                    activated_at: k as u64,
+                    designated: parent.designated << 1,
+                    eligible: parent.eligible & !removed,
+                };
+                assert!(parent.validate_successor(size, 0, next).is_err());
+                assert!(parent
+                    .validate_successor(
+                        size,
+                        removed,
+                        DecryptionAttempt {
+                            designated: parent.designated,
+                            ..next
+                        }
+                    )
+                    .is_err());
+                if k == shape.h - shape.threshold {
+                    assert!(parent.validate_successor(size, removed, next).is_err());
+                    break;
+                }
+                parent.validate_successor(size, removed, next).unwrap();
+                assert!(seen.insert(next.designated));
+                parent = next;
+            }
+            assert_eq!(seen.len(), shape.h - shape.threshold);
+        }
+    }
 
     fn fixed_plan() -> SynchronizedDecryptionPlan {
         SynchronizedDecryptionPlan {
@@ -428,6 +510,101 @@ mod binding_tests {
 }
 
 impl CanonicalPublicKeys {
+    pub fn remember_synchronized_attempt(
+        &self,
+        id: &E3id,
+        removed: u64,
+        next: DecryptionAttempt,
+        live: Option<&EventContext<Sequenced>>,
+    ) -> Result<()> {
+        let mut state = self.0.write().expect("canonical key lock");
+        let key = state
+            .authority
+            .get(id)
+            .context("attempt before DKG authority")?;
+        let size = key.committee_size;
+        ensure!(
+            key.params_profile.supports_replacement(size),
+            "request has no replacement route"
+        );
+        let publication = state
+            .synchronized_outputs
+            .get_mut(id)
+            .filter(|p| p.ready && p.output.is_some())
+            .context("attempt before ciphertext publication")?;
+        ensure!(next.number > 0, "attempt zero is implicit");
+        let index = next.number as usize - 1;
+        ensure!(
+            index <= publication.attempts.len(),
+            "missing attempt predecessor"
+        );
+        let parent = if index == 0 {
+            DecryptionAttempt::initial(size)
+        } else {
+            publication.attempts[index - 1]
+        };
+        parent.validate_successor(size, removed, next)?;
+        if let Some(old) = publication.attempts.get(index) {
+            ensure!(*old == next, "conflicting confirmed decryption attempt");
+            return Ok(());
+        }
+        publication.attempts.push(next);
+        publication.live_attempt = live.cloned().map(|ec| (next.number, ec));
+        Ok(())
+    }
+
+    pub fn live_synchronized_attempt(&self, id: &E3id) -> Option<(u32, EventContext<Sequenced>)> {
+        self.0
+            .read()
+            .expect("canonical key lock")
+            .synchronized_outputs
+            .get(id)?
+            .live_attempt
+            .clone()
+    }
+
+    /// Once the opening is known, a rejected signature must not move the verification
+    /// barrier. Earlier rows and authenticated future attempts still need journal replay.
+    pub fn is_synchronized_candidate(
+        &self,
+        id: &E3id,
+        data: &e3_events::InterfoldEventData,
+    ) -> bool {
+        use e3_events::InterfoldEventData as Data;
+        let (plan, attempt) = {
+            let state = self.0.read().expect("canonical key lock");
+            let Some(p) = state.synchronized_outputs.get(id) else {
+                return true;
+            };
+            let Some(plan) = p.plan.get() else {
+                return true;
+            };
+            let Data::SynchronizedDecryptionMessage(message) = data else {
+                return plan.designated_mask().is_none();
+            };
+            if plan.designated_mask().is_none() {
+                return false;
+            }
+            let attempt = match message.vote.attempt {
+                0 => Some(plan.attempt()),
+                n => p.attempts.get(n as usize - 1).copied(),
+            };
+            (plan.clone(), attempt)
+        };
+        let Data::SynchronizedDecryptionMessage(message) = data else {
+            return false;
+        };
+        if let Some(attempt) = attempt {
+            return plan.for_attempt(attempt).authenticate_vote(message).is_ok();
+        }
+        plan.roster_signer(message.vote.party_id)
+            .is_ok_and(|owner| {
+                message
+                    .recover(plan.authority().context.registry, plan.scope())
+                    .is_ok_and(|signer| signer == owner)
+            })
+    }
+
     /// Journal locations are search hints, never verified inputs. One range per known E3.
     pub fn note_synchronized_candidate(&self, id: &E3id, seq: u64) {
         let mut keys = self.0.write().expect("canonical key lock");

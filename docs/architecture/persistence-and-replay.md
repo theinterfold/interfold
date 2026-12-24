@@ -38,6 +38,14 @@ authorization to resample. Never restore an older private store into an active E
 local history cannot be detected from an empty database alone. Terminal keyshare cleanup retires the
 private slots.
 
+A gap in confirmed attempt history retires local output authority and fails the pipeline before
+snapshot admission or domain delivery. The journal keeps that event and the queued suffix. Replay
+must establish the full chain of attempts. Do not skip a broken predecessor or reset allocations.
+Closing admission gives pending projections a shared five seconds before leaving unadmitted work for
+replay and reporting failure. Snapshot batches already opened retain delivery order. Shutdown itself
+opens no batch and can still reach subscribers after rejection; the overall deadline stays 60
+seconds, including flushes.
+
 Collectors pin verified journal sequences in `synchronized-v1` under plaintext recovery. Masked
 requests separate rows by attempt and pin the first complete attempt locally. Replay must reverify
 its pinned rows in journal order before applying later conflicts. A local verifier error defers that
@@ -322,10 +330,11 @@ adapters and fixture checkpoint hydration do not establish whole-node startup, n
 hard-crash durability.
 
 Shutdown's barrier covers delivery of persisted Shutdown to current subscribers, event flush, open
-snapshot drain, and backing-store flush. It does not own every detached task; process exit can
-cancel unowned work. Node deadline is 60 seconds (30-second fanout plus flush margin); swarm/Docker
-wait 65 before SIGKILL. Detached daemon launch confirms its control socket; dropping a launcher must
-not kill the daemon. Supervisors must exceed the node deadline, not merely equal it.
+snapshot drain, and backing-store flush. The node rechecks pipeline health after the flushes so a
+failure during signal-initiated shutdown still produces an unsuccessful exit. Process exit can
+cancel detached work outside the barrier. The node deadline is 60 seconds; swarm/Docker wait 65
+before SIGKILL. Detached daemon launch confirms its control socket; dropping a launcher must not
+kill the daemon. Supervisors must exceed the node deadline.
 
 Chain gateway fatal errors after startup trigger unsuccessful exit **after durability shutdown**.
 Head-read heartbeats under `<data>/ingestion/` fail health at >120 seconds age or no head/cursor

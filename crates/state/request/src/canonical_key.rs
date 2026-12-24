@@ -15,13 +15,11 @@ use std::{
 
 mod synchronized;
 pub use synchronized::{SynchronizedDkgAuthority, SynchronizedDkgSelection};
-mod attempts;
-mod synchronized_output;
-pub use attempts::DecryptionAttempt;
 mod delivery;
+mod synchronized_output;
 pub use delivery::{AttemptDelivery, FailoverTiming};
 pub use e3_zk_config::synchronized::verifier::SynchronizedChildPins;
-pub use synchronized_output::SynchronizedDecryptionPlan;
+pub use synchronized_output::{DecryptionAttempt, SynchronizedDecryptionPlan};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CanonicalDkgAnchors {

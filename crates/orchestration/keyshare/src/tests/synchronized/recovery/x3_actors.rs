@@ -378,7 +378,7 @@ async fn decrypt_sum(
     let mut bundles = Vec::new();
     let opening_start = Instant::now();
     let masked = plan.designated_mask().is_some();
-    if masked {
+    let delivery = if masked {
         // This fixture shares a projection. Deliver each signed header to it and independently
         // journal the same messages for the plaintext collector's own verification.
         let mut delivery = AttemptDelivery::default();
@@ -399,21 +399,31 @@ async fn decrypt_sum(
             keys.note_synchronized_candidate(id, received.await?.seq());
         }
         ensure!(delivery.commitments_complete(&plan));
-        keys.record_synchronized_delivery(&plan, delivery);
         timings.record("Collect signed share commitments", opening_start.elapsed());
+        Some(delivery)
+    } else {
+        None
+    };
+    let ty = if masked {
+        EventType::SynchronizedDecryptionMessage
+    } else {
+        EventType::DecryptionshareCreated
+    };
+    // The last header can wake every owner immediately. Subscribe before releasing it.
+    let releases: Vec<_> = plan
+        .designated()
+        .iter()
+        .map(|&owner| nodes[owner as usize].bus.wait_for(ty))
+        .collect();
+    if let Some(delivery) = delivery {
+        keys.record_synchronized_delivery(&plan, delivery);
     }
-    for &owner in plan.designated() {
+    for (&owner, signed) in plan.designated().iter().zip(releases) {
         let node = &nodes[owner as usize];
-        let ty = if masked {
-            EventType::SynchronizedDecryptionMessage
-        } else {
-            EventType::DecryptionshareCreated
-        };
-        let signed = node.bus.wait_for(ty);
         if !masked {
             node.actor.send(opening.clone()).await?;
+            node.actor.send(DriveDefinition).await??;
         }
-        node.actor.send(DriveDefinition).await??;
         let event = actix::clock::timeout(C6_WAIT, signed)
             .await
             .with_context(|| format!("owner {owner} emitted no C6 within {C6_WAIT:?}"))?

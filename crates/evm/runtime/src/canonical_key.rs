@@ -13,11 +13,12 @@ use e3_data_availability::public_key::MAX_PUBLIC_KEY_BYTES;
 use e3_events::{
     prelude::*, AggregateId, BusHandle, CommitteePublished, CorrelationId, E3Requested, E3id,
     EventSource, EventStoreQueryBy, EventStoreQueryResponse, InterfoldEvent, InterfoldEventData,
-    PublicKeyAggregated, SeqAgg, SubscribePreFanout,
+    PublicKeyAggregated, SeqAgg,
 };
 use e3_request::canonical_key::{CanonicalDkgAnchors, CanonicalPublicKey, CanonicalPublicKeys};
 use e3_utils::{actix::channel, ArcBytes};
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, OnceLock};
 
 use crate::{actors::data_availability::KeyAssembly, ICiphernodeRegistry};
 
@@ -30,6 +31,7 @@ type Candidate = (E3id, String, [u8; 32]);
 
 pub struct CanonicalKeyProjection {
     bus: Option<BusHandle>,
+    rejection: Arc<OnceLock<String>>,
     keys: CanonicalPublicKeys,
     interfold_addresses: HashMap<u64, Address>,
     requests: HashMap<E3id, E3Requested>,
@@ -48,6 +50,7 @@ impl CanonicalKeyProjection {
     pub fn new(keys: CanonicalPublicKeys, interfold_addresses: HashMap<u64, Address>) -> Self {
         Self {
             bus: None,
+            rejection: Arc::default(),
             keys,
             interfold_addresses,
             requests: HashMap::new(),
@@ -108,10 +111,9 @@ impl CanonicalKeyProjection {
 
     pub async fn attach(mut self, bus: &BusHandle) -> Result<()> {
         self.bus = Some(bus.clone());
-        bus.event_bus()
-            .send(SubscribePreFanout::new(self.start().recipient()))
-            .await?;
-        Ok(())
+        let rejection = self.rejection.clone();
+        bus.subscribe_projection(self.start().recipient(), rejection)
+            .await
     }
 
     /// Terminal chain observations remain authoritative when snapshot cursors skip their replay.
@@ -150,6 +152,9 @@ impl CanonicalKeyProjection {
         event: &InterfoldEvent,
         io: &mut Option<early_shares::SpillIo>,
     ) -> Result<()> {
+        if self.rejection.get().is_some() {
+            return Ok(());
+        }
         // Only the configured chain ingestion pipeline can establish authority. Its EVM events
         // have already passed the chain's confirmation policy and watched-contract filter.
         let chain_fact = event.source() == EventSource::Evm && event.block().is_some();
@@ -215,7 +220,9 @@ impl CanonicalKeyProjection {
                 if self.synchronized_request(id)
                     || (!self.requests.contains_key(id) && self.hydrating_contexts.contains(id))
                 {
-                    self.keys.note_synchronized_candidate(id, event.seq());
+                    if self.keys.is_synchronized_candidate(id, event.get_data()) {
+                        self.keys.note_synchronized_candidate(id, event.seq());
+                    }
                 } else if !self.requests.contains_key(id)
                     && self.interfold_addresses.contains_key(&id.chain_id())
                 {
@@ -344,7 +351,9 @@ impl CanonicalKeyProjection {
                         if let Some(id) = &log.e3_id {
                             self.keys.retire_synchronized_output(id);
                         }
-                        bus.fail_event_pipeline(format!("canonical key projection: {error:#}"));
+                        let reason = format!("canonical key projection: {error:#}");
+                        let _ = self.rejection.set(reason.clone());
+                        bus.fail_event_pipeline(reason);
                     }
                     return Err(error);
                 }
