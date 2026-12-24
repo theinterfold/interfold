@@ -96,6 +96,44 @@ impl PublicKeyAggregator {
             return Ok(());
         };
 
+        // Correlations identify process-local workers: a restarted node dispatches again. A
+        // promotion in the same process resumes through here too, and its live correlations
+        // belong to jobs that still run, so only the first resume of a process clears them.
+        if self.is_lbfv() && !self.lbfv_correlations_hydrated {
+            if let Some(mut aggregation) = self.lbfv_aggregation_state()? {
+                aggregation.clear_process_correlations();
+                self.set_lbfv_aggregation(aggregation, &effects_context)?;
+            }
+            if matches!(
+                state,
+                PublicKeyAggregatorState::GeneratingC5Proof {
+                    nodes_fold_step_correlation: Some(_),
+                    ..
+                } | PublicKeyAggregatorState::GeneratingC5Proof {
+                    dkg_aggregation_correlation: Some(_),
+                    ..
+                }
+            ) {
+                self.state.try_mutate(&effects_context, |mut state| {
+                    if let PublicKeyAggregatorState::GeneratingC5Proof {
+                        dkg_aggregation_correlation,
+                        nodes_fold_step_correlation,
+                        ..
+                    } = &mut state
+                    {
+                        *dkg_aggregation_correlation = None;
+                        *nodes_fold_step_correlation = None;
+                    }
+                    Ok(state)
+                })?;
+                state = self
+                    .state
+                    .get()
+                    .ok_or_else(|| anyhow::anyhow!("public-key aggregation state disappeared"))?;
+            }
+            self.lbfv_correlations_hydrated = true;
+        }
+
         if matches!(state, PublicKeyAggregatorState::Collecting { .. }) {
             if let Some(selected) = recovery.selected_roster.as_ref() {
                 self.state.try_mutate(&effects_context, |state| {
@@ -114,6 +152,11 @@ impl PublicKeyAggregator {
         // writer skips a commitment that is already on chain and sends every chunk again.
         // `CommitteePublished` clears the saved publication.
         if matches!(state, PublicKeyAggregatorState::Complete { .. }) {
+            // The l-BFV path sends its saved publication intent again; it does nothing when
+            // there is none.
+            if self.is_lbfv() {
+                return self.try_publish_complete();
+            }
             if let Some(publication) = recovery.pending_publication {
                 self.bus
                     .publish(publication, recovery.last_ec.unwrap_or(effects_context))?;
@@ -148,22 +191,26 @@ impl PublicKeyAggregator {
                 let causal_context = last_ec.unwrap_or_else(|| effects_context.clone());
 
                 // Correlations identify process-local workers. A hydrated actor must create new
-                // jobs instead of waiting for responses from workers that no longer exist.
-                self.state.try_mutate(&effects_context, |mut state| {
-                    if let PublicKeyAggregatorState::GeneratingC5Proof {
-                        dkg_aggregation_correlation,
-                        nodes_fold_step_correlation,
-                        ..
-                    } = &mut state
-                    {
-                        *dkg_aggregation_correlation = None;
-                        *nodes_fold_step_correlation = None;
-                    }
-                    Ok(state)
-                })?;
+                // jobs instead of waiting for responses from workers that no longer exist. The
+                // l-BFV path cleared them above, when it hydrated.
+                if !self.is_lbfv() {
+                    self.state.try_mutate(&effects_context, |mut state| {
+                        if let PublicKeyAggregatorState::GeneratingC5Proof {
+                            dkg_aggregation_correlation,
+                            nodes_fold_step_correlation,
+                            ..
+                        } = &mut state
+                        {
+                            *dkg_aggregation_correlation = None;
+                            *nodes_fold_step_correlation = None;
+                        }
+                        Ok(state)
+                    })?;
+                }
 
                 let replayed_c5_proof = self.take_replayed_c5_proof(&keyshare_bytes);
-                if c5_proof_pending.is_none() {
+                // The l-BFV path proves no C5.
+                if c5_proof_pending.is_none() && !self.is_lbfv() {
                     if let Some(c5_proof) = replayed_c5_proof {
                         self.replayed_c5_proof = Some(c5_proof);
                         self.publish_aggregation_resumed(effects_context)?;
@@ -187,6 +234,19 @@ impl PublicKeyAggregator {
                     }
                 }
 
+                if self.is_lbfv() {
+                    self.try_dispatch_lbfv_aggregation_rows(&causal_context)?;
+                    self.try_dispatch_lbfv_aggregation_fold(&causal_context)?;
+                    let fold_complete = self.lbfv_aggregation_state()?.is_some_and(|state| {
+                        state.row_count().is_ok_and(|row_count| {
+                            state.aggregation_fold_completed_rows == row_count as u32
+                                && state.aggregation_fold_proof.is_some()
+                        })
+                    });
+                    if fold_complete {
+                        self.persist_operational_lbfv_rlk(&causal_context)?;
+                    }
+                }
                 self.try_dispatch_nodes_fold_step(&causal_context)?;
                 self.try_publish_complete()
             }
@@ -210,7 +270,10 @@ impl PublicKeyAggregator {
     /// snapshot past the result's own event. `EffectsEnabled` belongs to aggregate zero, and the
     /// committee filter releases replayed keyshares with their logged contexts, so a fresh event
     /// of this E3's chain carries the writes that apply the result.
-    fn publish_aggregation_resumed(&self, cause: EventContext<Sequenced>) -> Result<()> {
+    pub(in crate::actors::publickey_aggregator) fn publish_aggregation_resumed(
+        &self,
+        cause: EventContext<Sequenced>,
+    ) -> Result<()> {
         self.bus.publish(
             AggregationResumed {
                 e3_id: self.e3_id.clone(),
@@ -237,6 +300,13 @@ impl PublicKeyAggregator {
         match self.state.get() {
             Some(PublicKeyAggregatorState::VerifyingC1 { .. }) if self.holds_c1_verification() => {
                 self.continue_c1_verification(ec)
+            }
+            // The redrive tick has no event of its own. It asks for this resume so that the phase
+            // write of a saved final proof lands under a fresh context.
+            Some(PublicKeyAggregatorState::GeneratingC5Proof { .. })
+                if self.is_lbfv() && !self.key_published =>
+            {
+                self.try_publish_lbfv_complete(Some(&ec))
             }
             Some(PublicKeyAggregatorState::GeneratingC5Proof { keyshare_bytes, .. }) => {
                 let Some(c5_proof) = self.take_replayed_c5_proof(&keyshare_bytes) else {
