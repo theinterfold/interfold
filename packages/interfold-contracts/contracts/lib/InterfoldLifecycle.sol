@@ -889,13 +889,19 @@ library InterfoldLifecycle {
         return true;
     }
 
+    // Both getters are optional on other verifier routes.
+    function _probeVerifier(
+        address verifier,
+        bytes4 selector
+    ) private view returns (bool, bytes memory) {
+        return verifier.staticcall(abi.encodeWithSelector(selector));
+    }
+
     // A synchronized wrapper must never occupy an SS default, even if its H/T matches.
     function _rejectSynchronizedDefault(address verifier) private view {
-        (bool ok, bytes memory result) = verifier.staticcall(
-            abi.encodeCall(
-                ISynchronizedDkgPublicationVerifier.CRYPTO_CONFIG_ID,
-                ()
-            )
+        (bool ok, bytes memory result) = _probeVerifier(
+            verifier,
+            ISynchronizedDkgPublicationVerifier.CRYPTO_CONFIG_ID.selector
         );
         if (
             ok &&
@@ -924,14 +930,16 @@ library InterfoldLifecycle {
             wrapper.C7_KEY_HASH() != c7
         ) revert IInterfold.UnsupportedCryptoConfig();
         // Even attempt zero needs the frozen timing before owners can commit.
-        if (h > t + 1) requiredWindow = _validateAttemptTiming(verifier);
+        if (h > uint256(t) + 1)
+            requiredWindow = _validateAttemptTiming(verifier);
     }
 
     function _validateAttemptTiming(
         address verifier
     ) private view returns (uint256) {
-        (bool ok, bytes memory result) = verifier.staticcall(
-            abi.encodeCall(ISynchronizedAttemptTiming.attemptTiming, ())
+        (bool ok, bytes memory result) = _probeVerifier(
+            verifier,
+            ISynchronizedAttemptTiming.attemptTiming.selector
         );
         if (!ok || result.length != 5 * 32)
             revert IInterfold.UnsupportedCryptoConfig();
@@ -950,11 +958,8 @@ library InterfoldLifecycle {
             readyTtl < 3 ||
             completionReserve == 0
         ) revert IInterfold.UnsupportedCryptoConfig();
-        return
-            2 *
-            (uint256(commitmentWindow) + proofWindow) +
-            completionReserve +
-            3;
+        uint256 attemptWindow = uint256(commitmentWindow) + proofWindow;
+        return attemptWindow + attemptWindow + completionReserve + 3;
     }
 
     /// @notice Checks the request input window and total duration.

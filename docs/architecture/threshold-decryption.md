@@ -218,11 +218,13 @@ catch-up and the delay until actors next check for work. A persistent local veri
 defer READY until the overall deadline; it does not establish that the sender supplied a bad proof.
 
 The
-[Small Anvil cases](../../crates/orchestration/keyshare/src/tests/synchronized/recovery/failover.rs)
+[Small Anvil cases](../../crates/orchestration/keyshare/src/tests/synchronized/recovery/decryption.rs)
 exercise commitment and proof timeouts below admission. The actors share a projection and receive
 decoded receipts from a local chain. Separate Small and Medium collector journals exercise selective
-delivery, repair and late parent completion. Neither fixture establishes distributed delivery,
-confirmation depth or production timing. Those checks belong to
+delivery, repair and late parent completion. Run these four long cases separately from Minimum with
+`BENCHMARK_MODE=sync-x3-insecure-64 pnpm rust:test:sync-dkg:failover` after
+[fixture preparation](../../crates/orchestration/keyshare/README.md#tests). Neither fixture
+establishes distributed delivery, confirmation depth or production timing. Those checks belong to
 [#2621](https://github.com/theinterfold/interfold/issues/2621).
 
 The [review assumptions](proof-statements.md#synchronized-prf-and-experimental-c6) require a single
