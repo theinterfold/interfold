@@ -2,7 +2,7 @@
 
 //! Public contribution admission and reconstruction from exactly the admitted polynomial openings.
 use super::{
-    decryption::{prove_decryption, verify_decryption, ExpectedDecryption},
+    decryption::{prove_decryption, verify_decryption_for_set, ExpectedDecryption},
     provenance::prove,
 };
 use crate::ZkProver;
@@ -190,7 +190,6 @@ pub fn verify_saved_result(
         .collect();
     let a = plan.authority();
     let expected = ExpectedDecryption {
-        designated_mask: plan.designated_mask(),
         setup: plan.setup_binding(),
         domain: plan.domain(),
         ciphertext_commitment: plan.ciphertext_commitment(),
@@ -199,10 +198,11 @@ pub fn verify_saved_result(
         key_bundles: &a.key_bundle_commits,
         message: &message,
     };
-    verify_decryption(
+    verify_decryption_for_set(
         prover,
         &Configs::for_profile(plan.profile(), plan.committee())?,
         &expected,
+        plan.designated_mask(),
         proof,
         job,
     )
@@ -282,7 +282,6 @@ pub fn reconstruct(
     )?;
     let outer = prove_decryption(prover, &cfg, &proofs, &c7, job)?;
     let expected = ExpectedDecryption {
-        designated_mask: plan.designated_mask(),
         setup: plan.setup_binding(),
         domain: plan.domain(),
         ciphertext_commitment: plan.ciphertext_commitment(),
@@ -292,7 +291,7 @@ pub fn reconstruct(
         message,
     };
     ensure!(
-        verify_decryption(prover, &cfg, &expected, &outer, job)?,
+        verify_decryption_for_set(prover, &cfg, &expected, plan.designated_mask(), &outer, job)?,
         "final proof failed local verification"
     );
     Ok(PlaintextAggregated {

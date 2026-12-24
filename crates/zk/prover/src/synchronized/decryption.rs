@@ -32,7 +32,6 @@ pub struct ExpectedDecryption<'a> {
     pub ciphertext_commitment: Field,
     /// All three DKG columns are in published H order, not indexed by committee ID.
     pub roster: &'a [u32],
-    pub designated_mask: Option<u64>,
     pub sk_commitments: &'a [Field],
     pub key_bundles: &'a [Field],
     pub message: &'a [u64],
@@ -117,11 +116,23 @@ pub fn prove_decryption(
     )
 }
 
-/// Reject a wrong statement or invalid proof; propagate local key, I/O and verifier errors.
+/// Verify a fixed-set statement. A masked proof requires the confirmed plan's explicit mask.
 pub fn verify_decryption(
     prover: &ZkProver,
     config: &Configs,
     expected: &ExpectedDecryption<'_>,
+    proof: &Proof,
+    job: &str,
+) -> Result<bool> {
+    verify_decryption_for_set(prover, config, expected, None, proof, job)
+}
+
+/// Reject a wrong statement or invalid proof; propagate local key, I/O and verifier errors.
+pub(super) fn verify_decryption_for_set(
+    prover: &ZkProver,
+    config: &Configs,
+    expected: &ExpectedDecryption<'_>,
+    designated_mask: Option<u64>,
     proof: &Proof,
     job: &str,
 ) -> Result<bool> {
@@ -149,7 +160,7 @@ pub fn verify_decryption(
         || rows[0].binding() != Some(expected.setup)
         || rows[0].decryption_domain() != Some(expected.domain)
         || rows[0].dealers().as_deref() != Some(expected.roster)
-        || rows[0].designated_mask() != expected.designated_mask
+        || rows[0].designated_mask() != designated_mask
         || rows[0].ciphertext_commitment() != Some(expected.ciphertext_commitment)
     {
         return Ok(false);
