@@ -396,11 +396,16 @@ A reserve may send its signed C1 contribution and dealer join only once. The col
 authenticated candidates by full-N slot, even after the initial plan completes. Only the new plan's
 H can enter its proofs, after rechecking the native commitments and C2 provenance.
 
-Two missing inputs can still stall publication until the original cutoff with reserves unused.
-Recipient proofs need every selected dealer join. A missing join can leave the node without a local
-recipient proof and therefore without a publication record that reports progress for this roster. C5
-needs every selected `KeyshareCreated`, even when all recipients and consents have arrived. Neither
-omission by itself supplies local evidence for removal.
+Recipient proofs require every selected dealer's join. A missing join alone cannot justify removal.
+It can prevent a signer from producing its own proof and recording progress for the current roster.
+After grace, if the C4 delivery checks identify no missing member, a signer can approve removing a
+recipient whose proof is absent from the signer's flushed publication record for the current parent.
+Without that record the signer cannot infer a missing recipient. The recipient may be waiting for
+another dealer's join, so removal does not establish fault.
+
+C5 still needs every selected `KeyshareCreated`, even after all recipient proofs and consents
+arrive. A missing `KeyshareCreated` alone cannot justify removal. Either missing input can stall
+publication until the original cutoff with reserves unused.
 
 A new H requires fresh C4 and recipient proofs, summed SK and directed-key bundle commitments,
 dealer batch, C5, publication proof and every H consent. Equal C4 verdicts from different dispatches
