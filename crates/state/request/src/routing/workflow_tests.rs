@@ -29,6 +29,52 @@ fn from_data(data: impl Into<InterfoldEventData>) -> InterfoldEvent {
 }
 
 #[test]
+fn c4_wakes_only_an_existing_request_from_mined_chain_history() {
+    use e3_events::{EventConstructorWithTimestamp, EvmLogObserved, Unsequenced};
+    let id = e3id();
+    let route = |source, block, admitted, done| {
+        let event = InterfoldEvent::<Unsequenced>::new_with_timestamp(
+            EvmLogObserved {
+                chain_id: 1,
+                contract: "wrapper".into(),
+                event_name: "C4RosterAccepted".into(),
+                e3_id: Some(id.clone()),
+                signature: None,
+                topics: vec![],
+                known: true,
+                data: e3_utils::ArcBytes::from_bytes(&[]),
+            }
+            .into(),
+            None,
+            1,
+            block,
+            source,
+        )
+        .into_sequenced(1);
+        RequestRouter::route_with_context(&event, &done, admitted)
+    };
+    for (source, block, admitted, done) in [
+        (EventSource::Net, Some(3), true, HashSet::new()),
+        (EventSource::Local, Some(3), true, HashSet::new()),
+        (EventSource::Evm, None, true, HashSet::new()),
+        (EventSource::Evm, Some(3), false, HashSet::new()),
+        (EventSource::Evm, Some(3), true, HashSet::from([id.clone()])),
+    ] {
+        assert_eq!(
+            route(source, block, admitted, done),
+            RoutingDecision::Ignore
+        );
+    }
+    assert_eq!(
+        route(EventSource::Evm, Some(3), true, HashSet::new()),
+        RoutingDecision::Process {
+            e3_id: id,
+            post_forward: PostForward::None
+        }
+    );
+}
+
+#[test]
 fn shutdown_broadcasts() {
     let msg = from_data(Shutdown);
     assert_eq!(

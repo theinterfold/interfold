@@ -5,6 +5,87 @@
 use super::*;
 
 impl ThresholdKeyshare {
+    // A reserve can finish its recipient calculation while local C1/C3 events are
+    // still queued. Only fill an empty slot of its original plan. C2 was required
+    // to start the calculation and must never change under the fixed roster.
+    fn retain_reserve_proof(
+        &mut self,
+        state: &ThresholdKeyshareState,
+        ec: &EventContext<Sequenced>,
+        signed: SignedProofPayload,
+    ) -> Result<()> {
+        if ec.source() != e3_events::EventSource::Local
+            || self.ended
+            || self.synchronized_dkg_published(&state.e3_id)
+            || state
+                .honest_parties
+                .as_ref()
+                .is_none_or(|h| h.contains(&state.party_id))
+        {
+            return Ok(());
+        }
+        let pending = self
+            .recovery_payloads
+            .pending()
+            .context("missing reserve plan")?;
+        self.state.try_mutate(ec, |mut s| {
+            let (c1, c2, c3) = match &mut s.state {
+                KeyshareState::AggregatingDecryptionKey(a) => (
+                    &mut a.signed_pk_generation_proof,
+                    &a.signed_sk_share_computation_proof,
+                    &mut a.signed_sk_share_encryption_proofs,
+                ),
+                KeyshareState::ReadyForDecryption(r) => (
+                    &mut r.signed_pk_generation_proof,
+                    &r.signed_sk_share_computation_proof,
+                    &mut r.signed_sk_share_encryption_proofs,
+                ),
+                _ => return Ok(s),
+            };
+            let seq = match signed.payload.proof_type {
+                ProofType::C1PkGeneration if c1.is_none() => 1,
+                ProofType::C3aSkShareEncryption
+                    if c3.len() < pending.sk_share_encryption_requests.len()
+                        && !c3.contains(&signed) =>
+                {
+                    // DealerPlan uses one-based slots: C1, C2, then C3 in recipient/CRT order.
+                    c3.len() + 3
+                }
+                _ => return Ok(s),
+            };
+            anyhow::ensure!(
+                signed.payload.e3_id == s.e3_id
+                    && signed.recover_address()? == self.signer.address(),
+                "wrong reserve proof signer or request"
+            );
+            let leaf = |seq, row: &SignedProofPayload| {
+                (
+                    seq,
+                    e3_events::DKGInnerProofReady {
+                        e3_id: s.e3_id.clone(),
+                        party_id: s.party_id,
+                        seq,
+                        proof: row.payload.proof.clone(),
+                    },
+                )
+            };
+            let rows = [
+                leaf(2, c2.as_ref().context("missing reserve C2")?),
+                leaf(seq, &signed),
+            ]
+            .into();
+            // Validate the retained C2 commitment and native recipient before consuming a slot.
+            e3_zk_prover::synchronized::dealer::DealerPlan::from_pending(pending)?
+                .request(&s.e3_id, &rows)?;
+            if seq == 1 {
+                *c1 = Some(signed);
+            } else {
+                c3.push(signed);
+            }
+            Ok(s)
+        })
+    }
+
     /// Store the signed C1 proof in workflow state.
     pub fn handle_pk_generation_proof_signed(
         &mut self,
@@ -15,6 +96,14 @@ impl ThresholdKeyshare {
 
         // Only accept proof for our own party
         if msg.party_id != state.party_id {
+            return Ok(());
+        }
+        if state.dkg_roster_fixed && self.canonical_keys.uses_c4_rounds(&state.e3_id) {
+            if msg.e3_id == state.e3_id
+                && msg.signed_proof.payload.proof_type == ProofType::C1PkGeneration
+            {
+                self.retain_reserve_proof(&state, &ec, msg.signed_proof)?;
+            }
             return Ok(());
         }
         if self.params_profile.protocol() == e3_fhe_params::BfvDecryptionProtocol::Synchronized {
@@ -62,6 +151,14 @@ impl ThresholdKeyshare {
         let state = self.state.try_get()?;
 
         if msg.party_id != state.party_id {
+            return Ok(());
+        }
+        if state.dkg_roster_fixed && self.canonical_keys.uses_c4_rounds(&state.e3_id) {
+            if msg.e3_id == state.e3_id
+                && msg.signed_proof.payload.proof_type == ProofType::C3aSkShareEncryption
+            {
+                self.retain_reserve_proof(&state, &ec, msg.signed_proof)?;
+            }
             return Ok(());
         }
 

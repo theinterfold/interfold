@@ -211,6 +211,7 @@ impl NodeProofAggregator {
                 if matches!(self.recipient_phase(&id), RecipientPhase::Retired) {
                     self.retire_recipient(&id, ctx);
                 } else {
+                    self.reconcile_c4(&id);
                     self.persist_recipient(&id, ctx);
                 }
             }
@@ -322,8 +323,60 @@ impl NodeProofAggregator {
         }
     }
 
+    fn reconcile_c4(&mut self, id: &E3id) {
+        let Some(round) = self.canonical_keys.c4_round(id) else {
+            return;
+        };
+        let Some(record) = self.recipient.records.get_mut(id) else {
+            return;
+        };
+        // Even a provisional C4 leaf received before its native plan occupies the same slot
+        // in every round. A stale leaf must not block an early replacement.
+        let previous = record.leaves.len();
+        record.leaves.retain(|_, leaf| {
+            if leaf.proof.circuit != CircuitName::DkgShareDecryption {
+                return true;
+            }
+            self.canonical_keys
+                .synchronized_selection(id)
+                .and_then(|s| Configs::for_profile(s.params_profile, s.committee_size).ok())
+                .and_then(|config| {
+                    PublicSignals::decode(&config, leaf.proof.circuit, &leaf.proof.public_signals)
+                        .ok()
+                })
+                .and_then(|public| public.dealers())
+                .is_some_and(|ids| round.matches(&ids))
+        });
+        if record.leaves.len() != previous {
+            self.recipient.unflushed.insert(id.clone());
+        }
+        if record
+            .plan
+            .as_ref()
+            .is_some_and(|p| !round.matches(&p.inputs.dealers))
+        {
+            // The new local plan revalidates the retained C0, C2 and dealer joins.
+            record.plan = None;
+            record.completed = None;
+            self.recipient.in_flight.remove(id);
+            self.recipient.invalid_work.remove(id);
+            self.recipient.failed_work.remove(id);
+            self.recipient.repairs.remove(id);
+            self.recipient.repair_counts.remove(id);
+            self.recipient.published.remove(id);
+            self.recipient.local_published.remove(id);
+            self.recipient.unflushed.insert(id.clone());
+        }
+    }
+
     fn validate_recipient_authority(&self, plan: &RecipientPlan) -> Result<()> {
         let input = &plan.inputs;
+        self.check_c4_controller(&input.e3_id, input.context.setup.interfold_address)?;
+        ensure!(
+            self.canonical_keys
+                .accepts_c4_roster(&input.e3_id, &input.dealers),
+            "recipient plan differs from confirmed C4"
+        );
         self.validate_synchronized_authority(
             &input.e3_id,
             input.params_profile,
@@ -332,11 +385,23 @@ impl NodeProofAggregator {
         )
     }
 
+    // Reserve slots outlive the local plan. Check the deployment even while a slot is
+    // outside H, when the native C2 anchors for that dealer are not available yet.
+    fn check_c4_controller(&self, id: &E3id, controller: Address) -> Result<()> {
+        ensure!(
+            !self.canonical_keys.uses_c4_rounds(id)
+                || self.dealer.controllers.get(&id.chain_id()) == Some(&controller),
+            "C4 input differs from the configured Interfold controller"
+        );
+        Ok(())
+    }
+
     fn authenticate_dealer(&self, message: &SynchronizedDkgProofPublished) -> Result<()> {
         ensure!(
             message.role == SynchronizedDkgProofRole::Dealer,
             "not a dealer join"
         );
+        self.check_c4_controller(&message.e3_id, message.context.setup.interfold_address)?;
         let meta = self
             .dealer
             .metadata
@@ -395,12 +460,20 @@ impl NodeProofAggregator {
             peer || ec.source() == EventSource::Local,
             "recipient intent/result must be local"
         );
-        if self
-            .recipient
-            .records
-            .get(&id)
-            .is_some_and(|r| r.completed.is_some())
-        {
+        self.reconcile_c4(&id);
+        let reserves =
+            matches!(phase, RecipientPhase::Collecting) && self.canonical_keys.uses_c4_rounds(&id);
+        // A reserve may send its only dealer join after the parent join has finished.
+        // Keep it outside the active proof and repair slots until a new plan checks its C2.
+        let current = self.recipient.records.get(&id);
+        let reserve = reserves
+            && matches!(data,
+                InterfoldEventData::SynchronizedDkgProofPublished(message)
+                    if message.role == SynchronizedDkgProofRole::Dealer && current
+                        .and_then(|r| r.plan.as_ref())
+                        .is_some_and(|p| !p.inputs.dealers.contains(&message.context.party_id))
+            );
+        if !reserve && current.is_some_and(|r| r.completed.is_some()) {
             return Ok(false);
         }
         match data {
@@ -420,9 +493,12 @@ impl NodeProofAggregator {
                     return Ok(false);
                 }
                 // Early rows have authorship but no authority to choose the native setup/roster.
-                record
-                    .dealers
-                    .retain(|_, dealer| plan.validate_dealer(dealer).is_ok());
+                record.dealers.retain(|slot, dealer| {
+                    (reserves
+                        && !plan.inputs.dealers.contains(slot)
+                        && dealer.context.setup == plan.inputs.context.setup)
+                        || plan.validate_dealer(dealer).is_ok()
+                });
                 record
                     .leaves
                     .retain(|_, leaf| plan.validate_leaf(leaf).is_ok());
@@ -439,6 +515,12 @@ impl NodeProofAggregator {
                     .records
                     .entry(id.clone())
                     .or_insert_with(|| RecipientRecord::new(ec.clone()));
+                if reserve {
+                    let old = record
+                        .dealers
+                        .insert(message.context.party_id, message.clone());
+                    return Ok(old.as_ref() != Some(message));
+                }
                 if let Some(plan) = &record.plan {
                     plan.validate_dealer(message)?;
                 }
@@ -516,6 +598,14 @@ impl NodeProofAggregator {
                 ensure!(leaf.seq == seq, "wrong recipient leaf slot");
                 let public =
                     PublicSignals::decode(&config, leaf.proof.circuit, &leaf.proof.public_signals)?;
+                if leaf.proof.circuit == CircuitName::DkgShareDecryption {
+                    ensure!(
+                        public
+                            .dealers()
+                            .is_some_and(|ids| self.canonical_keys.accepts_c4_roster(&id, &ids)),
+                        "superseded C4 leaf"
+                    );
+                }
                 if leaf.proof.circuit != CircuitName::PkBfv {
                     ensure!(
                         public.party_id().map(u64::from) == Some(leaf.party_id),
@@ -876,6 +966,12 @@ impl NodeProofAggregator {
         let Some(plan) = &record.plan else {
             return Ok(());
         };
+        if !self
+            .canonical_keys
+            .accepts_c4_roster(id, &plan.inputs.dealers)
+        {
+            return Ok(());
+        }
         if let Some(output) = &record.completed {
             if let RecipientPhase::Published(key) = phase {
                 if !self.recipient.local_published.contains(id)

@@ -98,13 +98,14 @@ canonical-key projection, including retained history before snapshot cursors. Th
 separately from SS anchors; it permits DKG byte validation, not decryption-domain repair or profile
 admission.
 
-Keyshare retains the exact native PK shares from the authenticated fixed C4 dealer batch before
-retiring encrypted transport. The consent boundary independently aggregates those bytes and checks
-each selected threshold-PK commitment against the locally admitted recipient result. Its read-only
-#2050 handoff joins the recipient's setup to confirmed batch/threshold-key authority and checked PK
-bytes, reopens its sealed keys and checks their bundle. An outside-H recipient uses its own verified
-setup for the same batch; it does not acquire an H publication-consent slot. A setup DTO alone is
-not a proof verdict: callers must admit the local worker source/correlation and cryptographic result
+Keyshare retains the exact native PK shares from the authenticated C4 dealer batch. The fixed route
+can then retire encrypted transport; the [reserve route](#pre-publication-c4-reserves) still needs
+it for replanning. The consent boundary independently aggregates those bytes and checks each
+selected threshold-PK commitment against the locally admitted recipient result. Its read-only #2050
+handoff joins the recipient's setup to confirmed batch/threshold-key authority and checked PK bytes,
+reopens its sealed keys and checks their bundle. An outside-H recipient uses its own verified setup
+for the same batch; it does not acquire an H publication-consent slot. A setup DTO alone is not a
+proof verdict: callers must admit the local worker source/correlation and cryptographic result
 before either helper.
 
 In the synchronized path, `KeyPublished` ends dealer, publication and consent work. A local
@@ -213,10 +214,9 @@ worker redrive, including on standbys. Storage retry revalidates that snapshot w
 unrelated in-flight correlations. Readiness and effects stay fenced until flush acknowledgment;
 canonical publication/termination cancels both retry owners.
 
-This publication route does not yet retire directly on `CommitteeMemberExpelled`. The registry still
-requires every fixed-H signer to be active, so expulsion cannot authorize a partial-H publication or
-a replacement roster; local proof work may continue until terminal lifecycle delivery. Direct
-expulsion retirement remains an activation prerequisite.
+The registry requires every H signer to be active. On the fixed route, expulsion can strand the
+request. On the reserve route, it can trigger a full replacement. Local proof work can outlive
+expulsion on either route; direct retirement remains an activation prerequisite.
 
 Secure Minimum also has an unresolved stall **before** key publication. In
 [staging request `…6244`](https://github.com/theinterfold/interfold/issues/2461#issuecomment-7318686595),
@@ -233,7 +233,7 @@ saved intents remain untouched. An unexpectedly closed store stops setup attempt
 without labeling saved data corrupt; known shutdown starts no new attempts or repair diagnostics.
 See [keyshare recovery guidance](../../crates/orchestration/keyshare/README.md#runtime-integration).
 A rejected new candidate does not block a later corrected candidate. Effects remain withheld until a
-flush succeeds, and consent publication is guarded once per boot.
+flush succeeds, and consent publication is guarded once per roster per boot.
 
 | Boundary                                             | Requirement and reason                                                                                                                                                                                                                                                             |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -288,10 +288,10 @@ acknowledged, before publication. The intended commit-before-dispatch property i
 
 ## One H-roster, with bounded failover
 
-The active aggregator is the lowest eligible runtime party ID after expulsions, proof-fault
-exclusions, and the current phase's unresponsive set. It selects H mutually ready dealers whose
-signed Ready reports identify the same contributions. This reuses sortition's aggregator; there is
-no second election.
+On the admitted SS route, the active aggregator is the lowest eligible runtime party ID after
+expulsions, proof-fault exclusions, and the current phase's unresponsive set. It selects H mutually
+ready dealers whose signed Ready reports identify the same contributions. This reuses sortition's
+aggregator; there is no second election.
 
 Receivers retain one authenticated roster per proposer and accept only a proposer no later than
 their current active party ID. The proposer must have a matching Ready report, local Ready must
@@ -322,6 +322,113 @@ acceptance; the E3 can fail with other nodes still online. Before canonical key 
 selected-dealer expulsion/exclusion fails the fixed H-row DKG. After it, every public-key
 aggregator, including an incomplete standby, ignores raw DKG removals. Chain failures and T+1
 decryption viability still apply.
+
+### Pre-publication C4 reserves
+
+The opt-in x3 route in [#2630](https://github.com/theinterfold/interfold/issues/2630) freezes a
+[separate wrapper](../../packages/interfold-contracts/contracts/verifiers/bfv/SynchronizedC4PublicationVerifier.sol)
+at request time. The wrapper must use the request registry. Selection, full N coordinates and H size
+never change. The first mutually ready H can start without the remaining Ready reports. A spare slot
+in N gives no guarantee of a reserve: each proposed member must already hold authenticated, verified
+contributions from every other member, and every selected Ready must identify the same ordered PK/C2
+versions. A delayed Ready can complete that check. Missing share delivery at fixation, changed
+versions, expulsion or a failed verification can prevent it. Preparing an outside-H recipient setup
+establishes no reciprocal delivery.
+
+The active aggregator can relay a proposal; any sender can submit it. All proposed members sign the
+ordered IDs and versions, parent digest, chain, controller, registry, wrapper, configuration, E3 and
+original cutoff (the earlier of DKG deadline and input close). This approval is separate from key
+publication consent. It attests to local checks; the wrapper cannot observe peer delivery. For the
+initial roster the parent is zero. For a successor:
+
+- The relay checks for missing C4, then recipient setup, then consent. It tries the remaining
+  incumbents before reserves, so a late lower-ID reserve cannot displace an incumbent when that set
+  can be completed. The relay requests approvals concurrently and submits signatures in full-N party
+  order. It retries a missed successor approval once per member and rechecks progress and the chain
+  head before submission. Completed timeouts carry across the relay's per-attempt limit for the same
+  parent. A new parent or exhaustion clears these local scheduling hints.
+- Expelling a member of the installed roster interrupts work even on healthy nodes. The relay first
+  tries to keep the other eligible incumbents. If one also misses both approval requests, the relay
+  can omit it after grace when the local delivery record supports that removal. Each signer still
+  checks its own deliveries. A signer that never installed this roster cannot scan for missing C4
+  shares or produce its local recipient proof. Without a matching publication record it can approve
+  only confirmed expulsions, even after grace. A second silent member can then prevent a successor.
+- Before the fixed grace period elapses, **every** removed member must be inactive in the registry.
+  After grace, a single proposal can replace both expelled and silent members. Each signer checks
+  every removal against a confirmed expulsion or its own evidence from the first incomplete stage
+  (C4 deliveries, then flushed recipient and consent progress). Silence carries no penalty. The
+  wrapper enforces elapsed time; it cannot prove a stall.
+- The first valid child in chain order wins. Retained members keep their versions. Every change
+  permanently retires at least one member, so there are at most `1 + N − H` rosters. A partition can
+  waste reserves. With no eligible successor the current H can still finish until the original
+  cutoff; there is no smaller roster or deadline extension.
+- A promoted standby reads its own flushed publication progress and can collect approvals again. A
+  receipt, RPC error or head read cannot install a roster. Replay joins confirmed wrapper logs to
+  the frozen request and checks the emitter, parent and digest. Logs for requests skipped by the
+  request reader do not install authority. For a tracked request a missing parent, conflicting
+  advance or publication for a different H stops both replay and live ingestion. A reorg across the
+  assumed confirmation boundary requires operator reconciliation.
+
+Before native dispatch, keyshare flushes the confirmed digest in an exclusive per-round store. An
+interrupted start retries with backoff while the request is open, reloading confirmed authority on
+each attempt. Keyshare rechecks its C0 key, sealed generation and dealer plan, received transport
+and original verification dispatch. A proposed member needs all its signed C1–C3 proofs. A reserve
+can finish verifying peers before its own prover finishes. On restart within the original window, it
+reissues the validated dealer plan if it still lacks its signed C2. The prover signs the batch
+before emitting C2. After that, a reserve outside the current H can still record delayed local C1
+and ordered C3 rows in empty slots of its original plan. The signed C2 root and completed rows stay
+fixed.
+
+On confirmation, keyshare and public-key aggregation also read the journal for deliveries that
+preceded local roster confirmation. They recheck candidate shares, recipient proofs and consents
+against the confirmed roster. This covers messages that domain deduplication may suppress on
+retransmission. If the snapshot mailbox rejects a live or recovered C4 share for the installed
+roster, keyshare retries the journal scan with backoff. Until the scan succeeds, only confirmed
+expulsions justify a removal on that node. After an expulsion, the node still records authenticated
+deliveries from the other members, including on restart. These rows inform replacement decisions
+without restarting the interrupted calculation, verification or publication. Enqueuing a write does
+not guarantee a durable flush. Within the original window, a matching local calculation failure or a
+rejected proof-intent or phase write triggers a new calculation against current authority with a
+fresh correlation. Once the phase advances, keyshare reissues the saved proof job if the bus refuses
+it. A refused verification dispatch can be rebuilt from the accepted rows.
+
+A reserve may send its signed C1 contribution and dealer join only once. The collectors retain
+authenticated candidates by full-N slot, even after the initial plan completes. Only the new plan's
+H can enter its proofs, after rechecking the native commitments and C2 provenance.
+
+Recipient proofs require every selected dealer's join. A missing join alone cannot justify removal.
+It can prevent a signer from producing its own proof and recording progress for the current roster.
+After grace, if the C4 delivery checks identify no missing member, a signer can approve removing a
+recipient whose proof is absent from the signer's flushed publication record for the current parent.
+Without that record the signer cannot infer a missing recipient. The recipient may be waiting for
+another dealer's join, so removal does not establish fault.
+
+C5 still needs every selected `KeyshareCreated`, even after all recipient proofs and consents
+arrive. A missing `KeyshareCreated` alone cannot justify removal. Either missing input can stall
+publication until the original cutoff with reserves unused.
+
+A new H requires fresh C4 and recipient proofs, summed SK and directed-key bundle commitments,
+dealer batch, C5, publication proof and every H consent. Equal C4 verdicts from different dispatches
+must both reach keyshare. A local verdict replayed before effects resume waits for the rebuilt
+dispatch with the same ordered proofs. If a verdict write, authorization or `KeyshareCreated`
+publication fails, keyshare retains the matching verdict in memory. Redispatch alone can be
+deduplicated. Recovery rechecks the confirmed roster and applies the verdict under a fresh
+chain-scoped `AggregationResumed` so the snapshot cursor cannot discard the write as stale. The
+in-memory retry cannot recover a verdict lost across a crash before the replay cursor. A successor
+can change the aggregate public key.
+
+The registry transaction checks the current H through the wrapper and installs the proof-bound key,
+H and batch atomically. Advancement first invalidates even a fully signed parent. Publication first
+closes advancement. C6/C7 require the confirmed publication and matching local setup. The proof
+layout is unchanged: the approval versions are checked by the signers against retained inputs; the
+circuit proves the common dealer batch. Independent review of reuse across rosters, withholding,
+finality and the grace budget is outstanding.
+
+The [Minimum qualification](../../crates/orchestration/keyshare/README.md#c4-reserve-qualification)
+uses in-process approval delivery. Live transport, coordinated wrapper registration and rollout
+remain open. Existing wrappers, SS admission, shared event encodings and snapshot layouts stay
+unchanged. Never enable this route on mixed nodes or reconstruct missing reserve inputs from a
+legacy fixed-roster store.
 
 ## C5 and key publication
 

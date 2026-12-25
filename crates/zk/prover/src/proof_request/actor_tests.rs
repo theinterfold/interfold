@@ -414,6 +414,142 @@ fn decryption_share_proofs_pending(e3_id: E3id) -> DecryptionShareProofsPending 
     }
 }
 
+#[actix::test]
+async fn c4_proof_replacement_rejects_stale_correlation_and_mixed_statement() -> Result<()> {
+    use alloy::primitives::Address;
+    use e3_events::{
+        DkgDealer, SynchronizedDkgContext, SynchronizedProofContext, SynchronizedShareDecryption,
+    };
+    use e3_fhe_params::BfvProfile;
+    use e3_request::canonical_key::{C4Proposal, SynchronizedDkgSelection};
+    use e3_trbfv::synchronized::{PrfKey, SealedPrfKeys};
+    use e3_zk_config::synchronized::Configs;
+    let EventFixture { bus, history, .. } = EventFixture::new()?;
+    let profile = BfvProfile::SyncDecX3Insecure64;
+    let size = CiphernodesCommitteeSize::Minimum;
+    let mut signers = (1..=3)
+        .map(|id| format!("{id:064x}").parse())
+        .collect::<Result<Vec<PrivateKeySigner>, _>>()?;
+    signers.sort_by_key(|s| s.address());
+    let committee = signers.iter().map(|s| s.address()).collect::<Vec<_>>();
+    let mut actor = ProofRequestActor::new(&bus, signers[0].clone(), true);
+    let keys = actor.canonical_keys.clone();
+    let id = E3id::new("2630", 1);
+    let controller = Address::repeat_byte(3);
+    let wrapper = Address::repeat_byte(4);
+    let context = SynchronizedProofContext {
+        party_id: 0,
+        setup: e3_committee_hash::DkgSetupContext {
+            interfold_address: controller,
+            committee_hash: e3_committee_hash::hash_committee_addresses(&committee),
+            crypto_config_id: profile.crypto_config_id(size)?,
+        },
+    };
+    keys.watch_c4_wrapper(1, wrapper)?;
+    keys.remember_synchronized_selection(
+        id.clone(),
+        SynchronizedDkgSelection {
+            params_profile: profile,
+            committee_size: size,
+            interfold_address: controller,
+            committee,
+        },
+    )?;
+    keys.remember_synchronized_context(
+        id.clone(),
+        SynchronizedDkgContext {
+            registry: Address::repeat_byte(5),
+            verifying_contract: wrapper,
+            crypto_config_id: context.setup.crypto_config_id.0,
+        },
+    )?;
+    let config = Configs::for_profile(profile, size)?;
+    let binding = crate::synchronized::request_binding(&config, &context, &id)?;
+    let cipher = e3_crypto::Cipher::from_password("c4-test").await?;
+    let outgoing = (0..3)
+        .map(|_| PrfKey::from_bytes(profile, [0; 32]))
+        .collect::<Result<Vec<_>>>()?;
+    let sealed = SealedPrfKeys::seal(profile, binding, 0, &outgoing, &cipher)?;
+    let job = |last| {
+        let mut job = decryption_share_proofs_pending(id.clone());
+        job.node = signers[0].address().to_string();
+        job.esm_requests.clear();
+        job.sk_request.params_profile = profile;
+        job.sk_request.synchronized = Some(SynchronizedShareDecryption {
+            context: context.clone(),
+            dealer_ids: vec![0, last],
+            expected_outgoing_root: [0; 32],
+            expected_commitments: vec![vec![[0; 32]; config.threshold.moduli().len()]; 2],
+            outgoing_keys: sealed.clone(),
+        });
+        TypedEvent::new(job.clone(), test_ctx(job))
+    };
+    let advance = |last| -> Result<()> {
+        let proposal = C4Proposal {
+            parent: keys.c4_round(&id).map(|p| p.digest).unwrap_or_default(),
+            deadline: 500,
+            dealers: [0, last]
+                .into_iter()
+                .map(|party_id| DkgDealer {
+                    party_id,
+                    contribution_hash: [1 + party_id as u8; 32],
+                })
+                .collect(),
+        };
+        let digest = keys.c4_approval_digest(&id, &proposal)?;
+        keys.remember_c4_round(id.clone(), wrapper, proposal, digest, 100 + last)
+    };
+    let proof = |last, root| {
+        let circuit = CircuitName::DkgShareDecryption;
+        let mut fields = vec![
+            [0; 32];
+            config.public_inputs(circuit).unwrap()
+                + config.public_outputs(circuit).unwrap()
+        ];
+        fields[0][16..].copy_from_slice(&binding[0].to_be_bytes());
+        fields[1][16..].copy_from_slice(&binding[1].to_be_bytes());
+        fields[4][31] = last;
+        fields[5][31] = root;
+        Proof::new(
+            circuit,
+            ArcBytes::from_bytes(&[1]),
+            ArcBytes::from_bytes(&fields.concat()),
+        )
+    };
+    actor.dispatch_decryption_proofs(job(1));
+    assert!(actor.pending_decryption.is_empty());
+    advance(1)?;
+    actor.dispatch_decryption_proofs(job(1));
+    let old = *actor.decryption_correlation.keys().next().unwrap();
+    advance(2)?;
+    let ec = job(2).get_ctx().clone();
+    actor.handle_decryption_proof_response(&old, proof(1, 0), &ec);
+    actor.dispatch_decryption_proofs(job(2));
+    actor.dispatch_decryption_proofs(job(1));
+    assert_eq!(actor.decryption_correlation.len(), 1);
+    let fresh = *actor.decryption_correlation.keys().next().unwrap();
+    assert_ne!(old, fresh);
+    actor.handle_decryption_proof_response(&old, proof(1, 0), &ec);
+    actor.handle_decryption_proof_response(&fresh, proof(1, 0), &ec);
+    actor.handle_decryption_proof_response(&fresh, proof(2, 1), &ec);
+    assert!(actor.pending_decryption[&id].sk_proof.is_none());
+    actor.handle_decryption_proof_response(&fresh, proof(2, 0), &ec);
+    bus.flush_event_pipeline().await?;
+    let signed = history
+        .send(GetEvents::<InterfoldEvent>::new())
+        .await?
+        .into_iter()
+        .filter_map(|event| match event.into_data() {
+            InterfoldEventData::DecryptionKeyShared(message) => {
+                Some(message.signed_sk_decryption_proof.payload.proof)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(signed, [proof(2, 0)]);
+    Ok(())
+}
+
 /// Requests the C0, C4, C5 and C7 proofs of `e3_id`.
 fn request_proofs(actor: &mut ProofRequestActor, e3_id: &E3id) {
     let c0 = EncryptionKeyPending {

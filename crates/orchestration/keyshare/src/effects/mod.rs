@@ -17,6 +17,7 @@ mod initialize_dkg;
 mod lbfv_generation;
 mod recovery;
 mod route_events;
+mod synchronized_c4;
 mod synchronized_contribution;
 mod synchronized_publication;
 mod synchronized_recipient;

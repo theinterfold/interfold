@@ -64,13 +64,31 @@ ordering remains authoritative.
 Large local events use versioned content-addressed blobs beside the log; 32 MiB inline/network
 limits remain. Runtime query errors return to correlated callers, not panics. Startup replay uses
 bounded disk-backed external merge runs with bounded file-descriptor fan-in. It waits for each
-EventBus handler acceptance; unavailable/timed-out replay listeners fail recovery. This does not
-make every downstream asynchronous snapshot edge durable at each step.
+EventBus handler acceptance; unavailable/timed-out replay listeners fail recovery. Projections run
+before snapshot observers, and each listener gets its own acceptance window. This does not make
+every downstream asynchronous snapshot edge durable at each step.
 
-Snapshot admission precedes domain dedup even for source/forked buses. Delivery occurrence identity
-keeps equal EVM facts from different logs and equal local verdicts/errors from different causal
-dispatches deliverable, while redelivery of one occurrence remains idempotent. Do not collapse that
-identity into only payload equality when changing the event pipeline.
+Snapshot admission precedes domain dedup even for source/forked buses. Delivery identity keeps equal
+EVM facts from different logs and equal local verdicts/errors from different causes deliverable. For
+every `ShareVerificationComplete` kind, including SS, the bus pairs the payload ID with the
+causation ID. The verifier must preserve the dispatch context: distinct proof batches must have
+distinct dispatch IDs, and retries of a batch must reproduce its ordered inputs and ID. The verdict
+payload already includes the E3 and verification kind. This leaves logical IDs and durable encodings
+unchanged.
+
+For [C4 reserves](dkg.md#pre-publication-c4-reserves), a gap in confirmed authority stops the
+**whole node**. The key projection checks confirmed history before snapshot admission. If it rejects
+an advance or publication, the bus withholds that event and all queued work, including unrelated
+requests, from snapshots and domain subscribers. Admission closes and replay returns the error.
+`Shutdown` opens no batch, so projections and snapshot observers receive it concurrently despite a
+recorded rejection. Closing admission starts a shared five-second grace period for pending
+projections. On expiry the bus records a pipeline failure and leaves that sequence and the queue for
+replay before opening another snapshot batch. A batch that has already started must finish in order.
+Slow snapshot or domain acknowledgements and flushes can still exhaust the node's 60 s deadline.
+Settling receipts releases capacity only. The durable log retains the rejected observation. Cold
+startup checks the full log and will fail again until the history or reader configuration is
+reconciled. Preserve the store and logs; skipping a row or resetting one request could leave workers
+using the previous roster.
 
 EventStore append/index/flush errors call `report_fatal_failure` and stop the store before dispatch.
 An event with no configured aggregate store sets the same failure signal without dispatch or
@@ -312,10 +330,11 @@ adapters and fixture checkpoint hydration do not establish whole-node startup, n
 hard-crash durability.
 
 Shutdown's barrier covers delivery of persisted Shutdown to current subscribers, event flush, open
-snapshot drain, and backing-store flush. It does not own every detached task; process exit can
-cancel unowned work. Node deadline is 60 seconds (30-second fanout plus flush margin); swarm/Docker
-wait 65 before SIGKILL. Detached daemon launch confirms its control socket; dropping a launcher must
-not kill the daemon. Supervisors must exceed the node deadline, not merely equal it.
+snapshot drain, and backing-store flush. The node rechecks pipeline health after the flushes so a
+failure during signal-initiated shutdown still produces an unsuccessful exit. Process exit can
+cancel detached work outside the barrier. The node deadline is 60 seconds; swarm/Docker wait 65
+before SIGKILL. Detached daemon launch confirms its control socket; dropping a launcher must not
+kill the daemon. Supervisors must exceed the node deadline.
 
 Chain gateway fatal errors after startup trigger unsuccessful exit **after durability shutdown**.
 Head-read heartbeats under `<data>/ingestion/` fail health at >120 seconds age or no head/cursor

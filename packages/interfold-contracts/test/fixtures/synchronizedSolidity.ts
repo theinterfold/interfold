@@ -2,6 +2,7 @@
 import { expect } from "chai";
 import { type BaseContract, ContractFactory, type Signer } from "ethers";
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 
 /** Compile fresh synchronized Honk sources with the contract package's release settings. */
 export function compileSynchronized(
@@ -35,6 +36,39 @@ export function compileSynchronized(
     ),
   ).to.deep.equal([]);
   return output.contracts;
+}
+
+/** Retain the linked-library offsets for the Rust Anvil qualification. */
+export function saveVerifier(
+  file: string,
+  compiledSource: ReturnType<typeof compileSynchronized>[string],
+) {
+  writeFileSync(
+    file,
+    JSON.stringify(
+      Object.fromEntries(
+        Object.entries(compiledSource).map(([name, value]) => {
+          const compiled = value as {
+            abi: unknown;
+            evm: {
+              bytecode: { object: string; linkReferences: unknown };
+              deployedBytecode: { object: string };
+            };
+          };
+          return [
+            name,
+            {
+              contractName: name,
+              abi: compiled.abi,
+              bytecode: `0x${compiled.evm.bytecode.object}`,
+              deployedBytecode: `0x${compiled.evm.deployedBytecode.object}`,
+              linkReferences: compiled.evm.bytecode.linkReferences,
+            },
+          ];
+        }),
+      ),
+    ),
+  );
 }
 
 export function deployCompiled(

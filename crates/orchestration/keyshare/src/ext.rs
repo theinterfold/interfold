@@ -33,6 +33,7 @@ pub struct ThresholdKeyshareExtension {
     dkg_timing_reader: DkgTimingReader,
     signer: PrivateKeySigner,
     canonical_keys: crate::canonical_key::CanonicalPublicKeys,
+    c4_history: Option<actix::Recipient<e3_events::EventStoreQueryBy<e3_events::SeqAgg>>>,
 }
 
 impl ThresholdKeyshareExtension {
@@ -47,6 +48,7 @@ impl ThresholdKeyshareExtension {
     ) -> Box<Self> {
         Box::new(Self {
             runtime: None,
+            c4_history: None,
             bus: bus.clone(),
             cipher: cipher.to_owned(),
             address: address.to_owned(),
@@ -55,6 +57,14 @@ impl ThresholdKeyshareExtension {
             signer,
             canonical_keys,
         })
+    }
+
+    pub fn with_c4_history(
+        mut self: Box<Self>,
+        history: actix::Recipient<e3_events::EventStoreQueryBy<e3_events::SeqAgg>>,
+    ) -> Box<Self> {
+        self.c4_history = Some(history);
+        self
     }
 
     pub fn with_decryption_runtime(
@@ -167,6 +177,7 @@ impl E3Extension for ThresholdKeyshareExtension {
                     effects_enabled: ctx.effects_enabled(),
                 })
                 .with_canonical_keys(self.canonical_keys.clone())
+                .with_c4_history(self.c4_history.clone())
                 .with_decryption_runtime(self.runtime.clone())
                 .start()
                 .into(),
@@ -270,6 +281,7 @@ impl E3Extension for ThresholdKeyshareExtension {
             effects_enabled: false,
         })
         .with_canonical_keys(self.canonical_keys.clone())
+        .with_c4_history(self.c4_history.clone())
         .with_decryption_runtime(self.runtime.clone());
         // The lifecycle projection is node-wide, outside the per-E3 context scope.
         if let Some(stage) = ctx

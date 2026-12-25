@@ -54,6 +54,13 @@ use std::sync::Arc;
 #[path = "tests/synchronized.rs"]
 mod synchronized;
 
+// Keep secure C6 out of the degree-64 `--lib synchronized -- --include-ignored` suite.
+#[actix::test]
+#[ignore = "real Minimum C4 replacement through Anvil publication and C6/C7; requires pinned nargo/bb, solc and pnpm evm:build"]
+async fn c4_reserve_real_minimum() -> Result<()> {
+    synchronized::real_c4_reserve().await
+}
+
 // Keep these opt-in proofs outside the Minimum CI filter (`synchronized -- --include-ignored`).
 #[actix::test]
 #[ignore = "real secure Minimum x3 signed DKG, two C6 proofs and final plaintext proof; requires pinned nargo/bb"]

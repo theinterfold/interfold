@@ -219,11 +219,38 @@ impl ThresholdKeyshare {
         &mut self,
         msg: &TypedEvent<ShareVerificationComplete>,
     ) -> Result<bool> {
+        if msg.kind == VerificationKind::DecryptionProofs
+            && self.canonical_keys.uses_c4_rounds(&msg.e3_id)
+        {
+            if msg.get_ctx().source() != e3_events::EventSource::Local {
+                return Ok(false);
+            }
+            let dispatch = msg.get_ctx().causation_id();
+            if !self.effects_enabled || self.pending.c4_dispatch.is_none() {
+                // Replay can consume the delivery before the collector has resumed.
+                // At most one distinct local dispatch per roster, and at most N rosters.
+                if self.pending.held_c4_verdicts.len() < self.state.try_get()?.threshold_n as usize
+                {
+                    self.pending
+                        .held_c4_verdicts
+                        .entry(dispatch)
+                        .or_insert_with(|| msg.clone());
+                }
+                return Ok(false);
+            }
+            let Some(round) = self.canonical_keys.c4_round(&msg.e3_id) else {
+                return Ok(false);
+            };
+            return Ok(self.pending.c4_dispatch == Some(dispatch) && self.current_c4(&round)?);
+        }
         if msg.kind != VerificationKind::ShareProofs {
             return Ok(true);
         }
         let state = self.state.try_get()?;
-        if self.canonical_key_published || !state.state.share_collection_is_open() {
+        if self.canonical_key_published
+            || !state.state.share_collection_is_open()
+            || (state.dkg_roster_fixed && self.canonical_keys.uses_c4_rounds(&state.e3_id))
+        {
             info!(
                 e3_id = %msg.e3_id,
                 state = state.variant_name(),
@@ -312,8 +339,8 @@ impl ThresholdKeyshare {
         &mut self,
         msg: TypedEvent<ShareVerificationComplete>,
     ) -> Result<()> {
-        self.record_share_verification(&msg)?;
         let ec = msg.get_ctx().clone();
+        self.record_share_verification(&msg, &ec)?;
         self.handle_share_verification_complete(msg)?;
         self.dispatch_expanded_threshold_share_batch(ec)
     }
@@ -365,6 +392,12 @@ impl ThresholdKeyshare {
                 }
             }
             VerificationKind::DecryptionProofs => {
+                if self.canonical_keys.c4_round(e3_id).is_some()
+                    && !msg.dishonest_parties.is_empty()
+                {
+                    // Keep the full H fixed until another confirmed proposal replaces it.
+                    return Ok(());
+                }
                 // C4 verification complete — update honest set and publish KeyshareCreated
                 if !msg.dishonest_parties.is_empty() {
                     self.state.try_mutate(&ec, |mut s| {
@@ -418,7 +451,7 @@ impl ThresholdKeyshare {
     }
 }
 
-fn c3_targets_public_key(public_signals: &[u8], expected: &[u8; 32]) -> bool {
+pub(super) fn c3_targets_public_key(public_signals: &[u8], expected: &[u8; 32]) -> bool {
     CircuitName::ShareEncryption
         .input_layout()
         .extract_field(public_signals, "expected_pk_commitment")

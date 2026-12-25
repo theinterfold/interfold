@@ -5,6 +5,61 @@
 use super::*;
 
 impl ThresholdKeyshare {
+    // The confirmed log can precede both EffectsEnabled and the actor's roster write. Keep
+    // authenticated rows in the existing snapshot, without handing them to the old collector.
+    // The replacement plan checks the full batch before using any of them.
+    fn hold_confirmed_c4(
+        &mut self,
+        round: &e3_request::canonical_key::C4Round,
+        data: DecryptionKeyShared,
+        ec: EventContext<Sequenced>,
+    ) -> Result<()> {
+        let state = self.state.try_get()?;
+        let ids = round
+            .dealers()
+            .into_iter()
+            .map(u64::from)
+            .collect::<BTreeSet<_>>();
+        if !data.external
+            || state.e3_id != data.e3_id
+            || state.party_id == data.party_id
+            || !ids.contains(&data.party_id)
+            || self.synchronized_dkg_published(&data.e3_id)
+            || crate::domain::timeout_policy::now_unix_secs() >= round.proposal.deadline
+            || ids.iter().any(|id| state.expelled_parties.contains(id))
+        {
+            return Ok(());
+        }
+        let selected = self
+            .recovery
+            .try_get()?
+            .ciphernode_selected
+            .context("missing C4 selection")?;
+        let check = |row: &DecryptionKeyShared| {
+            crate::synchronized::validate_c4_message(
+                &selected,
+                self.interfold_address,
+                row,
+                Some(&ids),
+                None,
+            )
+        };
+        check(&data)?;
+        self.recovery.try_mutate(&ec, |mut recovery| {
+            if recovery
+                .decryption_key_shares
+                .get(&data.party_id)
+                .is_none_or(|old| check(old).is_err())
+            {
+                recovery
+                    .decryption_key_shares
+                    .insert(data.party_id, TypedEvent::new(data, ec.clone()));
+                recovery.last_ec = Some(ec.clone());
+            }
+            Ok(recovery)
+        })
+    }
+
     /// Early authenticated C4 messages are provisional until the complete accepted C2 batch exists.
     /// An invalid provisional message must not reserve its owner's slot across restart.
     pub(in crate::actors::threshold_keyshare) fn discard_unanchored_synchronized_c4(
@@ -66,29 +121,32 @@ impl ThresholdKeyshare {
         data: DecryptionKeyShared,
         ec: EventContext<Sequenced>,
         self_addr: Addr<Self>,
-    ) {
-        if !data.external {
-            return self.handle_own_decryption_key_share(data, ec);
-        }
-        let dealer = self
-            .dkg_dealer_address(&data.e3_id, data.party_id)
-            .ok()
-            .flatten();
-        let Some(state) = self.state.get() else {
-            warn!(
-                party_id = data.party_id,
-                e3_id = %data.e3_id,
-                "Dropping decryption key share without its dealer's signature"
-            );
-            return;
-        };
-        let recovery = match self.recovery.try_get() {
-            Ok(recovery) => recovery,
-            Err(err) => {
-                error!("Failed to inspect DecryptionKeyShared recovery state: {err}");
-                return;
+    ) -> Result<()> {
+        use super::synchronized_c4::C4Intake;
+        let mut evidence_only = false;
+        if self.canonical_keys.uses_c4_rounds(&data.e3_id) {
+            let Some(round) = self.canonical_keys.c4_round(&data.e3_id) else {
+                return Ok(());
+            };
+            match self.c4_intake(&round)? {
+                C4Intake::Inactive => {
+                    if let Err(error) = self.hold_confirmed_c4(&round, data, ec) {
+                        warn!(%error, "Could not retain early C4 delivery");
+                    }
+                    return Ok(());
+                }
+                C4Intake::EvidenceOnly if !data.external => return Ok(()),
+                C4Intake::EvidenceOnly => evidence_only = true,
+                C4Intake::Active => (),
             }
-        };
+        }
+        if !data.external {
+            self.handle_own_decryption_key_share(data, ec);
+            return Ok(());
+        }
+        let dealer = self.dkg_dealer_address(&data.e3_id, data.party_id)?;
+        let state = self.state.try_get()?;
+        let recovery = self.recovery.try_get()?;
         let admission = validation::admit_peer_decryption_key_share(
             &data,
             dealer,
@@ -124,7 +182,7 @@ impl ThresholdKeyshare {
                     "Ignoring DecryptionKeyShared after C4 collection completed"
                 ),
             }
-            return;
+            return Ok(());
         }
         if self.params_profile.protocol() == e3_fhe_params::BfvDecryptionProtocol::Synchronized {
             let result = recovery
@@ -142,15 +200,15 @@ impl ThresholdKeyshare {
                 });
             if let Err(error) = result {
                 warn!(%error, "Dropping synchronized C4 before reserving its owner slot");
-                return;
+                return Ok(());
             }
         }
         let recovered_event = TypedEvent::new(data.clone(), ec.clone());
-        if let Err(err) = self.record_decryption_key_share(&recovered_event) {
-            error!("Failed to persist DecryptionKeyShared recovery input: {err}");
-            return;
+        self.record_decryption_key_share(&recovered_event)?;
+        if evidence_only {
+            return Ok(());
         }
-        let result = match &state.state {
+        match &state.state {
             KeyshareState::AggregatingDecryptionKey(_) => {
                 self.handle_early_decryption_key_share(data, ec)
             }
@@ -171,9 +229,6 @@ impl ThresholdKeyshare {
                 );
                 Ok(())
             }
-        };
-        if let Err(err) = result {
-            error!("Failed to handle DecryptionKeyShared: {err}");
         }
     }
 
@@ -292,7 +347,7 @@ impl ThresholdKeyshare {
         // one C4b proof per smudging noise index.
         let expected_esm = ready.es_poly_sum.len();
         let mut c4_count_dishonest: HashSet<u64> = HashSet::new();
-        let party_proofs: Vec<PartyShareDecryptionProofsToVerify> = collected_shares
+        let mut party_proofs: Vec<PartyShareDecryptionProofsToVerify> = collected_shares
             .iter()
             .filter_map(|(&party_id, share)| {
                 if share.signed_e_sm_decryption_proofs.len() != expected_esm {
@@ -365,18 +420,99 @@ impl ThresholdKeyshare {
         );
 
         let committee_size = state.committee_size()?;
-        self.bus.publish(
-            ShareVerificationDispatched {
-                e3_id: e3_id.clone(),
-                kind: VerificationKind::DecryptionProofs,
-                share_proofs: Vec::new(),
-                decryption_proofs: party_proofs,
-                pre_dishonest,
-                params_profile: self.params_profile,
-                committee_size,
-            },
-            ec,
-        )?;
+        let reserve = self.canonical_keys.uses_c4_rounds(e3_id);
+        if reserve {
+            // The dispatch ID must survive a new collector's HashMap iteration order.
+            party_proofs.sort_unstable_by_key(|row| row.sender_party_id);
+        }
+        let dispatch = InterfoldEventData::from(ShareVerificationDispatched {
+            e3_id: e3_id.clone(),
+            kind: VerificationKind::DecryptionProofs,
+            share_proofs: Vec::new(),
+            decryption_proofs: party_proofs,
+            pre_dishonest,
+            params_profile: self.params_profile,
+            committee_size,
+        });
+        if !reserve {
+            return self.bus.publish(dispatch, ec);
+        }
+        let id = EventId::hash(&dispatch);
+        if self.pending.held_c4_verdicts.contains_key(&id) {
+            self.request_c4_resume(id)?;
+        } else {
+            self.bus.publish(dispatch, ec)?;
+        }
+        self.pending.c4_dispatch = Some(id);
+        Ok(())
+    }
+
+    // Both replay and a refused live write can leave the cursor past the verdict.
+    // Keep the original dispatch as evidence and write at a fresh position on this chain.
+    pub(super) fn request_c4_resume(&mut self, dispatch: EventId) -> Result<()> {
+        let Some(verdict) = self.pending.held_c4_verdicts.get(&dispatch) else {
+            return Ok(());
+        };
+        if self.pending.c4_resume.is_none() {
+            let correlation_id = CorrelationId::new();
+            self.bus.publish(
+                e3_events::AggregationResumed {
+                    e3_id: verdict.e3_id.clone(),
+                    phase: AggregationPhase::DkgRoster,
+                    correlation_id,
+                },
+                verdict.get_ctx().clone(),
+            )?;
+            self.pending.c4_resume = Some(correlation_id);
+        }
+        Ok(())
+    }
+
+    pub(in crate::actors::threshold_keyshare) fn apply_c4_verdict(
+        &mut self,
+        verdict: TypedEvent<ShareVerificationComplete>,
+        ec: EventContext<Sequenced>,
+        ctx: &mut actix::Context<Self>,
+    ) -> Result<()> {
+        let dispatch = verdict.get_ctx().causation_id();
+        self.pending.c4_resume = None;
+        let result = self.record_share_verification(&verdict, &ec).and_then(|_| {
+            self.handle_share_verification_complete(TypedEvent::new((*verdict).clone(), ec.clone()))
+        });
+        if result.is_err() {
+            // Redispatching the same ordered batch cannot elicit a second verdict.
+            self.pending.held_c4_verdicts.insert(dispatch, verdict);
+            self.retry_c4_start(crate::synchronized::StartC4(ec), ctx);
+        } else {
+            self.pending.held_c4_verdicts.remove(&dispatch);
+            self.pending.c4_dispatch = None;
+            self.pending.c4_start_failures = 0;
+        }
+        result
+    }
+
+    pub(super) fn resume_c4_verification(
+        &mut self,
+        resume: e3_events::AggregationResumed,
+        ec: EventContext<Sequenced>,
+        ctx: &mut actix::Context<Self>,
+    ) -> Result<()> {
+        if !self.effects_enabled
+            || ec.source() != e3_events::EventSource::Local
+            || self.pending.c4_resume != Some(resume.correlation_id)
+            || self.state.try_get()?.e3_id != resume.e3_id
+        {
+            return Ok(());
+        }
+        let Some(dispatch) = self.pending.c4_dispatch else {
+            return Ok(());
+        };
+        let Some(verdict) = self.pending.held_c4_verdicts.get(&dispatch).cloned() else {
+            return Ok(());
+        };
+        if self.share_verification_applies(&verdict)? {
+            self.apply_c4_verdict(verdict, ec, ctx)?;
+        }
         Ok(())
     }
 

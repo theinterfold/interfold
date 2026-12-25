@@ -149,6 +149,13 @@ impl SynchronizedDkgRecovery {
         cipher: &Cipher,
     ) -> Result<SignedSynchronizedDkgAttestation> {
         self.validate_setup(selected, interfold, setup, cipher)?;
+        if keys.uses_c4_rounds(&selected.e3_id) {
+            ensure!(
+                keys.accepts_c4_roster(&selected.e3_id, &setup.dealers)
+                    && keys.get(&selected.e3_id).is_none(),
+                "C4 consent is stale"
+            );
+        }
         ensure!(
             self.publication_key(selected, setup)?.to_bytes() == public_key.to_bytes(),
             "publication key differs from the authenticated native dealer batch"

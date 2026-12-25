@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   compileSynchronized,
   deployCompiled,
+  saveVerifier,
 } from "./fixtures/synchronizedSolidity";
 
 // Prepared only by the explicit Rust real-proof suite. Ordinary contract runs do not replace
@@ -51,37 +52,10 @@ prepared("SynchronizedDkgPublication real proof", function () {
     sources["SynchronizedHonk.sol"] = { content: source };
     const contracts = compileSynchronized(sources);
     // Retain this exact temporary verifier for the Rust recovered-setup/registry campaign.
-    const saveVerifier = (
-      file: string,
-      compiledSource: (typeof contracts)[string],
-    ) =>
-      fs.writeFileSync(
-        path.join(path.dirname(fixturePath!), file),
-        JSON.stringify(
-          Object.fromEntries(
-            Object.entries(compiledSource).map(([name, value]) => {
-              const compiled = value as {
-                abi: unknown;
-                evm: {
-                  bytecode: { object: string; linkReferences: unknown };
-                  deployedBytecode: { object: string };
-                };
-              };
-              return [
-                name,
-                {
-                  contractName: name,
-                  abi: compiled.abi,
-                  bytecode: `0x${compiled.evm.bytecode.object}`,
-                  deployedBytecode: `0x${compiled.evm.deployedBytecode.object}`,
-                  linkReferences: compiled.evm.bytecode.linkReferences,
-                },
-              ];
-            }),
-          ),
-        ),
-      );
-    saveVerifier("SynchronizedHonk.json", contracts["SynchronizedHonk.sol"]);
+    saveVerifier(
+      path.join(path.dirname(fixturePath!), "SynchronizedHonk.json"),
+      contracts["SynchronizedHonk.sol"],
+    );
     if (fixture.decryption_vk) {
       const name = "DecryptionHonk.sol";
       const content = fs.readFileSync(
@@ -89,7 +63,7 @@ prepared("SynchronizedDkgPublication real proof", function () {
         "utf8",
       );
       saveVerifier(
-        "DecryptionHonk.json",
+        path.join(path.dirname(fixturePath!), "DecryptionHonk.json"),
         compileSynchronized({ [name]: { content } })[name],
       );
     }

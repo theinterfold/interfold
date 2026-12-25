@@ -43,7 +43,7 @@ mod contribution;
 mod publication;
 #[path = "synchronized/recovery.rs"]
 mod recovery;
-pub(super) use recovery::{real_recovery, x3_actor_request};
+pub(super) use recovery::{real_c4_reserve, real_recovery, x3_actor_request};
 
 const PROFILE: BfvProfile = BfvProfile::SyncDecX3Insecure64;
 const COMMITTEE: CiphernodesCommitteeSize = CiphernodesCommitteeSize::Minimum;
@@ -160,6 +160,7 @@ struct Setup {
     encryption_keys: Vec<Arc<EncryptionKey>>,
     /// Wall-clock DKG window that `Node::from_store` gives each actor.
     dkg_window_secs: u64,
+    frozen_dkg_deadline: Option<u64>,
 }
 
 fn signed(
@@ -379,6 +380,7 @@ impl Setup {
             encryption_keys: public,
             c2: BTreeMap::new(),
             dkg_window_secs: 7200,
+            frozen_dkg_deadline: None,
         })
     }
 
@@ -982,7 +984,7 @@ async fn synchronized_missing_c2_provenance_does_not_accuse_or_reserve_a_c4_slot
         Ok(recovery)
     })?;
     let (parent, _, _, _) = build_actor(e3, KeyshareState::Init, 7200, 7200, &[]).await?;
-    actor.handle_decryption_key_shared(messages[0].clone(), test_ec(1), parent.start());
+    actor.handle_decryption_key_shared(messages[0].clone(), test_ec(1), parent.start())?;
     assert!(actor.recovery.try_get()?.decryption_key_shares.is_empty());
     assert!(history
         .send(GetEvents::<InterfoldEvent>::new())

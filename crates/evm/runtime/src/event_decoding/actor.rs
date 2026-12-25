@@ -20,6 +20,7 @@ pub type VersionAwareExtractorFn<E> = fn(&LogData, &[B256], u64) -> Result<Optio
 enum Extractor<E> {
     Strict(ExtractorFn<E>),
     VersionAware(VersionAwareExtractorFn<E>),
+    WithEmitter(fn(&EvmLog) -> Result<E>),
 }
 
 pub struct EvmParser {
@@ -35,6 +36,16 @@ impl Actor for EvmParser {
 }
 
 impl EvmParser {
+    pub(crate) fn with_emitter(
+        next: &EvmEventProcessor,
+        extractor: fn(&EvmLog) -> Result<InterfoldEventData>,
+    ) -> Self {
+        Self {
+            next: next.clone(),
+            extractor: Extractor::WithEmitter(extractor),
+        }
+    }
+
     pub fn new(next: &EvmEventProcessor, extractor: ExtractorFn<InterfoldEventData>) -> Self {
         Self {
             next: next.clone(),
@@ -61,6 +72,7 @@ fn parse_log(log: EvmLog, extractor: &Extractor<InterfoldEventData>) -> Result<O
         "provider log is missing its log index; malformed logs cannot be ordered deterministically",
     )?;
     let event = match extractor {
+        Extractor::WithEmitter(extractor) => Some(extractor(&log)?),
         Extractor::Strict(extractor) => Some(
             extractor(log.log.data(), log.log.topics(), log.chain_id).context(
                 "contract log matched a configured address but could not be decoded; refusing to advance",

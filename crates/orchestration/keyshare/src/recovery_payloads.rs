@@ -21,6 +21,20 @@ pub struct ThresholdKeyshareRecoveryPayloads {
 }
 
 impl ThresholdKeyshareRecoveryPayloads {
+    pub(super) fn c4_store(&self, index: usize) -> DataStore {
+        self.store.scope(format!("synchronized-c4/v1/{index}"))
+    }
+
+    pub fn setup_for_round(
+        &self,
+        round: Option<&e3_request::canonical_key::C4Round>,
+    ) -> e3_data::DurableIntent<crate::synchronized::SynchronizedSetupIntent> {
+        match round {
+            Some(round) => e3_data::DurableIntent::new(self.c4_store(round.index).scope("setup")),
+            None => self.synchronized_setup(),
+        }
+    }
+
     pub(super) fn repositories(&self) -> e3_data::Repositories {
         use e3_data::RepositoriesFactory;
         self.store.repositories()

@@ -4245,6 +4245,7 @@ dependencies = [
  "e3-zk-witness",
  "fhe",
  "fhe-traits",
+ "futures-util",
  "ndarray",
  "num-bigint 0.5.1",
  "rand 0.9.5",

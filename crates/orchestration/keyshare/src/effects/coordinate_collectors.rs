@@ -334,10 +334,17 @@ impl ThresholdKeyshare {
         // Record permanently so late-arriving data is rejected even if
         // collectors haven't been created or have already completed.
         // Also clean honest_parties set for the expelled party.
+        let fixed = self
+            .state
+            .get()
+            .is_some_and(|s| self.canonical_keys.uses_c4_rounds(&s.e3_id));
         let recorded = self.state.try_mutate(&ec, |mut s| {
             s.expelled_parties.insert(party_id);
-            if let Some(ref mut honest) = s.honest_parties {
-                honest.remove(&party_id);
+            // A confirmed roster remains the full H until its successor is accepted.
+            if !fixed {
+                if let Some(ref mut honest) = s.honest_parties {
+                    honest.remove(&party_id);
+                }
             }
             Ok(s)
         });
@@ -380,6 +387,9 @@ impl ThresholdKeyshare {
         self_addr: Addr<Self>,
     ) -> Result<()> {
         let state = self.state.try_get()?;
+        if state.dkg_roster_fixed && self.canonical_keys.uses_c4_rounds(&state.e3_id) {
+            return Ok(());
+        }
         if !matches!(
             state.state,
             KeyshareState::CollectingEncryptionKeys(_)

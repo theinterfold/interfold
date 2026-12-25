@@ -59,7 +59,15 @@ struct Fixture {
 }
 
 fn fixture() -> Result<Fixture> {
-    let config = e3_zk_config::synchronized::Configs::for_profile(PROFILE, SIZE)?;
+    fixture_for(PROFILE, 2, None)
+}
+
+fn fixture_for(
+    profile: BfvProfile,
+    last: u32,
+    retained: Option<&KeyshareCreated>,
+) -> Result<Fixture> {
+    let config = e3_zk_config::synchronized::Configs::for_profile(profile, SIZE)?;
     let mut signers = (1..=3)
         .map(|id| format!("{id:064x}").parse())
         .collect::<Result<Vec<PrivateKeySigner>, _>>()?;
@@ -70,8 +78,8 @@ fn fixture() -> Result<Fixture> {
         e3_id: E3id::new("2459", 1),
         threshold_m: 1,
         threshold_n: 3,
-        params_profile: PROFILE,
-        crypto_config_id: PROFILE.crypto_config_id(SIZE)?.0,
+        params_profile: profile,
+        crypto_config_id: profile.crypto_config_id(SIZE)?.0,
         params: ArcBytes::from_bytes(&e3_fhe_params::encode_bfv_params(&config.threshold)),
         party_id: 1,
         committee: members.iter().map(ToString::to_string).collect(),
@@ -89,11 +97,15 @@ fn fixture() -> Result<Fixture> {
     let crp = e3_fhe_params::create_deterministic_crp_from_default_seed(&config.threshold);
     let mut shares = BTreeMap::new();
     let mut commitments = Vec::new();
-    for id in [0u32, 2] {
-        let mut rng = rand::rng();
-        let sk = SecretKey::random(&config.threshold, &mut rng);
-        let native = PublicKeyShare::new(&sk, crp.clone(), &mut rng)?;
-        let bytes = ArcBytes::from_bytes(&native.to_bytes());
+    for id in [0u32, last] {
+        let bytes = if let Some(share) = retained.filter(|_| id == 0) {
+            share.pubkey.clone()
+        } else {
+            let mut rng = rand::rng();
+            let sk = SecretKey::random(&config.threshold, &mut rng);
+            let native = PublicKeyShare::new(&sk, crp.clone(), &mut rng)?;
+            ArcBytes::from_bytes(&native.to_bytes())
+        };
         let commitment = e3_zk_witness::compute_pk_commitment_from_keyshare_bytes(
             &bytes,
             &config.threshold,
@@ -128,6 +140,7 @@ fn fixture() -> Result<Fixture> {
             },
         );
     }
+    let batch = field(10 + u128::from(last));
     let mut peers = BTreeMap::new();
     let mut local = None;
     for id in 0..3 {
@@ -136,9 +149,9 @@ fn fixture() -> Result<Fixture> {
         let setup = SynchronizedSetupAnchors {
             binding,
             recipient: id,
-            dealers: vec![0, 2],
+            dealers: vec![0, last],
             threshold_keys: commitments.clone(),
-            dealer_batch: field(12),
+            dealer_batch: batch,
             sk_commitment: field(20 + id as u128),
             key_bundle: field(30 + id as u128),
         };
@@ -148,7 +161,7 @@ fn fixture() -> Result<Fixture> {
             field(binding[1]),
             field(id as u128),
             field(0),
-            field(2),
+            field(last.into()),
         ];
         fields.extend(&commitments);
         fields.extend([setup.dealer_batch, setup.sk_commitment, setup.key_bundle]);
@@ -156,11 +169,12 @@ fn fixture() -> Result<Fixture> {
         if id == 1 {
             local = Some(SynchronizedRecipientProofReady {
                 e3_id: selected.e3_id.clone(),
-                context,
-                proof: result,
+                context: context.clone(),
+                proof: result.clone(),
                 setup,
             });
-        } else {
+        }
+        if id == 0 || id == last {
             peers.insert(
                 id,
                 SynchronizedDkgProofPublished::sign(
@@ -189,11 +203,17 @@ fn fixture() -> Result<Fixture> {
         field(binding[0]),
         field(binding[1]),
         field(0),
-        field(2),
-        field(12),
+        field(last.into()),
+        batch,
     ];
     fields.extend(&commitments);
-    fields.extend([field(20), field(22), field(30), field(32), pk]);
+    fields.extend([
+        field(20),
+        field(20 + u128::from(last)),
+        field(30),
+        field(30 + u128::from(last)),
+        pk,
+    ]);
     let publication = proof(CircuitName::DkgAggregator, fields);
     let frozen = SynchronizedDkgContext {
         registry: Address::repeat_byte(8),
@@ -202,7 +222,7 @@ fn fixture() -> Result<Fixture> {
     };
     let keys = CanonicalPublicKeys::default();
     keys.remember_synchronized_context(selected.e3_id.clone(), frozen)?;
-    let consents = [0, 2]
+    let consents = [0, last]
         .into_iter()
         .map(|id| {
             Ok(SynchronizedDkgConsentPublished {
@@ -216,8 +236,8 @@ fn fixture() -> Result<Fixture> {
                             .setup
                             .hash(1, selected.e3_id.clone().try_into()?)
                             .0,
-                        roster_hash: synchronized_dkg_roster_hash(&[0, 2]),
-                        dealer_batch: field(12),
+                        roster_hash: synchronized_dkg_roster_hash(&[0, last]),
+                        dealer_batch: batch,
                         pk_commitment: pk,
                         party_id: id,
                         sk_agg_commit: field(20 + id as u128),
@@ -320,7 +340,7 @@ async fn actor_with_history(
     );
     let (mut actor, history, _) = build_public_key_aggregator(initial).await?;
     actor.e3_id = f.selected.e3_id.clone();
-    actor.params_profile = PROFILE;
+    actor.params_profile = f.selected.params_profile;
     actor.effects_enabled = false;
     actor.is_aggregator = active;
     let repo = store
@@ -328,16 +348,14 @@ async fn actor_with_history(
         .synchronized_publication(&f.selected.e3_id);
     actor = actor.with_synchronized_publication(
         repo.clone(),
+        crate::test_support::history_reader(events)?,
         f.keys.clone(),
         f.interfold,
         Some(TypedEvent::new(f.selected.clone(), ec())),
     );
     if restored {
         actor
-            .recover_synchronized_publication(
-                &crate::test_support::history_reader(events)?,
-                &e3_request::E3Meta::from(&f.selected),
-            )
+            .recover_synchronized_publication(&e3_request::E3Meta::from(&f.selected))
             .await?;
     }
     Ok((actor.start(), history))
@@ -373,6 +391,246 @@ async fn seed(node: &Addr<PublicKeyAggregator>, f: &Fixture) -> Result<()> {
         drive(node, peer.clone()).await?;
     }
     drive(node, (*f.plan.local).clone()).await
+}
+
+#[actix::test]
+async fn c4_replacement_standby_rejects_late_publication_and_rebuilds_after_reopen() -> Result<()> {
+    use e3_request::canonical_key::{C4Proposal, SynchronizedDkgSelection};
+    let profile = BfvProfile::SyncDecX3Insecure64;
+    let old = fixture_for(profile, 1, None)?;
+    let mut next = fixture_for(profile, 2, Some(&old.shares[&0]))?;
+    next.keys = old.keys.clone();
+    let id = &old.selected.e3_id;
+    old.keys.remember_synchronized_selection(
+        id.clone(),
+        SynchronizedDkgSelection {
+            params_profile: profile,
+            committee_size: SIZE,
+            interfold_address: old.interfold,
+            committee: old.signers.iter().map(|s| s.address()).collect(),
+        },
+    )?;
+    old.keys.watch_c4_wrapper(1, old.interfold)?;
+    let advance = |last| -> Result<()> {
+        let proposal = C4Proposal {
+            parent: old.keys.c4_round(id).map(|p| p.digest).unwrap_or_default(),
+            deadline: 500,
+            dealers: [0, last]
+                .into_iter()
+                .map(|party_id| DkgDealer {
+                    party_id,
+                    contribution_hash: field(1 + u128::from(party_id)),
+                })
+                .collect(),
+        };
+        let digest = old.keys.c4_approval_digest(id, &proposal)?;
+        old.keys
+            .remember_c4_round(id.clone(), old.interfold, proposal, digest, 100 + last)
+    };
+    let store = DataStore::from_in_mem(&InMemStore::new(false).start());
+    let (node, history) = actor(&old, &store, true, false).await?;
+    drive(&node, (*old.plan.local).clone()).await?;
+    assert!(node.send(Checkpoint).await?.unwrap().plan.is_none());
+    advance(1)?;
+    seed(&node, &old).await?;
+    // A reserve can finish the initial recipient path before a missing consent stalls H.
+    // Its C1 bytes are unchanged in the successor, so expect a single delivery.
+    drive(&node, next.shares[&2].clone()).await?;
+    drive(&node, old.consents[0].clone()).await?;
+    drive(&node, EffectsEnabled::new()).await?;
+    let first = requests(&history)
+        .await?
+        .pop()
+        .context("missing initial C5")?;
+    assert_eq!(
+        first.request,
+        ComputeRequestKind::Zk(ZkRequest::PkAggregation(old.plan.c5_request(&old.shares)?))
+    );
+    let c5 = |f: &Fixture, job: &ComputeRequest| {
+        ComputeResponse::zk(
+            ZkResponse::PkAggregation(PkAggregationProofResponse {
+                proof: f.c5.clone(),
+            }),
+            job.correlation_id,
+            id.clone(),
+        )
+    };
+    drive(&node, c5(&old, &first)).await?;
+    let old_job = requests(&history)
+        .await?
+        .pop()
+        .context("missing initial wrapper")?;
+    let publication = |f: &Fixture, job: &ComputeRequest| {
+        ComputeResponse::zk(
+            ZkResponse::SynchronizedDkg(SynchronizedDkgProofResponse::Publication {
+                proof: f.publication.clone(),
+            }),
+            job.correlation_id,
+            id.clone(),
+        )
+    };
+    let progress = node
+        .send(Checkpoint)
+        .await?
+        .unwrap()
+        .c4_progress(&old.keys)
+        .unwrap();
+    assert_eq!(progress.recipients, [0, 1].into());
+    assert_eq!(progress.consents, [0].into());
+    assert_eq!(old.keys.c4_progress(id).unwrap().consents, [0].into());
+    let early = [
+        InterfoldEventData::from(old.consents[1].clone()),
+        next.consents[0].clone().into(),
+        next.peers[&0].clone().into(),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, data)| {
+        InterfoldEvent::<Unsequenced>::new_with_timestamp(
+            data,
+            None,
+            i as u128 + 1,
+            None,
+            EventSource::Net,
+        )
+        .into_sequenced(i as u64 + 1)
+    })
+    .collect::<Vec<_>>();
+    let live_store = DataStore::from_in_mem(&InMemStore::new(false).start());
+    let (standby, _) = actor_with_history(&old, &live_store, false, false, &early).await?;
+    drive(&standby, (*old.plan.local).clone()).await?;
+    drive(&standby, EffectsEnabled::new()).await?;
+    for row in &early[1..] {
+        ensure!(standby
+            .send(Drive(row.get_data().clone(), row.get_ctx().clone()))
+            .await?
+            .is_err());
+    }
+    advance(2)?;
+    assert!(old.keys.c4_progress(id).is_none());
+    let log = InterfoldEvent::<Unsequenced>::new_with_timestamp(
+        EvmLogObserved {
+            contract: old.interfold.to_string(),
+            chain_id: 1,
+            e3_id: Some(id.clone()),
+            event_name: "C4RosterAccepted".into(),
+            signature: None,
+            known: true,
+            topics: vec![],
+            data: ArcBytes::from_bytes(&[]),
+        }
+        .into(),
+        None,
+        4,
+        Some(4),
+        EventSource::Evm,
+    )
+    .into_sequenced(4);
+    standby
+        .send(Drive(log.get_data().clone(), log.get_ctx().clone()))
+        .await??;
+    let live = standby.send(Checkpoint).await?.unwrap();
+    assert_eq!(
+        live.consents,
+        BTreeMap::from([(0, next.consents[0].attestation.clone())])
+    );
+    assert_eq!(
+        live.recipients,
+        BTreeMap::from([(0, next.peers[&0].clone())])
+    );
+    standby.send(Die).await?;
+    drive(&node, publication(&old, &old_job)).await?;
+    assert!(node.send(Checkpoint).await?.unwrap().proof.is_none());
+    node.send(Die).await?;
+    // The disk record still contains the parent's C5 and started bit. Journal replay sees a
+    // late consent followed by current rows before the new native verdict.
+    let mut events = Vec::new();
+    for (i, data) in [
+        InterfoldEventData::from(old.consents[1].clone()),
+        next.consents[0].clone().into(),
+        next.peers[&0].clone().into(),
+        (*old.plan.local).clone().into(),
+        (*next.plan.local).clone().into(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        events.push(
+            InterfoldEvent::<Unsequenced>::new_with_timestamp(
+                data,
+                None,
+                i as u128 + 1,
+                None,
+                EventSource::Local,
+            )
+            .into_sequenced(i as u64 + 1),
+        );
+    }
+    let (node, history) = actor_with_history(&next, &store, false, true, &events).await?;
+    let recovered = node.send(Checkpoint).await?.unwrap();
+    assert!(!recovered.started && recovered.c5.is_none() && recovered.proof.is_none());
+    assert_eq!(
+        recovered.consents,
+        BTreeMap::from([(0, next.consents[0].attestation.clone())])
+    );
+    assert_eq!(
+        recovered.recipients,
+        BTreeMap::from([(0, next.peers[&0].clone())])
+    );
+    drive(&node, next.peers[&2].clone()).await?;
+    drive(&node, EffectsEnabled::new()).await?;
+    assert!(requests(&history).await?.is_empty());
+    drive(
+        &node,
+        AggregatorChanged {
+            e3_id: id.clone(),
+            active_party_id: Some(1),
+            is_aggregator: true,
+        },
+    )
+    .await?;
+    let fresh = requests(&history)
+        .await?
+        .pop()
+        .context("missing successor C5")?;
+    assert_eq!(
+        fresh.request,
+        ComputeRequestKind::Zk(ZkRequest::PkAggregation(
+            next.plan.c5_request(&next.shares)?
+        ))
+    );
+    drive(&node, c5(&old, &first)).await?;
+    assert!(node.send(Checkpoint).await?.unwrap().c5.is_none());
+    drive(&node, c5(&next, &fresh)).await?;
+    let wrapper = requests(&history)
+        .await?
+        .pop()
+        .context("missing successor wrapper")?;
+    for stale in [
+        InterfoldEventData::from(old.consents[0].clone()),
+        old.peers[&0].clone().into(),
+        (*old.plan.local).clone().into(),
+    ] {
+        assert!(node.send(Drive(stale, ec())).await?.is_err());
+    }
+    drive(&node, publication(&old, &old_job)).await?;
+    assert!(node.send(Checkpoint).await?.unwrap().proof.is_none());
+    drive(&node, publication(&next, &wrapper)).await?;
+    drive(&node, next.consents[1].clone()).await?;
+    let outputs = history
+        .send(GetEvents::<InterfoldEvent>::new())
+        .await?
+        .into_iter()
+        .filter_map(|event| match event.into_data() {
+            InterfoldEventData::SynchronizedDkgPublicationReady(intent) => Some(intent),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(outputs[0].expected.dealers, [0, 2]);
+    assert_eq!(outputs[0].proof, next.publication);
+    node.send(Die).await?;
+    Ok(())
 }
 
 #[actix::test]
@@ -484,37 +742,27 @@ async fn synchronized_publication_pending_consent_is_not_output_authority() -> R
     let f = fixture()?;
     let context = f.keys.synchronized_context(&f.selected.e3_id).unwrap();
     let mut record = PublicationRecord::new(f.selected.clone(), ec());
-    record.intake(
-        &(*f.plan.local).clone().into(),
-        &ec(),
-        f.interfold,
-        Some(context),
-    )?;
+    record.intake(&(*f.plan.local).clone().into(), &ec(), f.interfold, &f.keys)?;
     for share in f.shares.values() {
-        record.intake(&share.clone().into(), &ec(), f.interfold, Some(context))?;
+        record.intake(&share.clone().into(), &ec(), f.interfold, &f.keys)?;
     }
     for peer in f.peers.values() {
-        record.intake(&peer.clone().into(), &ec(), f.interfold, Some(context))?;
+        record.intake(&peer.clone().into(), &ec(), f.interfold, &f.keys)?;
     }
     let mut payload = f.consents[0].attestation.payload.clone();
     payload.key_bundle_commit[31] ^= 1;
     let pending = SynchronizedDkgConsentPublished {
         attestation: SignedSynchronizedDkgAttestation::sign(payload, &f.signers[0])?,
     };
-    record.intake(&pending.into(), &ec(), f.interfold, Some(context))?;
-    record.intake(
-        &f.consents[1].clone().into(),
-        &ec(),
-        f.interfold,
-        Some(context),
-    )?;
+    record.intake(&pending.into(), &ec(), f.interfold, &f.keys)?;
+    record.intake(&f.consents[1].clone().into(), &ec(), f.interfold, &f.keys)?;
     record.prune_consents(Some(context))?;
     assert_eq!(
         record.consents.len(),
         2,
         "provisional anchors cannot discard pending evidence"
     );
-    record.validate(f.interfold)?;
+    record.validate(f.interfold, &f.keys)?;
     let mut corrupted = record.clone();
     let party = f.consents[1].attestation.payload.party_id;
     let mut wrong_pk = corrupted.consents[&party].payload.clone();
@@ -524,7 +772,10 @@ async fn synchronized_publication_pending_consent_is_not_output_authority() -> R
         SignedSynchronizedDkgAttestation::sign(wrong_pk, &f.signers[party as usize])?,
     );
     assert_eq!(
-        corrupted.validate(f.interfold).unwrap_err().to_string(),
+        corrupted
+            .validate(f.interfold, &f.keys)
+            .unwrap_err()
+            .to_string(),
         "recipient consent differs from the frozen context or exact publication anchors"
     );
     record.started = true;
@@ -533,12 +784,7 @@ async fn synchronized_publication_pending_consent_is_not_output_authority() -> R
     record.prune_consents(Some(context))?;
     assert!(!record.consents.contains_key(&0));
     assert!(record.output(context)?.is_none());
-    record.intake(
-        &f.consents[0].clone().into(),
-        &ec(),
-        f.interfold,
-        Some(context),
-    )?;
+    record.intake(&f.consents[0].clone().into(), &ec(), f.interfold, &f.keys)?;
     assert!(record.output(context)?.is_some());
     Ok(())
 }

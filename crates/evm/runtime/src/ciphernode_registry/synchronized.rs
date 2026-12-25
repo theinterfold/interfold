@@ -34,6 +34,17 @@ impl<P: Provider + WalletProvider + Clone + 'static> CiphernodeRegistrySolWriter
             return Ok(());
         }
         self.validate_synchronized_intent(&intent)?;
+        // A confirmed advancement supersedes even a fully signed, in-flight parent.
+        // Keep first-intent semantics within each H; retired rosters cannot recur.
+        let id = &intent.e3_id;
+        if self.canonical_keys.uses_c4_rounds(id)
+            && self
+                .synchronized_publication
+                .pending(id)
+                .is_some_and(|p| p.expected.dealers != intent.expected.dealers)
+        {
+            self.synchronized_publication.finish(id, true);
+        }
         self.synchronized_publication
             .record(intent.e3_id.clone(), intent);
         Ok(())
@@ -104,6 +115,10 @@ fn validate_synchronized_intent(
         .synchronized_context(&intent.e3_id)
         .context("publication has no frozen context")?;
     let candidate = selection.validate_publication(context, intent)?;
+    anyhow::ensure!(
+        keys.accepts_c4_roster(&intent.e3_id, &intent.expected.dealers),
+        "unconfirmed or superseded C4 publication"
+    );
     if let Some(confirmed) = keys.get(&intent.e3_id) {
         anyhow::ensure!(
             confirmed == candidate,
@@ -129,6 +144,14 @@ impl<P: Provider + WalletProvider + Clone + 'static> Handler<SubmitSynchronizedP
     ) -> Self::Result {
         let intent = command.0;
         let id = intent.e3_id.clone();
+        let dealers = intent.expected.dealers.clone();
+        if self
+            .synchronized_publication
+            .pending(&id)
+            .is_some_and(|p| p.expected.dealers != dealers)
+        {
+            return Box::pin(async {}.into_actor(self));
+        }
         if !self.effects_enabled
             || !self.synchronized_publication.contains(&id)
             || self.settled_keys.contains(&id)
@@ -163,10 +186,21 @@ impl<P: Provider + WalletProvider + Clone + 'static> Handler<SubmitSynchronizedP
                 }
             }
             .into_actor(self)
-            .map(|(id, terminal), actor, ctx| {
+            .map(move |(id, terminal), actor, ctx| {
+                if actor
+                    .synchronized_publication
+                    .pending(&id)
+                    .is_none_or(|p| p.expected.dealers != dealers)
+                {
+                    return;
+                }
                 actor.synchronized_publication.finish(&id, terminal);
                 if terminal {
-                    actor.synchronized_settled.insert(id);
+                    // A reverted parent can be observed before the winning child is confirmed.
+                    // Only confirmed publication/termination closes the E3 on this route.
+                    if !actor.canonical_keys.uses_c4_rounds(&id) {
+                        actor.synchronized_settled.insert(id);
+                    }
                 } else {
                     ctx.run_later(
                         crate::helpers::PUBLICATION_RETRY_DELAY,

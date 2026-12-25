@@ -87,6 +87,26 @@ describe("Secure x3 request definitions below admission", function () {
             errors,
             "UnsupportedCryptoConfig",
           );
+          const reserve = async (c4Registry: string) =>
+            evm.deployContract("SynchronizedC4PublicationVerifier", [
+              registry,
+              controller,
+              id,
+              dkg.tree,
+              dkg.c5,
+              COMMITTEES.micro.n,
+              COMMITTEES.micro.h,
+              c4Registry,
+              60n,
+            ]);
+          await route.setPk(id, await (await reserve(controller)).getAddress());
+          await expect(bind(registry)).to.be.revertedWithCustomError(
+            errors,
+            "UnsupportedCryptoConfig",
+          );
+          const correct = await (await reserve(registry)).getAddress();
+          await route.setPk(id, correct);
+          expect(await bind(registry)).to.deep.equal([correct, decAddress]);
         } else {
           await expect(
             route.setPk(id, pkAddress),

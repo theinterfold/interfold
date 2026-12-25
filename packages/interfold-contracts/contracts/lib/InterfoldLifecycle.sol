@@ -153,6 +153,16 @@ library InterfoldLifecycle {
                 address(pk),
                 configId
             );
+            // Only the reserve wrapper has a registry. Fixed-roster verifiers predate
+            // that getter and continue to bind to the controller and configuration.
+            (bool hasRegistry, bytes memory result) = address(pk).staticcall(
+                abi.encodeWithSignature("REGISTRY()")
+            );
+            if (
+                hasRegistry &&
+                (result.length != 32 ||
+                    abi.decode(result, (address)) != registry)
+            ) revert IInterfold.UnsupportedCryptoConfig();
             _validateSynchronizedDecryption(
                 address(decryption),
                 configId,

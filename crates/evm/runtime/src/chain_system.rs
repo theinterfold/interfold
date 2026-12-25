@@ -85,6 +85,24 @@ impl<P: Provider + Clone + 'static> EvmSystemChainBuilder<P> {
         self
     }
 
+    /// Opt-in synchronized definition only. Configure before replay so the original registry
+    /// context fences legacy proposals even while the first approval is still outstanding.
+    pub fn with_c4_wrapper(
+        &mut self,
+        keys: &e3_request::canonical_key::CanonicalPublicKeys,
+        address: Address,
+    ) -> Result<&mut Self> {
+        anyhow::ensure!(
+            !self
+                .route_factories
+                .iter()
+                .any(|(registered, _)| *registered == address),
+            "C4 wrapper conflicts with an existing reader"
+        );
+        keys.watch_c4_wrapper(self.chain_id, address)?;
+        Ok(self.with_contract(address, |next| crate::canonical_key::c4_reader(&next)))
+    }
+
     /// Fails for a chain without a contract route. The reader's log filter is built from the
     /// routes, so without one it has no address and fetches every log on the chain. The router
     /// drops them all, so the chain would do nothing except load the provider.

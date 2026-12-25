@@ -28,6 +28,12 @@ impl ThresholdKeyshare {
             .ciphernode_selected
             .as_ref()
             .context("recipient intent has no selection")?;
+        if !self
+            .canonical_keys
+            .accepts_c4_roster(&selected.e3_id, &material.dealer_ids)
+        {
+            return Ok(());
+        }
         // A late native intent is local input, not authority to dispatch. Only a fixed
         // outside-H owner can still need this handoff; never regenerate earlier DKG work here.
         if self.synchronized_dkg_published(&selected.e3_id)

@@ -135,6 +135,30 @@ durability or repeated-decryption assurance. The local registry campaign seeds i
 committee/controller lifecycle below admission; it does not test the production request/sortition
 path.
 
+### C4 reserve qualification
+
+After the recovery prerequisites above, run these separately. The first uses synthetic proof bodies
+on Anvil. The second requires secure Minimum x3 and enough memory for C6.
+
+```sh
+cargo test --locked -p e3-keyshare --lib c4_reserve_mined_history_and_takeover -- --ignored --nocapture
+BENCHMARK_MODE=sync-x3-secure-8192 E3_CUSTOM_BB=$(which bb) cargo test --locked -p e3-keyshare --lib c4_reserve_real_minimum -- --ignored --nocapture --test-threads=1
+```
+
+Set `E3_SYNC_C4_EXPORT` to a new file for public Anvil transactions, receipts, timestamps and the
+frozen cutoff. `BENCHMARK_SUMMARY_OUTPUT` records the secure run's proof timings and result. The
+replacement clock starts after the initial stall and includes successor approval, disk restart,
+fresh proofs and mined key bytes. Circuit preparation precedes the request.
+
+The [reserve fixture](src/tests/synchronized/recovery/reserves.rs) seeds finalized selection and
+delivers approvals in process. The secure run proves and verifies the C2/C3 and C4 rows and supplies
+their verdicts to the actors below admission. Party 1's store stays closed after `{0,1}` stalls. The
+fixture mines `{0,2}` publication and reopens the confirmed journal and both setups before locally
+proving and checking decryption. It does not submit plaintext or exercise live peer transport,
+production admission or network finality. See
+[C4 reserves](../../../docs/architecture/dkg.md#pre-publication-c4-reserves) for the trust and
+replay boundaries.
+
 ### Micro x3 disk recovery and Anvil
 
 Run the nine-actor variant separately with the same prerequisites as Minimum recovery. From the

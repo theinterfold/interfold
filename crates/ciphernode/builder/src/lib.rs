@@ -55,6 +55,8 @@ pub struct CiphernodeBuilder {
     #[cfg(feature = "test-helpers")]
     eventstore_aggregate_config_override: Option<AggregateConfig>,
     #[cfg(feature = "test-helpers")]
+    c4_wrappers: Vec<(u64, alloy::primitives::Address)>,
+    #[cfg(feature = "test-helpers")]
     #[derivative(Debug = "ignore")]
     dkg_timing_reader_override: Option<DkgTimingReader>,
     chains: Vec<ChainConfig>,
@@ -124,6 +126,8 @@ impl CiphernodeBuilder {
             #[cfg(feature = "test-helpers")]
             eventstore_aggregate_config_override: None,
             #[cfg(feature = "test-helpers")]
+            c4_wrappers: Vec::new(),
+            #[cfg(feature = "test-helpers")]
             dkg_timing_reader_override: None,
             chains: vec![],
             cipher,
@@ -182,6 +186,19 @@ impl CiphernodeBuilder {
     /// given chains.
     pub fn with_chains(mut self, chains: &[ChainConfig]) -> Self {
         self.chains = chains.to_vec();
+        self
+    }
+
+    /// Watch an isolated x3 wrapper on a full node. This does not admit synchronized requests.
+    #[cfg(feature = "test-helpers")]
+    pub fn with_c4_wrapper_for_testing(
+        mut self,
+        chain: u64,
+        address: alloy::primitives::Address,
+    ) -> Self {
+        if !self.c4_wrappers.contains(&(chain, address)) {
+            self.c4_wrappers.push((chain, address));
+        }
         self
     }
 

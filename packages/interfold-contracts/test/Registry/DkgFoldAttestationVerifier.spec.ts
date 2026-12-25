@@ -29,7 +29,7 @@ describe("DkgFoldAttestationVerifier", function () {
     const operators = [signers[2], signers[3], signers[4]];
     const mockRegistry = sys.mockCiphernodeRegistry!;
     // The verifier reads the parameter set of the E3 from the registry's Interfold.
-    const useParamSet = async (
+    const setParamSet = async (
       deployed: { getAddress(): Promise<string> },
       paramSet = 4,
     ) => {
@@ -43,11 +43,11 @@ describe("DkgFoldAttestationVerifier", function () {
       ]);
       await registry.setInterfold(await mockInterfold.getAddress());
     };
-    await useParamSet(mockRegistry);
+    await setParamSet(mockRegistry);
     return {
       owner: sys.owner,
       mockRegistry,
-      useParamSet,
+      setParamSet,
       verifier,
       operators,
     };
@@ -83,9 +83,9 @@ describe("DkgFoldAttestationVerifier", function () {
   });
 
   it("verifies a secure-16384 V2 bundle", async function () {
-    const { owner, mockRegistry, useParamSet, verifier, operators } =
+    const { owner, mockRegistry, setParamSet, verifier, operators } =
       await loadFixture(setup);
-    await useParamSet(mockRegistry, 5);
+    await setParamSet(mockRegistry, 5);
     const fixture = await buildMockDkgAttestationFixtureData(
       operators.slice(0, 2),
       e3Id,
@@ -148,9 +148,9 @@ describe("DkgFoldAttestationVerifier", function () {
   });
 
   it("rejects a trBFV statement on an l-BFV E3", async function () {
-    const { owner, mockRegistry, useParamSet, verifier, operators } =
+    const { owner, mockRegistry, setParamSet, verifier, operators } =
       await loadFixture(setup);
-    await useParamSet(mockRegistry, 5);
+    await setParamSet(mockRegistry, 5);
     const { ordered, proof, bundle } = await buildMockDkgAttestationFixtureData(
       operators,
       e3Id,
@@ -175,12 +175,12 @@ describe("DkgFoldAttestationVerifier", function () {
   });
 
   it("rejects a bundle signed for another registry", async function () {
-    const { mockRegistry, useParamSet, verifier, operators } =
+    const { mockRegistry, setParamSet, verifier, operators } =
       await loadFixture(setup);
     const secondRegistry = await ethers.deployContract(
       "MockCiphernodeRegistry",
     );
-    await useParamSet(secondRegistry);
+    await setParamSet(secondRegistry);
     const { ordered, proof, bundle } = await buildMockDkgAttestationFixtureData(
       operators,
       e3Id,

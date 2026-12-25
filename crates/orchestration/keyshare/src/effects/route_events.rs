@@ -50,6 +50,20 @@ impl Handler<InterfoldEvent> for ThresholdKeyshare {
             }
         }
         match msg {
+            InterfoldEventData::EvmLogObserved(ref log)
+                if log.event_name == "C4RosterAccepted"
+                    && ec.source() == e3_events::EventSource::Evm
+                    && self.effects_enabled
+                    && self.params_profile.is_sync_x3() =>
+            {
+                if self
+                    .state
+                    .get()
+                    .is_some_and(|s| Some(&s.e3_id) == log.e3_id.as_ref())
+                {
+                    self.reconcile_c4(ec, ctx);
+                }
+            }
             InterfoldEventData::SynchronizedRecipientProofReady(data) => {
                 if let Err(error) =
                     self.accept_synchronized_setup(TypedEvent::new(data, ec.clone()), ctx)
@@ -93,10 +107,12 @@ impl Handler<InterfoldEvent> for ThresholdKeyshare {
                 });
             }
             InterfoldEventData::DKGRecursiveAggregationComplete(data) => {
-                if self
-                    .state
-                    .get()
-                    .is_some_and(|state| state.party_id == data.party_id)
+                // A later C4 round still needs the original encrypted own share and dealer plan.
+                if !self.canonical_keys.uses_c4_rounds(&data.e3_id)
+                    && self
+                        .state
+                        .get()
+                        .is_some_and(|state| state.party_id == data.party_id)
                 {
                     if let Err(error) = self.clear_pending_recovery_payload(&ec) {
                         error!(%error, "Could not clear completed DKG proof work");
@@ -123,11 +139,15 @@ impl Handler<InterfoldEvent> for ThresholdKeyshare {
                 if let Err(err) = result {
                     error!("DKG roster coordination failed: {err}");
                     self.bus.with_ec(&ec).err(EType::KeyGeneration, err);
+                } else if is_ready {
+                    self.reconcile_c4(ec, ctx);
                 }
             }
             InterfoldEventData::AggregatorChanged(data) => {
-                if let Err(err) = self.handle_aggregator_changed(data, ec) {
+                if let Err(err) = self.handle_aggregator_changed(data, ec.clone()) {
                     error!("Could not update the DKG aggregator role: {err}");
+                } else {
+                    self.reconcile_c4(ec, ctx);
                 }
             }
             InterfoldEventData::EncryptionKeyCreated(data) => {
@@ -137,13 +157,15 @@ impl Handler<InterfoldEvent> for ThresholdKeyshare {
             }
             InterfoldEventData::PkGenerationProofSigned(data) => {
                 trap(EType::KeyGeneration, &self.bus.with_ec(&ec), || {
-                    self.handle_pk_generation_proof_signed(TypedEvent::new(data, ec))
+                    self.handle_pk_generation_proof_signed(TypedEvent::new(data, ec.clone()))
                 });
+                self.reconcile_c4(ec, ctx);
             }
             InterfoldEventData::DkgProofSigned(data) => {
                 trap(EType::KeyGeneration, &self.bus.with_ec(&ec), || {
-                    self.handle_share_computation_proof_signed(TypedEvent::new(data, ec))
+                    self.handle_share_computation_proof_signed(TypedEvent::new(data, ec.clone()))
                 });
+                self.reconcile_c4(ec, ctx);
             }
             InterfoldEventData::E3RequestComplete(data) => {
                 self.notify_sync(ctx, TypedEvent::new(data, ec))
@@ -178,13 +200,30 @@ impl Handler<InterfoldEvent> for ThresholdKeyshare {
                 }
             }
             InterfoldEventData::DecryptionKeyShared(data) => {
-                self.handle_decryption_key_shared(data, ec, ctx.address())
+                if let Err(error) =
+                    self.handle_decryption_key_shared(data, ec.clone(), ctx.address())
+                {
+                    error!(%error, "Failed to handle DecryptionKeyShared");
+                    if self.pending.c4_history.is_some() {
+                        // The live row was journaled after the last scan. Deduplication
+                        // can suppress a retransmission even though local admission failed.
+                        self.pending.c4_scanned = None;
+                        self.retry_c4_start(crate::synchronized::StartC4(ec), ctx);
+                    }
+                }
             }
             InterfoldEventData::DecryptionShareProofSigned(data) => {
                 self.notify_sync(ctx, TypedEvent::new(data, ec))
             }
             InterfoldEventData::ShareVerificationComplete(data) => {
                 self.notify_sync(ctx, TypedEvent::new(data, ec))
+            }
+            InterfoldEventData::AggregationResumed(data)
+                if data.phase == AggregationPhase::DkgRoster =>
+            {
+                trap(EType::KeyGeneration, &self.bus.with_ec(&ec), || {
+                    self.resume_c4_verification(data, ec, ctx)
+                });
             }
             InterfoldEventData::ComputeResponse(data) => {
                 self.notify_sync(ctx, TypedEvent::new(data, ec))
@@ -194,13 +233,15 @@ impl Handler<InterfoldEvent> for ThresholdKeyshare {
             }
             InterfoldEventData::CommitteeMemberExpelled(data) => {
                 trap(EType::KeyGeneration, &self.bus.with_ec(&ec), || {
-                    self.handle_committee_member_expelled(data, ec)
+                    self.handle_committee_member_expelled(data, ec.clone())
                 });
+                self.reconcile_c4(ec, ctx);
             }
             InterfoldEventData::CommitteeMemberExcluded(data) => {
                 trap(EType::KeyGeneration, &self.bus.with_ec(&ec), || {
-                    self.handle_committee_member_excluded(data, ec)
+                    self.handle_committee_member_excluded(data, ec.clone())
                 });
+                self.reconcile_c4(ec, ctx);
             }
             InterfoldEventData::EffectsEnabled(_) => {
                 // Broadcast once at the end of boot sync. Re-drive any of this node's own
@@ -218,6 +259,7 @@ impl Handler<InterfoldEvent> for ThresholdKeyshare {
             }
             _ => (),
         }
+        self.drive_c4_relay(ctx);
         if self.pending.synchronized_consent.is_some()
             && (self.canonical_key_published || self.bus.is_shutting_down())
         {

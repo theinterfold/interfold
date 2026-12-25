@@ -30,9 +30,9 @@ mod state;
 mod transitions;
 
 pub(crate) use state::{
-    DecryptionProofKind, NodeAggregationMeta, PendingAggregationProof, PendingDecryptionProofs,
-    PendingPkAggregationProof, PendingProofRequest, PendingShareDecryptionProof,
-    PendingThresholdProofs, ThresholdProofKind,
+    C4Dispatch, DecryptionProofKind, NodeAggregationMeta, PendingAggregationProof,
+    PendingDecryptionProofs, PendingPkAggregationProof, PendingProofRequest,
+    PendingShareDecryptionProof, PendingThresholdProofs, ThresholdProofKind,
 };
 pub(crate) use transitions::{plan_decryption_dispatch, plan_threshold_dispatch};
 

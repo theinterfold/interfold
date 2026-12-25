@@ -158,6 +158,18 @@ pub type DkgTimingReader = Arc<dyn Fn(E3id) -> DkgTimingFuture + Send + Sync>;
 /// Process-local bridge data rebuilt from the versioned keyshare recovery record.
 #[derive(Default)]
 struct PendingKeyshareWork {
+    c4_history: Option<Recipient<e3_events::EventStoreQueryBy<e3_events::SeqAgg>>>,
+    c4_scanned: Option<alloy::primitives::B256>,
+    c4_relay: Option<crate::synchronized::C4Relay>,
+    c4_attempt: Option<SpawnHandle>,
+    c4_retries: crate::synchronized::C4Retries,
+    c4_start_retry: Option<SpawnHandle>,
+    c4_start_failures: u32,
+    c4_calculation: Option<CorrelationId>,
+    c4_dispatch: Option<EventId>,
+    c4_resume: Option<CorrelationId>,
+    /// Local verdicts awaiting a rebuilt dispatch or retry of a refused write or publication.
+    held_c4_verdicts: HashMap<EventId, TypedEvent<ShareVerificationComplete>>,
     synchronized_result: Option<TypedEvent<e3_events::SynchronizedRecipientProofReady>>,
     synchronized_consent: Option<e3_events::SynchronizedDkgConsentPublished>,
     /// Replayed key-generation output waiting for encryption-key recovery.
@@ -345,6 +357,16 @@ impl ThresholdKeyshare {
 
     pub fn with_canonical_keys(mut self, keys: crate::canonical_key::CanonicalPublicKeys) -> Self {
         self.canonical_keys = keys;
+        self
+    }
+
+    pub(crate) fn with_c4_history(
+        mut self,
+        history: Option<Recipient<e3_events::EventStoreQueryBy<e3_events::SeqAgg>>>,
+    ) -> Self {
+        if self.params_profile.is_sync_x3() {
+            self.pending.c4_history = history;
+        }
         self
     }
 

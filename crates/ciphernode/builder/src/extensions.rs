@@ -125,6 +125,7 @@ impl CiphernodeBuilder {
                 signer.clone(),
                 canonical_keys.clone(),
             )
+            .with_c4_history(storage.seq_eventstore.clone())
             .with_decryption_runtime(runtime.clone()),
         );
 

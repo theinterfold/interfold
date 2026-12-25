@@ -53,6 +53,8 @@ impl Handler<RetireSynchronizedPublication> for PublicKeyAggregator {
 pub(in crate::actors::publickey_aggregator) struct SynchronizedPublication {
     pub record: Option<PublicationRecord>,
     pub repository: Repository<PublicationRecord>,
+    history: Recipient<EventStoreQueryBy<SeqAgg>>,
+    scanned: Option<alloy::primitives::B256>,
     pub keys: CanonicalPublicKeys,
     pub interfold: Address,
     in_flight: Option<ComputeRequest>,
@@ -70,6 +72,7 @@ impl PublicKeyAggregator {
     pub(crate) fn with_synchronized_publication(
         mut self,
         repository: Repository<PublicationRecord>,
+        history: Recipient<EventStoreQueryBy<SeqAgg>>,
         keys: CanonicalPublicKeys,
         interfold: Address,
         selection: Option<TypedEvent<CiphernodeSelected>>,
@@ -80,6 +83,8 @@ impl PublicKeyAggregator {
                 PublicationRecord::new(selected, ec)
             }),
             repository,
+            history,
+            scanned: None,
             keys,
             interfold,
             in_flight: None,
@@ -97,7 +102,6 @@ impl PublicKeyAggregator {
 
     pub(crate) async fn recover_synchronized_publication(
         &mut self,
-        history: &Recipient<EventStoreQueryBy<SeqAgg>>,
         meta: &e3_request::E3Meta,
     ) -> Result<()> {
         let runtime = self
@@ -109,7 +113,7 @@ impl PublicKeyAggregator {
             .await?;
         let id = self.e3_id.clone();
         if runtime.record.is_none() {
-            crate::history::visit_e3_history(history, &id, |event| {
+            crate::history::visit_e3_history(&runtime.history, &id, |event| {
                 if let InterfoldEventData::CiphernodeSelected(selected) = event.get_data() {
                     runtime.record = Some(PublicationRecord::new(
                         selected.clone(),
@@ -135,9 +139,40 @@ impl PublicKeyAggregator {
                 "recovered publication selection differs from finalized committee"
             );
         }
-        record.validate(runtime.interfold)?;
-        // The mutable SS snapshot cursor may have passed inputs delivered before local C4
-        // fixation. Scan the complete E3 history, including that prefix, with effects fenced.
+        record.validate(runtime.interfold, &runtime.keys)?;
+        if record.superseded(&runtime.keys) {
+            record.reset_c4();
+        }
+        let round = runtime.keys.c4_round(&id);
+        Self::scan_publication_inputs(
+            &runtime.history,
+            record,
+            runtime.interfold,
+            &runtime.keys,
+            round.as_ref(),
+        )
+        .await?;
+        runtime.scanned = round.map(|r| r.digest);
+        record.prune_consents(runtime.keys.synchronized_context(&id))?;
+        record.validate(runtime.interfold, &runtime.keys)?;
+        runtime.repository.write_sync(record).await?;
+        if let Some(progress) = record.c4_progress(&runtime.keys) {
+            runtime.keys.record_c4_progress(&id, progress);
+        }
+        Ok(())
+    }
+
+    // Include the prefix covered by snapshot cursors. Only the confirmed roster can select
+    // recipient rows. A pre-confirmation peer message can already be in the dedup window.
+    async fn scan_publication_inputs(
+        history: &Recipient<EventStoreQueryBy<SeqAgg>>,
+        record: &mut PublicationRecord,
+        interfold: Address,
+        keys: &CanonicalPublicKeys,
+        round: Option<&e3_request::canonical_key::C4Round>,
+    ) -> Result<()> {
+        let id = record.selected.e3_id.clone();
+        let reserves = keys.uses_c4_rounds(&id);
         crate::history::visit_e3_history(history, &id, |event| {
             let data = event.get_data();
             if matches!(
@@ -147,26 +182,21 @@ impl PublicKeyAggregator {
                     | InterfoldEventData::SynchronizedDkgProofPublished(_)
                     | InterfoldEventData::SynchronizedDkgConsentPublished(_)
             ) {
+                if let Some(round) = round {
+                    if record.check_c4_input(round, data).is_err() {
+                        return Ok(());
+                    }
+                } else if reserves && !matches!(data, InterfoldEventData::KeyshareCreated(_)) {
+                    return Ok(());
+                }
                 let mut next = record.clone();
-                if next
-                    .intake(
-                        data,
-                        event.get_ctx(),
-                        runtime.interfold,
-                        runtime.keys.synchronized_context(&id),
-                    )
-                    .is_ok()
-                {
+                if next.intake(data, event.get_ctx(), interfold, keys).is_ok() {
                     *record = next;
                 }
             }
             Ok(())
         })
-        .await?;
-        record.prune_consents(runtime.keys.synchronized_context(&id))?;
-        record.validate(runtime.interfold)?;
-        runtime.repository.write_sync(record).await?;
-        Ok(())
+        .await
     }
 
     pub(in crate::actors::publickey_aggregator) fn route_synchronized_publication(
@@ -193,6 +223,39 @@ impl PublicKeyAggregator {
         ec: &EventContext<Sequenced>,
         ctx: &mut Context<Self>,
     ) -> Result<()> {
+        if let Some(runtime) = &mut self.synchronized {
+            if let Some(record) = &mut runtime.record {
+                if record.superseded(&runtime.keys) {
+                    record.reset_c4();
+                    runtime.published = false;
+                    runtime.in_flight = None;
+                    runtime.invalid_work = false;
+                    runtime.retry_delay = Duration::from_secs(1);
+                    for timer in [
+                        runtime.outcome_timer.take(),
+                        runtime.retry.take(),
+                        runtime.flush_retry.take(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        ctx.cancel_future(timer);
+                    }
+                }
+                if let Some(round) = runtime.keys.c4_round(&self.e3_id) {
+                    record.check_c4_input(&round, data)?;
+                } else if runtime.keys.uses_c4_rounds(&self.e3_id)
+                    && matches!(
+                        data,
+                        InterfoldEventData::SynchronizedDkgConsentPublished(_)
+                            | InterfoldEventData::SynchronizedRecipientProofReady(_)
+                            | InterfoldEventData::SynchronizedDkgProofPublished(_)
+                    )
+                {
+                    return Ok(());
+                }
+            }
+        }
         // Many capabilities share this E3's compute mailbox. Only our current correlation can
         // answer this phase; unrelated and superseded outcomes are not aggregation errors.
         let pending = self
@@ -212,23 +275,28 @@ impl PublicKeyAggregator {
             }
             _ => {}
         }
-        if !matches!(
-            data,
-            InterfoldEventData::EffectsEnabled(_)
-                | InterfoldEventData::AggregatorChanged(_)
-                | InterfoldEventData::CommitteePublished(_)
-                | InterfoldEventData::E3StageChanged(_)
-                | InterfoldEventData::E3RequestComplete(_)
-                | InterfoldEventData::E3Failed(_)
-                | InterfoldEventData::KeyshareCreated(_)
-                | InterfoldEventData::SynchronizedRecipientProofReady(_)
-                | InterfoldEventData::SynchronizedDkgProofPublished(_)
-                | InterfoldEventData::SynchronizedDkgConsentPublished(_)
-                | InterfoldEventData::ComputeResponse(_)
-                | InterfoldEventData::ComputeRequestError(_)
-                | InterfoldEventData::AggregationResumed(_)
-                | InterfoldEventData::SynchronizedDkgContextEstablished(_)
-        ) {
+        let confirmed = matches!(data, InterfoldEventData::EvmLogObserved(log)
+            if log.event_name == "C4RosterAccepted" && ec.source() == EventSource::Evm
+                && log.e3_id.as_ref() == Some(&self.e3_id));
+        if !confirmed
+            && !matches!(
+                data,
+                InterfoldEventData::EffectsEnabled(_)
+                    | InterfoldEventData::AggregatorChanged(_)
+                    | InterfoldEventData::CommitteePublished(_)
+                    | InterfoldEventData::E3StageChanged(_)
+                    | InterfoldEventData::E3RequestComplete(_)
+                    | InterfoldEventData::E3Failed(_)
+                    | InterfoldEventData::KeyshareCreated(_)
+                    | InterfoldEventData::SynchronizedRecipientProofReady(_)
+                    | InterfoldEventData::SynchronizedDkgProofPublished(_)
+                    | InterfoldEventData::SynchronizedDkgConsentPublished(_)
+                    | InterfoldEventData::ComputeResponse(_)
+                    | InterfoldEventData::ComputeRequestError(_)
+                    | InterfoldEventData::AggregationResumed(_)
+                    | InterfoldEventData::SynchronizedDkgContextEstablished(_)
+            )
+        {
             return Ok(());
         }
         if matches!(
@@ -388,12 +456,7 @@ impl PublicKeyAggregator {
                     ctx.cancel_future(timer);
                 }
             }
-            _ => next.intake(
-                data,
-                ec,
-                runtime.interfold,
-                runtime.keys.synchronized_context(&self.e3_id),
-            )?,
+            _ => next.intake(data, ec, runtime.interfold, &runtime.keys)?,
         }
         self.flush_synchronized_publication(next, ctx)
     }
@@ -407,8 +470,52 @@ impl PublicKeyAggregator {
             .synchronized
             .as_mut()
             .context("missing publication owner")?;
+        if let Some(round) = runtime
+            .keys
+            .c4_round(&self.e3_id)
+            .filter(|round| runtime.scanned != Some(round.digest))
+        {
+            let history = runtime.history.clone();
+            let keys = runtime.keys.clone();
+            let interfold = runtime.interfold;
+            runtime.record = Some(next.clone());
+            runtime.flush_pending = true;
+            ctx.wait(
+                async move {
+                    Self::scan_publication_inputs(
+                        &history,
+                        &mut next,
+                        interfold,
+                        &keys,
+                        Some(&round),
+                    )
+                    .await?;
+                    Ok::<_, anyhow::Error>((round.digest, next))
+                }
+                .into_actor(self)
+                .map(|result, actor, ctx| {
+                    let result = result.and_then(|(digest, next)| {
+                        let runtime = actor.synchronized.as_mut().expect("configured owner");
+                        if runtime
+                            .keys
+                            .c4_round(&actor.e3_id)
+                            .is_none_or(|r| r.digest != digest)
+                        {
+                            return Ok(());
+                        }
+                        runtime.scanned = Some(digest);
+                        actor.flush_synchronized_publication(next, ctx)
+                    });
+                    if let Err(error) = result {
+                        actor.bus.err(EType::PublickeyAggregation, error);
+                        actor.retry_synchronized_flush(ctx);
+                    }
+                }),
+            );
+            return Ok(());
+        }
         next.prune_consents(runtime.keys.synchronized_context(&self.e3_id))?;
-        next.validate(runtime.interfold)?;
+        next.validate(runtime.interfold, &runtime.keys)?;
         if self.effects_enabled && self.is_aggregator && next.native()?.is_some() {
             next.started = true;
         }
@@ -442,6 +549,9 @@ impl PublicKeyAggregator {
                     let runtime = actor.synchronized.as_mut().expect("configured owner");
                     runtime.flush_pending = false;
                     runtime.flush_failures = 0;
+                    if let Some(progress) = runtime.record.as_ref().and_then(|record| record.c4_progress(&runtime.keys)) {
+                        runtime.keys.record_c4_progress(&actor.e3_id, progress);
+                    }
                     if let Some(retry) = runtime.flush_retry.take() {
                         ctx.cancel_future(retry);
                     }
@@ -585,6 +695,9 @@ impl PublicKeyAggregator {
         let Some(record) = &runtime.record else {
             return Ok(());
         };
+        if record.superseded(&runtime.keys) {
+            return Ok(());
+        }
         let Some(native) = record.native()? else {
             return Ok(());
         };

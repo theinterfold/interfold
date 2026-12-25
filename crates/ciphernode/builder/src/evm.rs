@@ -90,6 +90,14 @@ impl CiphernodeBuilder {
                 .await?;
                 attach_slashing_manager(&mut readers, provider_cache, storage, slashing_manager)
                     .await?;
+                #[cfg(feature = "test-helpers")]
+                for &(chain, wrapper) in &self.c4_wrappers {
+                    if chain == readers.chain_id {
+                        readers
+                            .system
+                            .with_c4_wrapper(&protocol.canonical_keys, wrapper)?;
+                    }
+                }
                 attach_capacity_refresher(&readers, provider_cache, protocol).await?;
             } else {
                 readers
