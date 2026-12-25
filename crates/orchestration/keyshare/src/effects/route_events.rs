@@ -222,7 +222,7 @@ impl Handler<InterfoldEvent> for ThresholdKeyshare {
                 if data.phase == AggregationPhase::DkgRoster =>
             {
                 trap(EType::KeyGeneration, &self.bus.with_ec(&ec), || {
-                    self.resume_c4_verification(data, ec)
+                    self.resume_c4_verification(data, ec, ctx)
                 });
             }
             InterfoldEventData::ComputeResponse(data) => {

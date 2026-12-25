@@ -168,8 +168,8 @@ struct PendingKeyshareWork {
     c4_calculation: Option<CorrelationId>,
     c4_dispatch: Option<EventId>,
     c4_resume: Option<CorrelationId>,
-    /// Local verdicts replayed before the C4 collector is rebuilt at EffectsEnabled.
-    replayed_c4_verdicts: HashMap<EventId, TypedEvent<ShareVerificationComplete>>,
+    /// Local verdicts awaiting a rebuilt dispatch or retry of a refused write or publication.
+    held_c4_verdicts: HashMap<EventId, TypedEvent<ShareVerificationComplete>>,
     synchronized_result: Option<TypedEvent<e3_events::SynchronizedRecipientProofReady>>,
     synchronized_consent: Option<e3_events::SynchronizedDkgConsentPublished>,
     /// Replayed key-generation output waiting for encryption-key recovery.

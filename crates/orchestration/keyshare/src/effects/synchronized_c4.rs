@@ -562,7 +562,7 @@ impl ThresholdKeyshare {
     ) -> Result<()> {
         let recovery = self.recovery.try_get()?;
         let Some(history) = self.c4_history_to_scan(&round, &recovery).cloned() else {
-            if self.pending.c4_calculation.is_none() {
+            if self.pending.c4_calculation.is_none() && self.pending.c4_dispatch.is_none() {
                 self.pending.c4_start_failures = 0;
             }
             return Ok(());
@@ -626,7 +626,7 @@ impl ThresholdKeyshare {
                     return;
                 }
                 actor.pending.c4_scanned = Some(round.digest);
-                if actor.pending.c4_calculation.is_none() {
+                if actor.pending.c4_calculation.is_none() && actor.pending.c4_dispatch.is_none() {
                     actor.pending.c4_start_failures = 0;
                 }
             }),
@@ -686,13 +686,18 @@ impl ThresholdKeyshare {
                 self.discard_unanchored_synchronized_c4(&ec)?;
                 if recovery.decryption_verification_complete.is_none()
                     && self.pending.c4_dispatch.is_none()
-                    && self.decryption_key_shared_collector.is_none()
+                    && (self.decryption_key_shared_collector.is_none()
+                        || self.pending.c4_verification_shares.is_some())
                 {
                     self.replay_decryption_key_shares(&self.recovery.try_get()?, ctx.address())?;
                 }
+                self.pending.share_decryption_data = None;
+                self.pending.c4_verification_shares = None;
                 self.publish_synchronized_recipient_inputs(ec.clone())?;
                 self.bus.publish((**pending).clone(), ec.clone())?;
-                if let Some(verification) = recovery.decryption_verification_complete {
+                if let Some(dispatch) = self.pending.c4_dispatch {
+                    self.request_c4_resume(dispatch)?;
+                } else if let Some(verification) = recovery.decryption_verification_complete {
                     self.handle_share_verification_complete(verification)?;
                 }
                 self.drive_synchronized_setup_definition(ctx)?;

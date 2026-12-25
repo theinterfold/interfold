@@ -3,6 +3,7 @@
 //! Typed Actix handlers, failure mapping, and actor cleanup.
 
 use super::*;
+use crate::synchronized::StartC4;
 
 impl ThresholdKeyshare {
     pub(crate) fn observe_canonical_stage(&mut self, e3_id: &E3id, stage: &E3Stage) {
@@ -127,11 +128,15 @@ impl Handler<TypedEvent<ComputeResponse>> for ThresholdKeyshare {
         msg: TypedEvent<ComputeResponse>,
         ctx: &mut Self::Context,
     ) -> Self::Result {
-        trap(
-            EType::KeyGeneration,
-            &self.bus.with_ec(msg.get_ctx()),
-            || self.handle_compute_response(msg, ctx.address()),
-        )
+        let ec = msg.get_ctx().clone();
+        trap(EType::KeyGeneration, &self.bus.with_ec(&ec), || {
+            let calculating = self.pending.c4_calculation.is_some();
+            let result = self.handle_compute_response(msg, ctx.address());
+            if result.is_err() && calculating && self.pending.c4_calculation.is_none() {
+                self.retry_c4_start(StartC4(ec), ctx);
+            }
+            result
+        })
     }
 }
 
@@ -179,7 +184,7 @@ impl Handler<TypedEvent<ComputeRequestError>> for ThresholdKeyshare {
                 return;
             }
             self.pending.c4_calculation = None;
-            self.retry_c4_start(crate::synchronized::StartC4(ec), ctx);
+            self.retry_c4_start(StartC4(ec), ctx);
         }
         let owned = matches!(
             error_kind,
@@ -299,6 +304,11 @@ impl Handler<TypedEvent<ShareVerificationComplete>> for ThresholdKeyshare {
                 }
                 let ready = msg.kind == VerificationKind::ShareProofs;
                 let ec = msg.get_ctx().clone();
+                if msg.kind == VerificationKind::DecryptionProofs
+                    && self.canonical_keys.uses_c4_rounds(&msg.e3_id)
+                {
+                    return self.apply_c4_verdict(msg, ec, ctx);
+                }
                 self.apply_share_verification(msg)?;
                 if ready {
                     self.reconcile_c4(ec, ctx);
@@ -437,7 +447,11 @@ impl Handler<TypedEvent<AllDecryptionKeySharesCollected>> for ThresholdKeyshare 
                     }
                 }
                 self.decryption_key_shared_collector = None;
-                self.dispatch_c4_verification(msg.shares, ec, ctx.address())
+                let result = self.dispatch_c4_verification(msg.shares, ec.clone(), ctx.address());
+                if result.is_err() && self.canonical_keys.uses_c4_rounds(&state.e3_id) {
+                    self.retry_c4_start(StartC4(ec), ctx);
+                }
+                result
             },
         )
     }

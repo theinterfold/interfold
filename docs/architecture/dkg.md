@@ -387,8 +387,10 @@ roster, keyshare retries the journal scan with backoff. Until the scan succeeds,
 expulsions justify a removal on that node. After an expulsion, the node still records authenticated
 deliveries from the other members, including on restart. These rows inform replacement decisions
 without restarting the interrupted calculation, verification or publication. Enqueuing a write does
-not guarantee a durable flush. A matching local calculation failure retries against current
-authority with a fresh correlation while the original window remains open.
+not guarantee a durable flush. Within the original window, a matching local calculation failure or a
+rejected proof-intent or phase write triggers a new calculation against current authority with a
+fresh correlation. Once the phase advances, keyshare reissues the saved proof job if the bus refuses
+it. A refused verification dispatch can be rebuilt from the accepted rows.
 
 A reserve may send its signed C1 contribution and dealer join only once. The collectors retain
 authenticated candidates by full-N slot, even after the initial plan completes. Only the new plan's
@@ -403,9 +405,12 @@ omission by itself supplies local evidence for removal.
 A new H requires fresh C4 and recipient proofs, summed SK and directed-key bundle commitments,
 dealer batch, C5, publication proof and every H consent. Equal C4 verdicts from different dispatches
 must both reach keyshare. A local verdict replayed before effects resume waits for the rebuilt
-dispatch with the same ordered proofs. Recovery rechecks the confirmed roster and applies the
-verdict under a fresh chain-scoped `AggregationResumed` so the snapshot cursor cannot discard the
-write as stale. A successor can change the aggregate public key.
+dispatch with the same ordered proofs. If a verdict write, authorization or `KeyshareCreated`
+publication fails, keyshare retains the matching verdict in memory. Redispatch alone can be
+deduplicated. Recovery rechecks the confirmed roster and applies the verdict under a fresh
+chain-scoped `AggregationResumed` so the snapshot cursor cannot discard the write as stale. The
+in-memory retry cannot recover a verdict lost across a crash before the replay cursor. A successor
+can change the aggregate public key.
 
 The registry transaction checks the current H through the wrapper and installs the proof-bound key,
 H and batch atomically. Advancement first invalidates even a fully signed parent. Publication first

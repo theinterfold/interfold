@@ -194,6 +194,9 @@ impl ThresholdKeyshare {
                     && self.current_c4(&round)?,
                 "stale synchronized calculation"
             );
+            // The matching worker has finished. A refused write must let StartC4 replan;
+            // a refusal after the phase transition instead reuses the saved proof job.
+            self.pending.c4_calculation = None;
         }
         let output: CalculateDecryptionKeyResponse = res
             .try_into()
@@ -294,7 +297,6 @@ impl ThresholdKeyshare {
 
         self.stop_threshold_share_collector()?;
         self.pending.parked_share_verdicts.clear();
-        self.pending.c4_calculation = None;
         self.pending.c4_start_failures = 0;
         // A confirmed round may still need the exact original verification batch for reserves.
         if self.canonical_keys.c4_round(e3_id).is_none() {

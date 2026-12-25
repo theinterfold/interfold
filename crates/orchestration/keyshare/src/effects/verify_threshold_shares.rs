@@ -229,11 +229,10 @@ impl ThresholdKeyshare {
             if !self.effects_enabled || self.pending.c4_dispatch.is_none() {
                 // Replay can consume the delivery before the collector has resumed.
                 // At most one distinct local dispatch per roster, and at most N rosters.
-                if self.pending.replayed_c4_verdicts.len()
-                    < self.state.try_get()?.threshold_n as usize
+                if self.pending.held_c4_verdicts.len() < self.state.try_get()?.threshold_n as usize
                 {
                     self.pending
-                        .replayed_c4_verdicts
+                        .held_c4_verdicts
                         .entry(dispatch)
                         .or_insert_with(|| msg.clone());
                 }
@@ -393,13 +392,11 @@ impl ThresholdKeyshare {
                 }
             }
             VerificationKind::DecryptionProofs => {
-                if self.canonical_keys.c4_round(e3_id).is_some() {
-                    self.pending.c4_dispatch = None;
-                    self.pending.c4_resume = None;
-                    if !msg.dishonest_parties.is_empty() {
-                        // Keep the full H fixed until another confirmed proposal replaces it.
-                        return Ok(());
-                    }
+                if self.canonical_keys.c4_round(e3_id).is_some()
+                    && !msg.dishonest_parties.is_empty()
+                {
+                    // Keep the full H fixed until another confirmed proposal replaces it.
+                    return Ok(());
                 }
                 // C4 verification complete — update honest set and publish KeyshareCreated
                 if !msg.dishonest_parties.is_empty() {

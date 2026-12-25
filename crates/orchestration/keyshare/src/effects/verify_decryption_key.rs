@@ -438,19 +438,8 @@ impl ThresholdKeyshare {
             return self.bus.publish(dispatch, ec);
         }
         let id = EventId::hash(&dispatch);
-        // The snapshot cursor can already be past the verdict. Apply it under a fresh
-        // event on this E3's chain, retaining the original dispatch as evidence.
-        if let Some(verdict) = self.pending.replayed_c4_verdicts.get(&id) {
-            let correlation_id = CorrelationId::new();
-            self.bus.publish(
-                e3_events::AggregationResumed {
-                    e3_id: e3_id.clone(),
-                    phase: AggregationPhase::DkgRoster,
-                    correlation_id,
-                },
-                verdict.get_ctx().clone(),
-            )?;
-            self.pending.c4_resume = Some(correlation_id);
+        if self.pending.held_c4_verdicts.contains_key(&id) {
+            self.request_c4_resume(id)?;
         } else {
             self.bus.publish(dispatch, ec)?;
         }
@@ -458,10 +447,55 @@ impl ThresholdKeyshare {
         Ok(())
     }
 
+    // Both replay and a refused live write can leave the cursor past the verdict.
+    // Keep the original dispatch as evidence and write at a fresh position on this chain.
+    pub(super) fn request_c4_resume(&mut self, dispatch: EventId) -> Result<()> {
+        let Some(verdict) = self.pending.held_c4_verdicts.get(&dispatch) else {
+            return Ok(());
+        };
+        if self.pending.c4_resume.is_none() {
+            let correlation_id = CorrelationId::new();
+            self.bus.publish(
+                e3_events::AggregationResumed {
+                    e3_id: verdict.e3_id.clone(),
+                    phase: AggregationPhase::DkgRoster,
+                    correlation_id,
+                },
+                verdict.get_ctx().clone(),
+            )?;
+            self.pending.c4_resume = Some(correlation_id);
+        }
+        Ok(())
+    }
+
+    pub(in crate::actors::threshold_keyshare) fn apply_c4_verdict(
+        &mut self,
+        verdict: TypedEvent<ShareVerificationComplete>,
+        ec: EventContext<Sequenced>,
+        ctx: &mut actix::Context<Self>,
+    ) -> Result<()> {
+        let dispatch = verdict.get_ctx().causation_id();
+        self.pending.c4_resume = None;
+        let result = self.record_share_verification(&verdict, &ec).and_then(|_| {
+            self.handle_share_verification_complete(TypedEvent::new((*verdict).clone(), ec.clone()))
+        });
+        if result.is_err() {
+            // Redispatching the same ordered batch cannot elicit a second verdict.
+            self.pending.held_c4_verdicts.insert(dispatch, verdict);
+            self.retry_c4_start(crate::synchronized::StartC4(ec), ctx);
+        } else {
+            self.pending.held_c4_verdicts.remove(&dispatch);
+            self.pending.c4_dispatch = None;
+            self.pending.c4_start_failures = 0;
+        }
+        result
+    }
+
     pub(super) fn resume_c4_verification(
         &mut self,
         resume: e3_events::AggregationResumed,
         ec: EventContext<Sequenced>,
+        ctx: &mut actix::Context<Self>,
     ) -> Result<()> {
         if !self.effects_enabled
             || ec.source() != e3_events::EventSource::Local
@@ -473,12 +507,11 @@ impl ThresholdKeyshare {
         let Some(dispatch) = self.pending.c4_dispatch else {
             return Ok(());
         };
-        let Some(verdict) = self.pending.replayed_c4_verdicts.remove(&dispatch) else {
+        let Some(verdict) = self.pending.held_c4_verdicts.get(&dispatch).cloned() else {
             return Ok(());
         };
         if self.share_verification_applies(&verdict)? {
-            self.record_share_verification(&verdict, &ec)?;
-            self.handle_share_verification_complete(TypedEvent::new(verdict.into_inner(), ec))?;
+            self.apply_c4_verdict(verdict, ec, ctx)?;
         }
         Ok(())
     }

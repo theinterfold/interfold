@@ -27,28 +27,41 @@ impl Handler<AttachJournal> for ThresholdKeyshare {
     }
 }
 
-#[derive(Message)]
+#[derive(Clone, Message)]
 #[rtype(result = "()")]
-struct RecoveryMailbox(e3_data::StoreConnector);
+enum SnapshotMailbox {
+    State(StoreConnector),
+    Recovery(StoreConnector),
+}
 
-impl Handler<RecoveryMailbox> for ThresholdKeyshare {
+impl Handler<SnapshotMailbox> for ThresholdKeyshare {
     type Result = ();
-    fn handle(&mut self, mailbox: RecoveryMailbox, _: &mut Self::Context) {
-        self.recovery = e3_data::Persistable::new(self.recovery.get(), mailbox.0);
+    fn handle(&mut self, mailbox: SnapshotMailbox, _: &mut Self::Context) {
+        match mailbox {
+            SnapshotMailbox::State(store) => self.state = Persistable::new(self.state.get(), store),
+            SnapshotMailbox::Recovery(store) => {
+                self.recovery = Persistable::new(self.recovery.get(), store)
+            }
+        }
     }
 }
 
-async fn reject_snapshot_writes(node: &Node, id: &E3id) -> Result<RecoveryMailbox> {
+async fn reject_writes(node: &Node, mailbox: SnapshotMailbox) -> Result<SnapshotMailbox> {
     let closed = DataStore::from_in_mem(&e3_data::InMemStore::new(false).start());
     closed.shutdown().await?;
+    let mut offline = mailbox.clone();
+    let (SnapshotMailbox::State(store) | SnapshotMailbox::Recovery(store)) = &mut offline;
+    store.insert = closed.insert_recipient().clone();
+    node.actor.send(offline).await?;
+    Ok(mailbox)
+}
+
+async fn reject_snapshot_writes(node: &Node, id: &E3id) -> Result<SnapshotMailbox> {
     let store = node
         .repositories
         .threshold_keyshare_recovery(id)
         .to_connector();
-    let mut offline = store.clone();
-    offline.insert = closed.insert_recipient().clone();
-    node.actor.send(RecoveryMailbox(offline)).await?;
-    Ok(RecoveryMailbox(store))
+    reject_writes(node, SnapshotMailbox::Recovery(store)).await
 }
 
 async fn attach_journal(node: &Node, id: &E3id, rows: &[DecryptionKeyShared]) -> Result<BusHandle> {
@@ -659,11 +672,10 @@ async fn c4_reserve_small_keeps_incumbents_through_late_ready_and_a_missed_appro
     Ok(())
 }
 
-async fn expelled_micro(
+async fn confirmed_c4(
     dir: &Path,
-    install: bool,
+    size: CiphernodesCommitteeSize,
 ) -> Result<(Setup, Authority, Node, DecryptionRuntime)> {
-    let size = CiphernodesCommitteeSize::Micro;
     let mut setup = Setup::for_committee(
         vec![cipher(0).await?; size.values().n],
         Address::repeat_byte(1),
@@ -712,7 +724,7 @@ async fn expelled_micro(
     let first = C4Proposal {
         parent: B256::ZERO,
         deadline: authority.deadline,
-        dealers: signed_roster(&setup, &(0..5).collect())?.dealers,
+        dealers: signed_roster(&setup, &(0..size.values().h as u64).collect())?.dealers,
     };
     let parent = keys.c4_approval_digest(id, &first)?;
     keys.remember_c4_round(
@@ -723,12 +735,21 @@ async fn expelled_micro(
         now_unix_secs(),
     )?;
     attach_journal(&node, id, &[]).await?;
+    Ok((setup, authority, node, rt))
+}
+
+async fn expelled_micro(
+    dir: &Path,
+    install: bool,
+) -> Result<(Setup, Authority, Node, DecryptionRuntime)> {
+    let (setup, authority, node, rt) = confirmed_c4(dir, CiphernodesCommitteeSize::Micro).await?;
+    let id = &setup.selected[0].e3_id;
     if install {
         compute(&node, 49, None).await?;
     }
     let mut expelled = expulsion_of(id, 1);
     expelled.node = setup.signers[1].address();
-    actor
+    node.actor
         .send(keyshare_event(expelled, 50, EventSource::Local))
         .await?;
     Ok((setup, authority, node, rt))
@@ -798,32 +819,34 @@ async fn c4_reserve_keeps_interrupted_incumbents_after_expulsion() -> Result<()>
     node.stop().await
 }
 
+fn delivery(setup: &Setup, owner: usize, dealers: &BTreeSet<u64>) -> Result<DecryptionKeyShared> {
+    let id = &setup.selected[0].e3_id;
+    let DecryptionKeyPlan::Proceed {
+        sk_request,
+        synchronized: Some(material),
+        ..
+    } = setup.plan_for(owner, dealers)?
+    else {
+        anyhow::bail!("missing dealer {owner} plan");
+    };
+    c4_message(
+        setup,
+        owner,
+        signed(
+            setup,
+            owner,
+            ProofType::C4aSkShareDecryption,
+            c4_fields(&sk_request, &material, id)?,
+        )?,
+    )
+}
+
 #[actix::test]
 async fn c4_reserve_rechecks_deliveries_after_expulsion_and_restart() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let (setup, authority, node, rt) = expelled_micro(dir.path(), true).await?;
     let id = &setup.selected[0].e3_id;
-    let delivery = |owner, dealers: &BTreeSet<u64>| {
-        let DecryptionKeyPlan::Proceed {
-            sk_request,
-            synchronized: Some(material),
-            ..
-        } = setup.plan_for(owner, dealers)?
-        else {
-            anyhow::bail!("missing dealer {owner} plan");
-        };
-        c4_message(
-            &setup,
-            owner,
-            signed(
-                &setup,
-                owner,
-                ProofType::C4aSkShareDecryption,
-                c4_fields(&sk_request, &material, id)?,
-            )?,
-        )
-    };
-    let old = delivery(2, &(0..5).collect())?;
+    let old = delivery(&setup, 2, &(0..5).collect())?;
     node.actor
         .send(keyshare_event(old, 51, EventSource::Net))
         .await?;
@@ -851,7 +874,7 @@ async fn c4_reserve_rechecks_deliveries_after_expulsion_and_restart() -> Result<
         .send(keyshare_event(expelled, 53, EventSource::Local))
         .await?;
     let window = authority.window(id).await?;
-    let row = delivery(3, &dealers)?;
+    let row = delivery(&setup, 3, &dealers)?;
     let mut saved = node.root(id).await?;
     node.actor.send(StopForReopen).await??;
     // Reopen the checkpoint after the successor roster write, before cleanup was accepted.
@@ -898,6 +921,281 @@ async fn c4_reserve_rechecks_deliveries_after_expulsion_and_restart() -> Result<
     ensure!(
         error.to_string().contains("lacks local evidence"),
         "{error}"
+    );
+    node.stop().await
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<()>")]
+struct SaturateC4(InterfoldEvent);
+
+impl Handler<SaturateC4> for ThresholdKeyshare {
+    type Result = Result<()>;
+    fn handle(&mut self, msg: SaturateC4, ctx: &mut Self::Context) -> Self::Result {
+        for _ in 0..e3_utils::MAILBOX_LIMIT_LARGE {
+            self.bus.publish_without_context(EffectsEnabled::new())?;
+        }
+        self.notify_sync(ctx, msg.0);
+        Ok(())
+    }
+}
+
+#[actix::test]
+async fn c4_reserve_retries_rejected_calculation_writes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (setup, _, node, _) = confirmed_c4(dir.path(), COMMITTEE).await?;
+    let id = &setup.selected[0].e3_id;
+    let mut job = compute(&node, 49, None).await?;
+    let state = node.repositories.threshold_keyshare(id);
+    tokio::time::pause();
+    for (phase, mailbox) in [
+        (
+            "proof intent",
+            SnapshotMailbox::Recovery(
+                node.repositories
+                    .threshold_keyshare_recovery(id)
+                    .to_connector(),
+            ),
+        ),
+        (
+            "phase transition",
+            SnapshotMailbox::State(state.to_connector()),
+        ),
+    ] {
+        let reconnect = reject_writes(&node, mailbox).await?;
+        let retry = node.bus.wait_for(EventType::ComputeRequest);
+        let output = response(&setup, 0, job)?;
+        node.actor
+            .send(TypedEvent::new(output.clone(), test_ec(50)))
+            .await?;
+        node.actor.send(reconnect).await?;
+        ensure!(matches!(
+            state.read().await?.unwrap().state,
+            KeyshareState::AggregatingDecryptionKey(_)
+        ));
+        let event = actix::clock::timeout(Duration::from_secs(10), retry)
+            .await
+            .with_context(|| format!("C4 stopped after a rejected {phase} write"))??;
+        let InterfoldEventData::ComputeRequest(next) = event.into_data() else {
+            anyhow::bail!("wrong retry");
+        };
+        assert_ne!(next.correlation_id, output.correlation_id);
+        node.actor
+            .send(TypedEvent::new(output, test_ec(51)))
+            .await?;
+        ensure!(node
+            .root(id)
+            .await?
+            .decryption_share_proofs_pending
+            .is_none());
+        job = next;
+    }
+    // Both writes now succeed, but the proof request cannot enter the bus. A peer has
+    // already delivered its share; it will not retransmit it to the new collector.
+    let row = delivery(&setup, 1, &[0, 1].into())?;
+    node.actor
+        .send(keyshare_event(row.clone(), 52, EventSource::Net))
+        .await?;
+    node.bus.flush_event_pipeline().await?;
+    let proof = node.bus.wait_for(EventType::DecryptionShareProofsPending);
+    let dispatch = node.bus.wait_for(EventType::ShareVerificationDispatched);
+    node.actor
+        .send(SaturateC4(keyshare_event(
+            response(&setup, 0, job)?,
+            53,
+            EventSource::Local,
+        )))
+        .await??;
+    let saved = node
+        .root(id)
+        .await?
+        .decryption_share_proofs_pending
+        .unwrap();
+    let sent = actix::clock::timeout(Duration::from_secs(10), proof)
+        .await
+        .context("C4 lost its refused proof job")??;
+    ensure!(sent.into_data() == saved.into_inner().into());
+    check_dispatch(
+        actix::clock::timeout(Duration::from_secs(10), dispatch).await??,
+        &row,
+    )?;
+    node.stop().await
+}
+
+fn check_dispatch(event: InterfoldEvent, row: &DecryptionKeyShared) -> Result<()> {
+    ensure!(
+        matches!(event.into_data(), InterfoldEventData::ShareVerificationDispatched(d)
+        if d.kind == VerificationKind::DecryptionProofs && d.decryption_proofs.len() == 1
+            && d.decryption_proofs[0].signed_sk_decryption_proof == row.signed_sk_decryption_proof)
+    );
+    Ok(())
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<()>")]
+struct SaturateDispatch(DecryptionKeyShared);
+
+impl Handler<SaturateDispatch> for ThresholdKeyshare {
+    type Result = Result<()>;
+    fn handle(&mut self, msg: SaturateDispatch, ctx: &mut Self::Context) -> Self::Result {
+        // Record the authenticated row, then deliver the collector's result synchronously
+        // while the window is still full. Recovery must rebuild the real collector.
+        self.effects_enabled = false;
+        self.notify_sync(
+            ctx,
+            SaturateC4(keyshare_event(msg.0.clone(), 51, EventSource::Net)),
+        )?;
+        self.effects_enabled = true;
+        self.notify_sync(
+            ctx,
+            TypedEvent::new(
+                AllDecryptionKeySharesCollected {
+                    shares: [(msg.0.party_id, msg.0)].into(),
+                },
+                test_ec(51),
+            ),
+        );
+        Ok(())
+    }
+}
+
+#[actix::test]
+async fn c4_reserve_retries_refused_dispatch() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (setup, _, node, _) = confirmed_c4(dir.path(), COMMITTEE).await?;
+    let id = &setup.selected[0].e3_id;
+    let job = compute(&node, 49, None).await?;
+    node.actor
+        .send(TypedEvent::new(response(&setup, 0, job)?, test_ec(50)))
+        .await?;
+    let row = delivery(&setup, 1, &[0, 1].into())?;
+    node.bus.flush_event_pipeline().await?;
+    tokio::time::pause();
+    let dispatch = node.bus.wait_for(EventType::ShareVerificationDispatched);
+    node.actor.send(SaturateDispatch(row.clone())).await??;
+    ensure!(node.root(id).await?.decryption_key_shares.contains_key(&1));
+    let event = actix::clock::timeout(Duration::from_secs(10), dispatch)
+        .await
+        .context("C4 lost its refused dispatch")??;
+    check_dispatch(event, &row)?;
+    node.stop().await
+}
+
+// Both writes run in one synchronous handler. Accept the verdict, refuse its authorization.
+struct OneWrite(actix::Recipient<Insert>);
+impl Actor for OneWrite {
+    type Context = actix::Context<Self>;
+    fn started(&mut self, ctx: &mut Self::Context) {
+        ctx.set_mailbox_capacity(1);
+    }
+}
+impl Handler<Insert> for OneWrite {
+    type Result = ();
+    fn handle(&mut self, msg: Insert, _: &mut Self::Context) {
+        self.0.try_send(msg).unwrap();
+    }
+}
+
+#[actix::test]
+async fn c4_reserve_retries_rejected_verdict_writes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let (setup, _, node, _) = confirmed_c4(dir.path(), COMMITTEE).await?;
+    let id = &setup.selected[0].e3_id;
+    let job = compute(&node, 49, None).await?;
+    node.actor
+        .send(TypedEvent::new(response(&setup, 0, job)?, test_ec(50)))
+        .await?;
+    let dispatch = node.bus.wait_for(EventType::ShareVerificationDispatched);
+    let row = delivery(&setup, 1, &[0, 1].into())?;
+    node.actor
+        .send(keyshare_event(row, 51, EventSource::Net))
+        .await?;
+    let dispatch = actix::clock::timeout(Duration::from_secs(10), dispatch).await??;
+    let verdict = node.bus.wait_for(EventType::ShareVerificationComplete);
+    node.bus.publish(
+        ShareVerificationComplete {
+            e3_id: id.clone(),
+            kind: VerificationKind::DecryptionProofs,
+            dishonest_parties: BTreeSet::new(),
+        },
+        dispatch.get_ctx().clone(),
+    )?;
+    let mut event = actix::clock::timeout(Duration::from_secs(10), verdict).await??;
+    let emitted = node.bus.wait_for(EventType::KeyshareCreated);
+    // Refuse the live result, then the held result, then just the second write.
+    // The verifier sends the result only once. Advance the cursor past each failed attempt.
+    tokio::time::pause();
+    for phase in ["live verdict", "held verdict", "authorization"] {
+        let reconnect = if phase == "authorization" {
+            let store = node
+                .repositories
+                .threshold_keyshare_recovery(id)
+                .to_connector();
+            let mut limited = store.clone();
+            limited.insert = OneWrite(store.insert.clone()).start().recipient();
+            node.actor.send(SnapshotMailbox::Recovery(limited)).await?;
+            SnapshotMailbox::Recovery(store)
+        } else {
+            reject_snapshot_writes(&node, id).await?
+        };
+        let retry = node.bus.wait_for(EventType::AggregationResumed);
+        let seq = event.seq();
+        let cursor = node
+            .store
+            .scope(e3_events::StoreKeys::aggregate_seq(event.aggregate_id()));
+        node.actor.send(event).await?;
+        node.actor.send(reconnect).await?;
+        let saved = node.root(id).await?;
+        ensure!(!saved.keyshare_publish_authorized);
+        ensure!(saved.decryption_verification_complete.is_some() == (phase == "authorization"));
+        cursor.write_sync(seq + 1).await?;
+        event = actix::clock::timeout(Duration::from_secs(10), retry)
+            .await
+            .with_context(|| format!("C4 lost its {phase} after a rejected write"))??;
+        ensure!(event.seq() > seq);
+    }
+    node.bus.flush_event_pipeline().await?;
+    let retry = node.bus.wait_for(EventType::AggregationResumed);
+    node.actor.send(SaturateC4(event)).await??;
+    ensure!(node.root(id).await?.keyshare_publish_authorized);
+    let state = node.repositories.threshold_keyshare(id);
+    ensure!(!state.read().await?.unwrap().keyshare_published);
+    let retry = actix::clock::timeout(Duration::from_secs(10), retry)
+        .await
+        .context("C4 lost its refused KeyshareCreated")??;
+    // The bus accepts the event this time, but the state write that follows it fails.
+    let reconnect = reject_writes(&node, SnapshotMailbox::State(state.to_connector())).await?;
+    let marker = node.bus.wait_for(EventType::AggregationResumed);
+    node.actor.send(retry.clone()).await?;
+    node.actor.send(reconnect).await?;
+    actix::clock::timeout(Duration::from_secs(10), emitted).await??;
+    let marker = actix::clock::timeout(Duration::from_secs(40), marker)
+        .await
+        .context("C4 lost the publication marker after a refused state write")??;
+    node.actor.send(retry).await?;
+    ensure!(!state.read().await?.unwrap().keyshare_published);
+    node.actor.send(marker).await?;
+    let saved = node.root(id).await?;
+    ensure!(state.read().await?.unwrap().keyshare_published);
+    ensure!(saved.keyshare_publish_authorized);
+    ensure!(
+        saved
+            .decryption_verification_complete
+            .unwrap()
+            .causation_id()
+            == dispatch.id()
+    );
+    node.bus.flush_event_pipeline().await?;
+    let events = node
+        .history
+        .send(GetEvents::<InterfoldEvent>::new())
+        .await?;
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.get_data(), InterfoldEventData::KeyshareCreated(_)))
+            .count(),
+        1
     );
     node.stop().await
 }
